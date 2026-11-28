@@ -115,7 +115,9 @@ class _ProgressRequest extends http.BaseRequest {
 /// HTTP Service communicating with notes-server Go REST API.
 class SyncApiService {
   final http.Client _client;
+  final bool _ownsClient;
   final SyncTimeouts _timeouts;
+  bool _isClosed = false;
   final AppLocalizations Function() _localizations;
 
   SyncApiService([
@@ -133,13 +135,22 @@ class SyncApiService {
     http.Client? client,
     SyncTimeouts timeouts,
     AppLocalizations Function()? localizations,
-  ) : _client = client ?? http.Client(),
+  ) : _ownsClient = client == null,
+      _client = client ?? http.Client(),
       _timeouts = timeouts,
       _localizations =
           localizations ??
           (() => lookupAppLocalizations(const Locale('it')));
 
   AppLocalizations get _l10n => _localizations();
+
+  /// Releases the HTTP transport only when this service created it.
+  /// Injected clients remain owned by the caller and are never closed here.
+  void close() {
+    if (!_ownsClient || _isClosed) return;
+    _isClosed = true;
+    _client.close();
+  }
 
   /// Identificativo dell'app inviato nell'header `X-Scripta-Client`. Il server
   /// lo usa SOLO nei log (non cambia nessun comportamento). Tenere allineato

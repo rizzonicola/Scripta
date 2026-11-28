@@ -53,12 +53,12 @@ class MarkdownToolbarActions {
 
     final cursorPosition = selection.isValid ? selection.start : text.length;
 
-    // Find the start of the current line
-    final lineStart = text.lastIndexOf(
-      '\n',
-      cursorPosition > 0 ? cursorPosition - 1 : 0,
-    );
-    final actualStart = lineStart == -1 ? 0 : lineStart + 1;
+    // At offset zero the cursor is already at the start of the first line.
+    // Searching from index zero would incorrectly treat a leading newline as
+    // the previous line separator and insert the prefix after it.
+    final actualStart = cursorPosition == 0
+        ? 0
+        : (text.lastIndexOf('\n', cursorPosition - 1) + 1);
 
     final before = text.substring(0, actualStart);
     final after = text.substring(actualStart);

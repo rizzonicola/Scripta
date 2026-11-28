@@ -33,7 +33,7 @@ import '../models/sync_models.dart';
 import 'sync_settings_gateway.dart';
 
 final syncApiServiceProvider = Provider<SyncApiService>((ref) {
-  return SyncApiService.withLocalizations(
+  final service = SyncApiService.withLocalizations(
     localizations: () {
       final locale =
           ref.read(settingsProvider).locale ??
@@ -45,6 +45,8 @@ final syncApiServiceProvider = Provider<SyncApiService>((ref) {
       };
     },
   );
+  ref.onDispose(service.close);
+  return service;
 });
 
 /// Istantanea di "quanto è già riuscito" per la regola sull'indicatore

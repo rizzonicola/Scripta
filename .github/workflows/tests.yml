@@ -49,6 +49,9 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Analisi statica
+        run: flutter analyze
+
       - name: Test di importazione ed esportazione
         run: >
           flutter test

@@ -702,6 +702,23 @@ void main() {
       expect(result.importedNotes, 0);
       expect(result.importedFolders, 0);
     });
+
+    test(
+      'le voci ignorate contano nel limite globale della directory',
+      () async {
+        await write(['immagine-1.png'], 'x');
+        await write(['immagine-2.png'], 'x');
+        await write(['immagine-3.png'], 'x');
+
+        await expectLater(
+          ImportService.extractFromDirectoryWithLimit(
+            root,
+            maxVisitedEntries: 2,
+          ),
+          throwsFormatException,
+        );
+      },
+    );
   });
 
   group('cartella scelta con SAF (Android)', () {

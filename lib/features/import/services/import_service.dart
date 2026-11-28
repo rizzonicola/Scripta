@@ -668,14 +668,34 @@ class ImportService {
 
   /// Legge ricorsivamente una cartella scelta dall'utente o aperta
   /// dall'esterno ("Apri con Scripta", drag & drop di una cartella).
-  static Future<List<ImportEntry>> extractFromDirectory(Directory root) async {
+  static Future<List<ImportEntry>> extractFromDirectory(Directory root) =>
+      _extractFromDirectory(root, maxVisitedEntries: maxZipEntries);
+
+  @visibleForTesting
+  static Future<List<ImportEntry>> extractFromDirectoryWithLimit(
+    Directory root, {
+    required int maxVisitedEntries,
+  }) => _extractFromDirectory(root, maxVisitedEntries: maxVisitedEntries);
+
+  static Future<List<ImportEntry>> _extractFromDirectory(
+    Directory root, {
+    required int maxVisitedEntries,
+  }) async {
     final entries = <ImportEntry>[];
     var totalBytes = 0;
+    var visitedEntries = 0;
 
     // Directory.list (async) invece di listSync: evita di bloccare
     // l'isolate principale mentre si attraversano cartelle potenzialmente
     // molto grandi.
     await for (final entity in root.list(recursive: true, followLinks: false)) {
+      // Count all visited entities before filtering: ignored files and
+      // directories must not allow an arbitrarily large tree to be walked.
+      if (++visitedEntries > maxVisitedEntries) {
+        throw FormatException(
+          'Troppe voci nella cartella (massimo $maxVisitedEntries).',
+        );
+      }
       if (entity is! File) continue;
 
       // Percorso relativo alla cartella scelta, calcolato e spezzato con le

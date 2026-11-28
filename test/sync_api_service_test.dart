@@ -1,12 +1,40 @@
+import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
 import 'package:scripta/features/sync/models/sync_models.dart';
 
+class _CloseTrackingClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    return http.StreamedResponse(const Stream<List<int>>.empty(), 200);
+  }
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
+}
+
 void main() {
   group('SyncApiService Unit Tests', () {
+    test('close does not close an injected client owned by the caller', () {
+      final client = _CloseTrackingClient();
+      final service = SyncApiService(client);
+
+      service.close();
+
+      expect(client.closed, isFalse);
+      client.close();
+      expect(client.closed, isTrue);
+    });
+
     test('checkHealth returns true on 200 and false on error', () async {
       final client = MockClient((request) async {
         if (request.url.path == '/healthz') {

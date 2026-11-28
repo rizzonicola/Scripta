@@ -48,6 +48,26 @@ void main() {
     expect(controller.text, 'First Line\n# Second Line');
   });
 
+  test('prependLine at offset zero stays before a leading newline', () {
+    final controller = TextEditingController(text: '\nabc');
+    controller.selection = const TextSelection.collapsed(offset: 0);
+
+    MarkdownToolbarActions.prependLine(controller, '- ');
+
+    expect(controller.text, '- \nabc');
+    expect(controller.selection, const TextSelection.collapsed(offset: 2));
+  });
+
+  test('prependLine at offset zero works for an empty document', () {
+    final controller = TextEditingController();
+    controller.selection = const TextSelection.collapsed(offset: 0);
+
+    MarkdownToolbarActions.prependLine(controller, '# ');
+
+    expect(controller.text, '# ');
+    expect(controller.selection, const TextSelection.collapsed(offset: 2));
+  });
+
   test('AppLocalizations loads translations for it, en, fr', () async {
     final enL10n = await AppLocalizations.delegate.load(const Locale('en'));
     expect(enL10n.appName, 'Scripta');

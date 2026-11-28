@@ -30,7 +30,7 @@ L'applicazione **Scripta** adotta il paradigma **Local-First**, progettato per o
 ## 2. Gestione del Database Locale (SQLite / sqflite)
 
 ### 2.1 Struttura e Modello Relazionale
-Il client conserva i dati in un database **SQLite** locale (pacchetto `sqflite`, `lib/core/database/app_database.dart`, schema versione 3). Non c'è un ORM: l'accesso passa dai DAO (`FoldersDao`, `NotesDao`, `SyncMetaDao`).
+Il client conserva i dati in un database **SQLite** locale (pacchetto `sqflite`, `lib/core/database/app_database.dart`, schema versione 4). Non c'è un ORM: l'accesso passa dai DAO (`FoldersDao`, `NotesDao`, `SyncMetaDao`).
 
 ```
 ┌─────────────────┐       ┌──────────────────┐
