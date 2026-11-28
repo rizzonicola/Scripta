@@ -227,6 +227,64 @@ void main() {
       },
     );
 
+    test(
+      'una risposta che dichiara più del tetto viene rifiutata subito',
+      () async {
+        final client = MockClient.streaming((request, body) async {
+          await body.drain<void>();
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_okBody)),
+            200,
+            contentLength: SyncApiService.maxSyncResponseBytes + 1,
+            headers: _headers,
+          );
+        });
+        final service = SyncApiService(client);
+
+        await expectLater(
+          _call(service),
+          throwsA(
+            predicate((e) => e is SyncApiException && e.statusCode == 502),
+          ),
+        );
+      },
+    );
+
+    test(
+      'una risposta oltre il tetto viene interrotta anche senza Content-Length',
+      () async {
+        final chunk = List<int>.filled(1024 * 1024, 0);
+        final chunks = SyncApiService.maxSyncResponseBytes ~/ chunk.length + 2;
+        var sent = 0;
+        Stream<List<int>> oversized() async* {
+          // Un blocco oltre il tetto: se il client non si fermasse, la
+          // lettura arriverebbe fino in fondo e `sent` lo tradirebbe.
+          for (var i = 0; i < chunks; i++) {
+            sent += chunk.length;
+            yield chunk;
+          }
+        }
+
+        final client = MockClient.streaming((request, body) async {
+          await body.drain<void>();
+          return http.StreamedResponse(oversized(), 200, headers: _headers);
+        });
+        final service = SyncApiService(client);
+
+        await expectLater(
+          _call(service),
+          throwsA(
+            predicate((e) => e is SyncApiException && e.statusCode == 502),
+          ),
+        );
+        expect(sent, greaterThan(SyncApiService.maxSyncResponseBytes));
+        expect(
+          sent,
+          lessThanOrEqualTo(SyncApiService.maxSyncResponseBytes + chunk.length),
+        );
+      },
+    );
+
     test('gli errori HTTP restano quelli di prima (401, 422)', () async {
       final unauthorized = SyncApiService(
         MockClient((r) async => http.Response('{"error":"x"}', 401)),

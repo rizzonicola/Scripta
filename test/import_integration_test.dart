@@ -571,6 +571,37 @@ void main() {
       );
     });
 
+    test('il manifest non può contenere una nota oltre il limite', () {
+      final manifest = jsonEncode({
+        'format': 'scripta-backup',
+        'version': 1,
+        'folders': <Object>[],
+        'notes': [
+          {
+            'path': 'Grande.md',
+            'id': 'n1',
+            'title': 'Grande',
+            'content': 'x' * (ImportService.maxEntryBytes + 1),
+            'folderId': null,
+            'isFavorite': false,
+            'isPinned': false,
+            'orderIndex': 0,
+            'createdAt': null,
+            'updatedAt': null,
+          },
+        ],
+      });
+      final bytes = _zipOf({
+        'scripta-backup.json': manifest,
+        'Grande.md': 'corpo piccolo',
+      });
+
+      expect(
+        () => ImportService.decodeZipEntries(bytes),
+        throwsFormatException,
+      );
+    });
+
     test('troppi file da importare vengono rifiutati', () {
       final archive = Archive();
       for (var i = 0; i <= ImportService.maxImportedFiles; i++) {
@@ -717,6 +748,39 @@ void main() {
           ),
           throwsFormatException,
         );
+      },
+    );
+
+    test(
+      'un file oltre il limite viene rifiutato dopo la lettura limitata',
+      () async {
+        final file = File(p.join(root.path, 'Grande.md'));
+        final raf = await file.open(mode: FileMode.write);
+        await raf.truncate(ImportService.maxEntryBytes + 1);
+        await raf.close();
+
+        await expectLater(
+          ImportService.extractFromDirectory(root),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'la lettura limitata si ferma al primo byte oltre il limite',
+      () async {
+        var yielded = 0;
+        Stream<List<int>> chunks() async* {
+          for (var i = 0; i < 100; i++) {
+            yielded++;
+            yield Uint8List(64);
+          }
+        }
+
+        final bytes = await ImportService.readLimitedBytes(chunks(), 100);
+
+        expect(bytes, hasLength(101));
+        expect(yielded, 2, reason: 'il resto dello stream non viene consumato');
       },
     );
   });

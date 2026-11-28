@@ -206,6 +206,12 @@ class SyncApiService {
   /// la facevano scattare per centinaia di millisecondi.
   static const int isolateJsonThreshold = 128 * 1024;
 
+  /// Tetto sul corpo della risposta di sync. Il server rimanda l'eco del batch
+  /// e le modifiche remote: senza un limite una risposta arbitraria (o un
+  /// server compromesso) potrebbe esaurire la RAM del dispositivo. 64 MiB è
+  /// il tetto predefinito che il server applica al body in ingresso.
+  static const int maxSyncResponseBytes = 64 * 1024 * 1024;
+
   // Funzioni statiche (quindi utilizzabili da `compute`): lavorano solo su
   // stringhe e DTO puri, mai su oggetti Flutter.
   static SyncResponse _parseSyncResponse(String body) =>
@@ -661,6 +667,10 @@ class SyncApiService {
   /// risposta era in ricezione, se ne annulla la lettura chiudendo la
   /// connessione. L'invio fermo non è annullabile con `http.Client`: come
   /// prima, resta in sospeso finché il sistema operativo non lo chiude.
+  ///
+  /// Il corpo della risposta non può superare [maxSyncResponseBytes]: il
+  /// `Content-Length` dichiarato viene controllato subito e, se manca o
+  /// mente, la lettura si ferma al primo byte oltre il tetto.
   Future<http.Response> _postWithProgressTimeout(
     Uri uri,
     Map<String, String> headers,
@@ -705,10 +715,26 @@ class SyncApiService {
     final work = () async {
       final streamed = await _client.send(request);
       arm(t.idle, 'risposta ferma');
+      final declared = streamed.contentLength;
+      if (declared != null && declared > maxSyncResponseBytes) {
+        await streamed.stream.listen(null).cancel();
+        throw SyncApiException(_l10n.syncErrorInvalidResponse, 502);
+      }
       final received = Completer<Uint8List>();
       final builder = BytesBuilder(copy: false);
+      var receivedBytes = 0;
       subscription = streamed.stream.listen(
         (chunk) {
+          if (receivedBytes + chunk.length > maxSyncResponseBytes) {
+            unawaited(subscription?.cancel());
+            if (!received.isCompleted) {
+              received.completeError(
+                SyncApiException(_l10n.syncErrorInvalidResponse, 502),
+              );
+            }
+            return;
+          }
+          receivedBytes += chunk.length;
           builder.add(chunk);
           arm(t.idle, 'risposta ferma');
         },

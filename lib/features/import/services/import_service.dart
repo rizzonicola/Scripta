@@ -70,8 +70,10 @@ class ImportService {
 
   /// Il manifest contiene una copia del testo di TUTTE le note (serve a
   /// ripristinare titolo/contenuto esatti quando il Markdown è ambiguo), quindi
-  /// non può essere soggetto al limite di 10 MiB di una singola nota: un
-  /// backup grande ma legittimo diventerebbe non ripristinabile.
+  /// il FILE manifest non può essere soggetto al limite di 10 MiB di una
+  /// singola nota: un backup grande ma legittimo diventerebbe non
+  /// ripristinabile. Il contenuto della singola nota nel manifest resta però
+  /// soggetto a [maxEntryBytes]: il manifest non è una via per aggirarlo.
   static const int maxManifestBytes = maxTotalUncompressedBytes;
 
   static String _mb(int bytes) => '${bytes ~/ (1024 * 1024)} MiB';
@@ -580,6 +582,17 @@ class ImportService {
           manifest.notes.length > BackupManifest.maxItems) {
         throw const FormatException('Manifest del backup con troppi elementi.');
       }
+      // Il file manifest può superare i 10 MiB (contiene tutte le note), ma il
+      // contenuto della singola nota no: altrimenti il manifest sarebbe una
+      // via per aggirare il limite applicato ai file Markdown.
+      for (final note in manifest.notes) {
+        if (note.content.length > maxEntryBytes ||
+            utf8.encode(note.content).length > maxEntryBytes) {
+          throw FormatException(
+            'Il manifest contiene una nota oltre ${_mb(maxEntryBytes)}.',
+          );
+        }
+      }
       break;
     }
 
@@ -666,6 +679,30 @@ class ImportService {
   // Estrazione: cartella su filesystem
   // ---------------------------------------------------------------------
 
+  /// Legge al massimo [limit] + 1 byte da [stream], poi annulla la lettura.
+  /// Basta a distinguere un contenuto oltre il limite da uno valido senza
+  /// fidarsi della dimensione dichiarata (che può cambiare fra il controllo e
+  /// la lettura, o mentire del tutto).
+  @visibleForTesting
+  static Future<Uint8List> readLimitedBytes(
+    Stream<List<int>> stream,
+    int limit,
+  ) async {
+    final builder = BytesBuilder(copy: false);
+    var readBytes = 0;
+    await for (final chunk in stream) {
+      if (chunk.isEmpty) continue;
+      final missing = limit + 1 - readBytes;
+      if (chunk.length >= missing) {
+        builder.add(chunk.sublist(0, missing));
+        break;
+      }
+      builder.add(chunk);
+      readBytes += chunk.length;
+    }
+    return builder.takeBytes();
+  }
+
   /// Legge ricorsivamente una cartella scelta dall'utente o aperta
   /// dall'esterno ("Apri con Scripta", drag & drop di una cartella).
   static Future<List<ImportEntry>> extractFromDirectory(Directory root) =>
@@ -719,32 +756,30 @@ class ImportService {
           'Troppi file da importare (massimo $maxImportedFiles).',
         );
       }
-      final size = await entity.length();
-      if (size > maxEntryBytes) {
+      final remainingTotalBytes = maxTotalUncompressedBytes - totalBytes;
+      final readLimit = maxEntryBytes < remainingTotalBytes
+          ? maxEntryBytes
+          : remainingTotalBytes;
+      // Lettura limitata: `length()` può cambiare fra il controllo e la
+      // lettura (TOCTOU), quindi il limite si applica ai byte realmente letti.
+      final bytes = await readLimitedBytes(entity.openRead(), readLimit);
+      if (bytes.length > maxEntryBytes) {
         throw FormatException(
           'Il file "$fileName" supera ${_mb(maxEntryBytes)}.',
         );
       }
-      totalBytes += size;
+      totalBytes += bytes.length;
       if (totalBytes > maxTotalUncompressedBytes) {
         throw FormatException(
           'Contenuto complessivo troppo grande (massimo ${_mb(maxTotalUncompressedBytes)}).',
         );
       }
 
-      String rawContent;
-      try {
-        rawContent = await entity.readAsString();
-      } catch (_) {
-        final bytes = await entity.readAsBytes();
-        rawContent = utf8.decode(bytes, allowMalformed: true);
-      }
-
       entries.add(
         ImportEntry(
           folderPathSegments: location.folders,
           fileName: fileName,
-          rawContent: rawContent,
+          rawContent: utf8.decode(bytes, allowMalformed: true),
         ),
       );
     }
@@ -818,23 +853,10 @@ class ImportService {
           : remainingTotalBytes;
       // Si accumula al massimo un byte oltre [readLimit], poi si chiude lo
       // stream: basta a distinguere un file oltre il limite da uno valido.
-      final builder = BytesBuilder(copy: false);
-      var readBytes = 0;
-      await for (final chunk in await saf.readFileStream(
-        file.uri,
-        bufferSize: safReadChunkBytes,
-      )) {
-        if (chunk.isEmpty) break;
-        final missing = readLimit + 1 - readBytes;
-        if (chunk.length >= missing) {
-          builder.add(Uint8List.sublistView(chunk, 0, missing));
-          readBytes += missing;
-          break;
-        }
-        builder.add(chunk);
-        readBytes += chunk.length;
-      }
-      final bytes = builder.takeBytes();
+      final bytes = await readLimitedBytes(
+        await saf.readFileStream(file.uri, bufferSize: safReadChunkBytes),
+        readLimit,
+      );
       if (bytes.length > maxEntryBytes) {
         throw FormatException(
           'Il file "$fileName" supera ${_mb(maxEntryBytes)}.',
