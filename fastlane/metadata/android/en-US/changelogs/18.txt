@@ -1,0 +1,6 @@
+Version 1.1.8.
+
+- Security hardening for sync responses and folder imports.
+- Fixed list, quote and heading actions when the cursor is at the very
+  start of a note.
+- More reliable cleanup of network connections after sync.
