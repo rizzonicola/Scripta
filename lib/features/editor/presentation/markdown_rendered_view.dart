@@ -68,8 +68,8 @@ import 'selection_handle_visibility.dart';
 /// incluso — anche per blocchi mai costruiti o già scomparsi dalla
 /// `cacheExtent` di default.
 ///
-/// DUE COMPORTAMENTI DELLA SELEZIONE TOUCH CHE IL PACCHETTO NON OFFRE
-/// (nessun hook in 0.2.0: li realizza questa vista con sole API pubbliche):
+/// DUE COMPORTAMENTI DELLA SELEZIONE TOUCH CHE RESTANO PERSONALIZZATI
+/// anche con `flutter_md` 0.3.1:
 ///  * RICHIAMO: un long-press DENTRO una selezione esistente la lascia
 ///    invariata e riporta maniglie e menù Copia / Seleziona tutto, se erano
 ///    scomparsi (vedi `_SelectionRecallRecognizer` e `_recallSelectionUi`);
@@ -160,8 +160,8 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
 
   // --- Problema 2: tocco a vuoto non annulla più la selezione -------------
   // L'API pubblica di `MarkdownSelectionScope`/`MarkdownSelectionScopeState`
-  // (v0.2.0) non espone un parametro tipo `clearOnTapOutside`/`dismissOnTap`
-  // (verificato su README/changelog del pacchetto): lo stato pubblico offre
+  // non espone un parametro tipo `clearOnTapOutside`/`dismissOnTap`:
+  // lo stato pubblico offre
   // solo `copySelection` / `selectAll` / `clearSelection` / `showToolbar` /
   // `contextMenuButtonItems` / `contextMenuAnchors`. Serve quindi gestirlo a
   // mano, con un `GlobalKey` sullo stato dello scope per poter chiamare
@@ -170,14 +170,20 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       GlobalKey<MarkdownSelectionScopeState>();
   MarkdownSelection? _activeSelection;
 
-  // --- Auto-scroll durante il trascinamento della selezione ----------------
-  // `MarkdownSelectionScope` (flutter_md 0.2.0) non ha alcun auto-scroll:
-  // trascinando una selezione verso il bordo la `ListView` restava ferma
-  // (esiste solo una PR upstream non ancora rilasciata, DoctorinaAI/md#30).
-  // Lo fa quindi questo componente, usando solo API pubbliche: osserva i
-  // puntatori, e mentre un dito/mouse trascina una selezione nella fascia di
-  // bordo fa scorrere `_scrollController` in modo continuo, anche a dito
-  // fermo (vedi la doc di `SelectionAutoScroller`).
+  // flutter_md 0.3.1 annulla la selezione quando il nodo perde il focus;
+  // prima della migrazione restava finché un tap non la annullava. Il valore
+  // viene ripristinato a frame finito, dopo il listener del pacchetto, e il
+  // ripristino è annullato dalle cancellazioni esplicite (tap a vuoto,
+  // Copia/Taglia).
+  MarkdownSelection? _focusLossSelection;
+  int _focusLossRestoreRevision = 0;
+
+  // --- Tracking del trascinamento della selezione -------------------------
+  // `flutter_md` 0.3.1 esegue nativamente l'edge auto-scroll nello scope.
+  // Il tracker locale resta in modalità senza scroll perché la vista lo usa
+  // ancora per distinguere i drag reali dai cambi selezione programmatici,
+  // sospendere il pruning delle maniglie e risincronizzarle al rilascio.
+  // Nell'editor `TextField` l'helper resta invece con auto-scroll attivo.
   late final SelectionAutoScroller _autoScroller;
   MarkdownSelection? _lastObservedSelection;
 
@@ -362,6 +368,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   int _restoreRevision = 0;
   double? _lastSavedReadingPixels;
   bool _saveReadingPositionScheduled = false;
+  bool _readerSelectionAutoScrollActive = false;
 
   // Ricerca resa: firma dell'ultimo calcolo (query + indice + lista items) e
   // risultati. La firma evita di ricalcolare/riscrivere la selezione a ogni
@@ -386,13 +393,48 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       vsync: this,
       scrollController: _scrollController,
       viewportRect: _viewportGlobalRect,
-      onScrollingChanged: (scrolling) =>
-          HapticsHelper.selectionAutoScrollActive = scrolling,
+      autoScrollEnabled: false,
       onSelectionDragEnd: _onSelectionDragEnd,
     );
     _selectionController.addListener(_onSelectionControllerChanged);
+    _selectionFocusNode.addListener(_handleSelectionFocusChange);
     _updateBlocks(widget.content);
     _restoreReadingPosition();
+  }
+
+  void _handleSelectionFocusChange() {
+    if (_selectionFocusNode.hasFocus) {
+      _focusLossSelection = null;
+      return;
+    }
+    final selection = _selectionController.selection;
+    if (selection == null || selection.isCollapsed) return;
+    _focusLossSelection = selection;
+    final revision = ++_focusLossRestoreRevision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || revision != _focusLossRestoreRevision) return;
+      final saved = _focusLossSelection;
+      _focusLossSelection = null;
+      if (saved == null || _selectionController.selection != null) return;
+      // Su mobile l'assegnazione di una selezione non collassata imposta
+      // `toolbarWanted`: se il menù era chiuso prima, va richiuso.
+      final toolbarWanted = _selectionController.toolbarWanted;
+      _rebuildingSelectionOverlay = true;
+      try {
+        _selectionController.selection = saved;
+      } finally {
+        _rebuildingSelectionOverlay = false;
+      }
+      if (!toolbarWanted) _selectionScopeKey.currentState?.hideToolbar();
+    });
+  }
+
+  /// Cancellazione voluta dall'utente: non deve essere ripristinata dalla
+  /// perdita di focus che il tap o la chiusura del menù possono provocare.
+  void _clearSelectionExplicitly(MarkdownSelectionScopeState state) {
+    _focusLossSelection = null;
+    _focusLossRestoreRevision++;
+    state.clearSelection();
   }
 
   @override
@@ -565,9 +607,23 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  void _setReaderSelectionAutoScrollActive(bool active) {
+    if (_readerSelectionAutoScrollActive == active) return;
+    _readerSelectionAutoScrollActive = active;
+    HapticsHelper.selectionAutoScrollActive = active;
+  }
+
   bool _handleReadingScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification is ScrollUpdateNotification) {
+      // In reader lo scroll è ora nativo di flutter_md: l'aptica resta
+      // limitata agli aggiornamenti di scroll che avvengono durante un drag
+      // di selezione, senza riattivare il ticker custom.
+      _setReaderSelectionAutoScrollActive(
+        _autoScroller.isDraggingSelection &&
+            notification.scrollDelta != null &&
+            notification.scrollDelta!.abs() > 0,
+      );
       final pixels = notification.metrics.pixels;
       final last = _lastSavedReadingPixels;
       // Un salvataggio ogni ~48 px basta per conservare la posizione senza
@@ -578,10 +634,20 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         _scheduleSaveReadingPosition();
       }
     } else if (notification is ScrollEndNotification) {
+      _setReaderSelectionAutoScrollActive(false);
       _lastSavedReadingPixels = notification.metrics.pixels;
       _scheduleSaveReadingPosition();
     }
-    return false;
+    // flutter_md 0.3.1, a ogni scroll, nasconde il menù quando la selezione
+    // esce dalla cacheExtent (e su desktop lo nasconde sempre). La vista lo
+    // insegue già da sola: con un menù visibile la notifica non deve arrivare
+    // allo scope, altrimenti il menù sparirebbe invece di agganciarsi al bordo.
+    return _selectionMenuVisible;
+  }
+
+  bool get _selectionMenuVisible {
+    final state = _selectionScopeKey.currentState;
+    return state != null && state.mounted && state.toolbarIsVisible;
   }
 
   // Il controller notifica anche per motivi diversi dalla selezione (es.
@@ -613,6 +679,14 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   @override
   void didUpdateWidget(covariant MarkdownRenderedView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content ||
+        oldWidget.noteId != widget.noteId) {
+      // La selezione salvata per il ripristino dopo la perdita di focus
+      // appartiene al documento precedente: su un altro contenuto non va
+      // riapplicata.
+      _focusLossSelection = null;
+      _focusLossRestoreRevision++;
+    }
     if (oldWidget.noteId != widget.noteId) {
       // Qui il widget è già quello nuovo, ma la lista e la geometria sono
       // ancora quelle della nota precedente: salva esplicitamente con l'id
@@ -638,6 +712,8 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     // già state salvate dalle notifiche di scroll.
     _restoreRevision++;
     _selectionController.removeListener(_onSelectionControllerChanged);
+    _selectionFocusNode.removeListener(_handleSelectionFocusChange);
+    _setReaderSelectionAutoScrollActive(false);
     _autoScroller.dispose();
     _scrollController.dispose();
     _toolbarTrackRevision.dispose();
@@ -683,16 +759,35 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
             var searchFrom = 0;
             for (final block in blocks) {
               if (block is MD$Spacer) continue;
-              final blockStart = _findBlockStart(source, block, searchFrom);
-              final blockLength = block.text.trim().isEmpty
-                  ? 1
-                  : block.text.trim().length;
-              searchFrom = (blockStart + blockLength).clamp(0, source.length);
-              final id = 'block-${documents.length}';
-              final model = Markdown(
-                markdown: markdownBlockRenderedText(block),
-                blocks: [block],
+              // Il testo reso viene calcolato una volta: su quote/alert
+              // annidati la funzione attraversa ricorsivamente tutti i blocchi.
+              final renderedText = markdownBlockRenderedText(block);
+              final blockStart = _findBlockStart(
+                source,
+                block,
+                searchFrom,
+                renderedText: renderedText,
               );
+              final modelTextLength = block.text.trim().length;
+              final renderedTextLength = renderedText.trim().length;
+              final fallbackLength = modelTextLength > renderedTextLength
+                  ? modelTextLength
+                  : (renderedTextLength > 0 ? renderedTextLength : 1);
+              // Per quote e alert il testo del modello non include i marker
+              // `>` né, per gli alert, la riga `[!TYPE]`. La memoria scroll
+              // lavora invece su offset del sorgente: usa quindi l'intero
+              // intervallo di righe quote-prefixed quando è riconoscibile.
+              final blockLength = _sourceLengthForBlock(
+                source,
+                block,
+                blockStart,
+                fallbackLength,
+              );
+              searchFrom = (blockStart + blockLength)
+                  .clamp(0, source.length)
+                  .toInt();
+              final id = 'block-${documents.length}';
+              final model = Markdown(markdown: renderedText, blocks: [block]);
               final itemIndex = items.length;
               items.add(
                 _BlockItem(
@@ -746,21 +841,110 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   /// sbagliato. Se il testo è stato normalizzato (es. formule inline), si usa
   /// come ripiego l'inizio del tratto: la posizione resta comunque
   /// monotona e vicina a quella reale.
-  int _findBlockStart(String source, MD$Block block, int from) {
-    final startFrom = from.clamp(0, source.length);
-    final trimmed = block.text.trim();
-    if (trimmed.isEmpty) return startFrom;
+  int _findBlockStart(
+    String source,
+    MD$Block block,
+    int from, {
+    required String renderedText,
+  }) {
+    final startFrom = from.clamp(0, source.length).toInt();
+    final modelText = block.text.trim();
+    final renderedTextTrimmed = renderedText.trim();
+    if (modelText.isEmpty && renderedTextTrimmed.isEmpty) return startFrom;
 
-    final candidates = <String>[trimmed];
-    final firstLine = trimmed.split('\n').first.trim();
-    if (firstLine.isNotEmpty && firstLine != trimmed) {
-      candidates.add(firstLine);
+    // In flutter_md 0.3.x a quote/alert with fenced code may have no leaf
+    // spans: its selectable text is assembled from nested `.blocks`. Search
+    // its rendered text as a fallback, and step back over the `>` prefixes
+    // so the semantic anchor remains at the beginning of the quote/callout.
+    final candidates = <String>[];
+    if (modelText.isNotEmpty) candidates.add(modelText);
+    if (renderedTextTrimmed.isNotEmpty && renderedTextTrimmed != modelText) {
+      candidates.add(renderedTextTrimmed);
     }
+    // Per blocchi annidati vuoti (ad esempio un fenced code senza corpo),
+    // il testo reso può essere vuoto mentre il testo del modello conserva la
+    // riga di fence. Cercare entrambe le prime righe evita di perdere l'ancora.
+    final firstLines = <String>[
+      modelText.split('\n').first.trim(),
+      renderedTextTrimmed.split('\n').first.trim(),
+    ];
+    for (final firstLine in firstLines) {
+      if (firstLine.isNotEmpty && !candidates.contains(firstLine)) {
+        candidates.add(firstLine);
+      }
+    }
+
+    final isQuoteOrAlert = block is MD$Quote || block is MD$Alert;
+    // Evitare di compilare una RegExp per ogni paragrafo/lista del reader.
+    final quotePrefix = isQuoteOrAlert ? RegExp(r'^(>[ \t]*)+$') : null;
     for (final candidate in candidates) {
-      final index = source.indexOf(candidate, startFrom);
-      if (index >= 0) return index;
+      var candidateFrom = startFrom;
+      while (candidateFrom <= source.length) {
+        final index = source.indexOf(candidate, candidateFrom);
+        if (index < 0) break;
+
+        var lineStart = index == 0
+            ? 0
+            : source.lastIndexOf('\n', index - 1) + 1;
+        final prefix = source.substring(lineStart, index);
+        if (quotePrefix == null) return index;
+        if (!quotePrefix.hasMatch(prefix)) {
+          // Un blocco quote può ripetere una riga già presente prima: non
+          // accettare il primo match fuori da una riga con marker `>`.
+          candidateFrom = index + candidate.length;
+          continue;
+        }
+
+        // Un callout/fenced code può avere header e righe vuote prima del
+        // primo testo reso: includere tutte le righe quote-prefixed contigue.
+        while (lineStart > startFrom) {
+          final previousLineEnd = lineStart - 1;
+          final previousLineStart = previousLineEnd == 0
+              ? 0
+              : source.lastIndexOf('\n', previousLineEnd - 1) + 1;
+          final previousLine = source.substring(
+            previousLineStart,
+            previousLineEnd,
+          );
+          if (previousLineStart < startFrom || !previousLine.startsWith('>')) {
+            break;
+          }
+          lineStart = previousLineStart;
+        }
+        return lineStart;
+      }
     }
     return startFrom;
+  }
+
+  /// Restituisce la lunghezza effettiva nel Markdown sorgente per quote e
+  /// alert, includendo i marker `>` e l'eventuale intestazione `[!TYPE]`.
+  /// Il parser 0.3.1 conserva il testo del corpo senza quei marker, quindi la
+  /// sola lunghezza di `block.text` sottostimerebbe il range sorgente e
+  /// sposterebbe la memoria semantica verso blocchi successivi.
+  int _sourceLengthForBlock(
+    String source,
+    MD$Block block,
+    int blockStart,
+    int fallbackLength,
+  ) {
+    if (block is! MD$Quote && block is! MD$Alert) return fallbackLength;
+    if (blockStart < 0 || blockStart >= source.length) return fallbackLength;
+
+    var lineStart = blockStart;
+    var blockEnd = blockStart;
+    while (lineStart < source.length) {
+      final newline = source.indexOf('\n', lineStart);
+      final lineEnd = newline < 0 ? source.length : newline;
+      // flutter_md riconosce quote/callout solo se il marker è a colonna 0.
+      if (!source.startsWith('>', lineStart)) break;
+      blockEnd = lineEnd;
+      if (newline < 0) break;
+      lineStart = newline + 1;
+    }
+
+    final sourceLength = blockEnd - blockStart;
+    return sourceLength > 0 ? sourceLength : fallbackLength;
   }
 
   void _ensureTheme(
@@ -845,6 +1029,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       ),
       surfaceColor: surfaceColor,
       monospaceBackgroundColor: monospaceBackgroundColor,
+      monospaceFontFamily: 'JetBrains Mono',
       dividerColor: theme.colorScheme.outline.withValues(alpha: 0.4),
       onLinkTap: (title, url) async {
         // Solo http, https e mailto (vedi safeExternalUri): qualunque altro
@@ -897,35 +1082,40 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       data: _markdownTheme,
       child: ScrollConfiguration(
         behavior: _NoGlowScrollBehavior(),
-        child: NotificationListener<ScrollNotification>(
-          onNotification: _handleReadingScrollNotification,
-          child: Scrollbar(
-            controller: _scrollController,
-            child: ListView.builder(
-              key: const ValueKey('markdown-formatted-listview'),
+        child: NotificationListener<ScrollMetricsNotification>(
+          // Anche i soli cambi di metrica vengono inoltrati allo scope come
+          // ScrollUpdate: con un menù visibile non devono farlo sparire.
+          onNotification: (_) => _selectionMenuVisible,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _handleReadingScrollNotification,
+            child: Scrollbar(
               controller: _scrollController,
-              padding: ReadingLayout.readingPadding,
-              itemCount: itemCount,
-              itemBuilder: (context, index) {
-                if (hasTitle && index == 0) {
-                  return _buildTitleWidget(theme, selectionColor);
-                }
-                var cursor = hasTitle ? 1 : 0;
-                if (hasEmptyState) {
-                  if (index == cursor) return _buildEmptyItem();
-                  cursor++;
-                } else {
-                  if (index < cursor + items.length) {
-                    final itemIndex = index - cursor;
-                    return _buildItem(itemIndex, items[itemIndex]);
+              child: ListView.builder(
+                key: const ValueKey('markdown-formatted-listview'),
+                controller: _scrollController,
+                padding: ReadingLayout.readingPadding,
+                itemCount: itemCount,
+                itemBuilder: (context, index) {
+                  if (hasTitle && index == 0) {
+                    return _buildTitleWidget(theme, selectionColor);
                   }
-                  cursor += items.length;
-                }
-                if (hasFooter && index == cursor) {
-                  return _buildFooterItem();
-                }
-                return const SizedBox.shrink();
-              },
+                  var cursor = hasTitle ? 1 : 0;
+                  if (hasEmptyState) {
+                    if (index == cursor) return _buildEmptyItem();
+                    cursor++;
+                  } else {
+                    if (index < cursor + items.length) {
+                      final itemIndex = index - cursor;
+                      return _buildItem(itemIndex, items[itemIndex]);
+                    }
+                    cursor += items.length;
+                  }
+                  if (hasFooter && index == cursor) {
+                    return _buildFooterItem();
+                  }
+                  return const SizedBox.shrink();
+                },
+              ),
             ),
           ),
         ),
@@ -944,6 +1134,14 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
               key: _selectionScopeKey,
               controller: _selectionController,
               focusNode: _selectionFocusNode,
+              // I corpi Markdown sono figli virtualizzati di ListView.builder:
+              // l'unione dei soli blocchi attualmente montati non rappresenta
+              // l'intero contenuto. Disattivare il relativo host-union gate
+              // consente all'auto-scroll nativo di continuare oltre la cache.
+              // Il target resta il primo Scrollable antenato (la ListView).
+              autoscroll: const MarkdownSelectionAutoscrollConfig(
+                useHostUnionGate: false,
+              ),
               selectionColor: selectionColor,
               selectionControls: _platformSelectionControls,
               onSelectionChanged: (selection) {
@@ -1294,7 +1492,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         label: item.label,
         onPressed: () {
           originalOnPressed();
-          state.clearSelection();
+          _clearSelectionExplicitly(state);
         },
       );
     }
@@ -1539,15 +1737,23 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   /// finito non trova qualcosa da misurare.
   void _armToolbarTracking(MarkdownSelection selection) {
     _toolbarTracked = true;
+    // Il menù è inseguito da questa vista: lo scope non deve rimuoverlo quando
+    // il controller notifica il montaggio/smontaggio di un blocco fuori
+    // viewport (0.3.1 lo fa quando non vede rettangoli visibili).
+    _selectionController.toolbarWanted = false;
+    final remembered = _trackedExtent;
+    if (remembered != null && remembered.selection == selection) {
+      // flutter_md 0.3.1 ricostruisce il menù anche a ogni scroll, dentro la
+      // ScrollNotification e quindi PRIMA che il layout aggiorni le geometrie.
+      // Misurare qui assorbirebbe il delta di scroll nella coordinata di
+      // contenuto (il menù resterebbe fermo). La sessione è già armata: si
+      // tiene la misura nota e si rimisura a frame finito.
+      _scheduleToolbarRefresh();
+      return;
+    }
     final offset = _scrollOffset();
     final viewport = offset == null ? null : _viewportGlobalRect();
-    final measured = _measureSelectionExtent();
-    final remembered = _trackedExtent;
-    final extent =
-        measured ??
-        (remembered != null && remembered.selection == selection
-            ? remembered
-            : null);
+    final extent = _measureSelectionExtent();
     _trackedExtent = extent;
     _trackBelow =
         extent != null &&
@@ -1754,6 +1960,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   }
 
   void _onSelectionDragEnd() {
+    _setReaderSelectionAutoScrollActive(false);
     if (!mounted) return;
     _scheduleSelectionEndpointResync();
     _scheduleSelectionHandlePrune();
@@ -1842,9 +2049,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         startLocal: keepStart
             ? Offset(endpoints.startLocal.left, endpoints.startLocal.bottom)
             : null,
-        endLink: keepStart
-            ? null
-            : link,
+        endLink: keepStart ? null : link,
         endLocal: keepStart
             ? null
             : Offset(endpoints.endLocal.right, endpoints.endLocal.bottom),
@@ -1865,10 +2070,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   /// Il `LayerLink` della maniglia [type] più vicina ad [anchor]. La vicinanza
   /// distingue la maniglia del corpo da quella eventuale del titolo; il tipo
   /// da sola non basta.
-  LayerLink? _selectionHandleLink(
-    TextSelectionHandleType type,
-    Offset anchor,
-  ) {
+  LayerLink? _selectionHandleLink(TextSelectionHandleType type, Offset anchor) {
     SelectionHandleStatus? nearest;
     var nearestDistance = double.infinity;
     SelectionHandleStatus? fallback;
@@ -2000,7 +2202,8 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
 
     final selection = _activeSelection;
     if (selection == null || selection.isCollapsed) return;
-    _selectionScopeKey.currentState?.clearSelection();
+    final state = _selectionScopeKey.currentState;
+    if (state != null) _clearSelectionExplicitly(state);
   }
 
   // ---------------------------------------------------------------------------
@@ -2225,7 +2428,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     });
   }
 
-  // ESPEDIENTE per riportare le maniglie: il pacchetto (0.2.0) non ha un API
+  // ESPEDIENTE per riportare le maniglie: il pacchetto non ha un API
   // pubblico per ri-mostrarle, ma ricostruisce overlay e maniglie quando la
   // selezione cambia. Si riassegna quindi la stessa selezione passando per
   // `null`: `selection = x` è un no-op se `x` è già il valore corrente
@@ -2287,7 +2490,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   // selezione touch e larghezza naturale della tabella.
   //
   // LIMITE NOTO: le checkbox delle task list sono disegnate dal painter e
-  // `MD$ListItem.checked` è immutabile; flutter_md 0.2.0 non espone un hook
+  // `MD$ListItem.checked` è immutabile; flutter_md non espone un hook
   // per il tocco su una singola checkbox. Restano quindi di sola lettura:
   // per spuntarle si passa a Modifica (dove sono testo normale).
   Widget _buildItem(int index, _ViewItem item) {

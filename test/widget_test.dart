@@ -14,7 +14,6 @@ import 'package:scripta/features/folders/providers/folder_provider.dart';
 import 'package:flutter/material.dart';
 import 'support/wait_until.dart';
 
-
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -86,12 +85,13 @@ void main() {
     'Scripta app initial widget pump test — no fake welcome note/folders',
     (WidgetTester tester) async {
       // Solo il pump dell'app intera avvia letture SQLite non attese dal clock
-      // finto: si lascia smaltire l'I/O prima del tearDown che chiude il DB.
-      addTearDown(
-        () => Future<void>.delayed(const Duration(milliseconds: 1000)),
-      );
+      // finto: si lascia smaltire l'I/O prima del controllo dei timer pendenti
+      // (che il framework esegue a fine corpo, prima dei tearDown).
       await tester.pumpWidget(const ProviderScope(child: ScriptaApp()));
       await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1000)),
+      );
 
       // Scripta title should be present
       expect(find.text('Scripta'), findsWidgets);

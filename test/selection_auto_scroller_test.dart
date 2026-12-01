@@ -105,6 +105,47 @@ void main() {
     );
 
     testWidgets(
+      'può tracciare il drag senza eseguire scroll o reiniettare puntatori',
+      (tester) async {
+        final controller = ScrollController();
+        addTearDown(controller.dispose);
+        final synthetic = <PointerEvent>[];
+        await tester.pumpWidget(_Harness(controller: controller));
+        var dragEnds = 0;
+        final scroller = SelectionAutoScroller(
+          vsync: tester,
+          scrollController: controller,
+          viewportRect: () => tester.getRect(find.byType(ListView)),
+          autoScrollEnabled: false,
+          dispatchPointerEvent: synthetic.add,
+          onSelectionDragEnd: () {
+            dragEnds++;
+          },
+        );
+
+        try {
+          final gesture = await tester.startGesture(const Offset(200, 100));
+          await gesture.moveTo(const Offset(200, 390));
+          scroller.notifySelectionChanged();
+          await _pumpFrames(tester, 30);
+
+          expect(scroller.isDraggingSelection, isTrue);
+          expect(scroller.isScrolling, isFalse);
+          expect(controller.offset, 0);
+          expect(synthetic, isEmpty);
+          expect(dragEnds, 0);
+
+          await gesture.up();
+          await tester.pump();
+          expect(scroller.isDraggingSelection, isFalse);
+          expect(dragEnds, 1);
+        } finally {
+          scroller.dispose();
+        }
+      },
+    );
+
+    testWidgets(
       'chiama onSelectionDragEnd un frame dopo il rilascio, a scudo spento',
       (tester) async {
         final controller = ScrollController();

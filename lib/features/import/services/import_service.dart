@@ -237,10 +237,19 @@ class ImportService {
         return;
       }
 
-      final dirPath = await FilePicker.getDirectoryPath(
+      // Fuori da Android, file_picker 13.4+ restituisce una file URI.
+      // Android resta volutamente sul flusso SAF sopra: una content:// URI
+      // non deve mai essere convertita in un normale path dart:io.
+      final directoryUri = await FilePicker.pickDirectory(
         dialogTitle: 'Seleziona la cartella da importare',
       );
-      if (dirPath == null) return;
+      if (directoryUri == null) return;
+      if (directoryUri.scheme != 'file') {
+        throw StateError(
+          'Il selettore ha restituito una URI non-file su una piattaforma non Android.',
+        );
+      }
+      final dirPath = directoryUri.toFilePath();
 
       final folderName = p.basename(p.normalize(dirPath));
       if (!context.mounted) return;

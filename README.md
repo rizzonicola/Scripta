@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/github/v/release/rizzonicola/Scripta?style=flat-square" alt="Latest release" /></a>
-    <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.44-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.44" /></a>
+    <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50.1-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50.1" /></a>
     <a href="#-supported-platforms"><img src="https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20desktop-2E7D32?style=flat-square" alt="Supported platforms" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="GPLv3 license" /></a>
   </p>
@@ -107,7 +107,7 @@ Download the latest build for your platform from the [Releases page](https://git
 
 ### Build from source
 
-> **Toolchain:** Flutter 3.44+ with Dart 3.12+. On NixOS, `nix develop` provides the pinned Flutter 3.44.4 environment.
+> **Toolchain:** Flutter 3.50.1 with Dart 3.14.0 (CI target). The package minimums remain Flutter 3.44.0 / Dart 3.12.0. **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50.1, so `nix develop` still provides the previous SDK until the Nixpkgs input and lock are refreshed to a revision that contains the 3.50.1 derivation; do not assume Nix and CI are aligned yet.
 
 ```bash
 git clone https://github.com/rizzonicola/Scripta.git

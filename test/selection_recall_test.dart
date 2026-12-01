@@ -1166,9 +1166,9 @@ void main() {
           expect(endpoints.startSurface.documentId, documents[0].id);
           expect(endpoints.endSurface.documentId, documents[0].id);
 
-          final painted = _realHandles(tester).where(
-            (handle) => handle.isPainted,
-          );
+          final painted = _realHandles(
+            tester,
+          ).where((handle) => handle.isPainted);
           expect(
             painted.where(
               (handle) => handle.type == TextSelectionHandleType.left,
@@ -1193,4 +1193,46 @@ void main() {
       },
     );
   });
+
+  testWidgets(
+    '12. cambio di documento durante il ripristino: nessuna selezione stantia',
+    (tester) async {
+      await _withPlatform(TargetPlatform.android, () async {
+        _mockPlatformChannel(tester, _PlatformLog());
+        await _pumpView(tester, _note);
+        final selection = await _selectWordByLongPress(tester, _selectedBlock);
+        expect(selection.isCollapsed, isFalse);
+
+        // Perdita di focus (che in 0.3.1 azzera la selezione) e, prima che
+        // il callback post-frame la ripristini, cambio del documento.
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpWidget(
+          const MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ProviderScope(
+                child: MarkdownRenderedView(
+                  title: '',
+                  content: '$_note\n\nSesto paragrafo aggiunto.',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final after = _scope(tester).controller.selection;
+        expect(
+          after == null || after.isCollapsed,
+          isTrue,
+          reason:
+              'la selezione del documento precedente non deve essere '
+              'riapplicata al nuovo contenuto',
+        );
+
+        await _drainTimers(tester);
+      });
+    },
+  );
 }

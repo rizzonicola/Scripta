@@ -11,23 +11,25 @@ import 'package:flutter/widgets.dart';
 /// sostituire nei test.
 typedef SelectionPointerDispatcher = void Function(PointerEvent event);
 
-/// Auto-scroll continuo mentre si trascina una selezione di testo verso il
-/// bordo superiore/inferiore di una viewport scrollabile.
+/// Gestisce il trascinamento di una selezione di testo vicino ai bordi di
+/// una viewport scrollabile.
 ///
-/// Né `flutter_md` né `TextField` scansionano da soli a dito fermo: il
-/// framework porta il cursore in vista solo su eventi del puntatore, da più
-/// percorsi concorrenti che si contendono gli estremi della selezione
-/// (flutter/flutter#132047). Insieme a [SelectionRevealShield], questo
-/// componente governa lo scroll durante il trascinamento:
+/// Per impostazione predefinita esegue un auto-scroll continuo. Il parametro
+/// [autoScrollEnabled] consente invece di mantenere il solo tracciamento del
+/// puntatore e del ciclo di vita del drag quando lo scroll è già gestito da
+/// un componente nativo, come `MarkdownSelectionScope` in `flutter_md` 0.3.1.
+/// Insieme a [SelectionRevealShield], questa classe governa lo scroll
+/// nell'editor basato su `TextField`:
 /// 1. osserva i puntatori con una route globale del `PointerRouter`, perché
 ///    le maniglie vivono in un `OverlayEntry` fuori dall'albero dei widget;
 /// 2. considera "pilota" un puntatore che si è mosso oltre la soglia di
 ///    tocco e per cui [notifySelectionChanged] ha segnalato un cambio di
 ///    selezione (un normale swipe di scroll non lo fa);
-/// 3. con un [Ticker] scorre lo [ScrollController] a velocità proporzionale
-///    alla profondità nella fascia di bordo, anche a dito fermo;
-/// 4. a layout aggiornato reinietta un `PointerMoveEvent` a delta zero, così
-///    la logica di selezione ricalcola l'estremo sotto il dito.
+/// 3. quando [autoScrollEnabled] è attivo, con un [Ticker] scorre lo
+///    [ScrollController] a velocità proporzionale alla profondità nella fascia
+///    di bordo, anche a dito fermo;
+/// 4. quando lo scroll custom è attivo, a layout aggiornato reinietta un
+///    `PointerMoveEvent` a delta zero per ricalcolare l'estremo sotto il dito.
 class SelectionAutoScroller {
   SelectionAutoScroller({
     required TickerProvider vsync,
@@ -35,6 +37,7 @@ class SelectionAutoScroller {
     required this.viewportRect,
     this.onScrollingChanged,
     this.onSelectionDragEnd,
+    this.autoScrollEnabled = true,
     this.edgeZone = 64.0,
     this.minSpeed = 80.0,
     this.maxSpeed = 1100.0,
@@ -58,10 +61,16 @@ class SelectionAutoScroller {
   /// limitare la frequenza delle vibrazioni durante lo scroll).
   final void Function(bool scrolling)? onScrollingChanged;
 
-  /// Chiamato un frame dopo il rilascio che aveva armato l'auto-scroll, quando
-  /// [isDraggingSelection] è già `false`: la vista ne approfitta per
+  /// Chiamato un frame dopo il rilascio che aveva armato il tracking, quando
+  /// [isDraggingSelection] è già `false`: la vista ne può approfittare per
   /// risincronizzare le maniglie con gli estremi nel frattempo montati.
   final VoidCallback? onSelectionDragEnd;
+
+  /// Se `false`, rileva comunque il drag e il suo rilascio, ma non avvia il
+  /// ticker, non scorre la viewport e non reinietta eventi puntatore. Serve
+  /// quando un altro componente (ad esempio `flutter_md`) esegue già lo
+  /// scroll nativo. Il valore predefinito conserva il comportamento storico.
+  final bool autoScrollEnabled;
 
   /// Profondità (px) della fascia di bordo in cui il dito innesca lo scroll.
   /// Viene comunque limitata a un quarto dell'altezza della viewport.
@@ -259,7 +268,9 @@ class SelectionAutoScroller {
 
   void _reevaluate() {
     final driver = _driver;
-    if (driver == null || _computeVelocity(driver.position) == 0) {
+    if (!autoScrollEnabled ||
+        driver == null ||
+        _computeVelocity(driver.position) == 0) {
       _stopTicker();
       return;
     }

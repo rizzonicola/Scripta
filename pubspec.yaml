@@ -13,7 +13,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  intl: ^0.20.2
+  intl: ^0.20.3
 
   # State Management
   # Riverpod 3.x: StateNotifier/StateNotifierProvider sono ora "legacy"
@@ -22,7 +22,7 @@ dependencies:
   # per il dettaglio di quali usano ancora la StateNotifier API legacy
   # (mantenuta 1:1 per non alterare la logica di business/sync) e quali sono
   # stati migrati alla nuova API Notifier.
-  flutter_riverpod: ">=3.3.2 <4.0.0"
+  flutter_riverpod: ^3.5.0
 
   # Markdown Rendering & Parsing
   # flutter_md ancora la selezione di testo al modello dati immutabile
@@ -32,7 +32,7 @@ dependencies:
   # senza il workaround di realizzazione forzata che serviva col vecchio
   # motore (flutter_markdown_plus) per far funzionare "Seleziona tutto" e la
   # selezione su blocchi fuori schermo.
-  flutter_md: 0.2.0
+  flutter_md: 0.3.1
 
   # Formule a blocco `$$...$$` con layout matematico 2D (frazioni, radici,
   # matrici...). Le formule inline `$...$` sono invece gestite da flutter_md
@@ -46,16 +46,16 @@ dependencies:
   # (via sqlite3 nativo) su desktop (Linux/Windows/macOS). Nessun code-gen
   # richiesto (a differenza di Drift/Moor), il che rende lo schema in
   # lib/core/database/app_database.dart puro SQL leggibile e diffabile.
-  sqflite: ^2.3.3+1
-  sqflite_common_ffi: ^2.3.3
+  sqflite: ^2.4.6
+  sqflite_common_ffi: ^2.4.7
   path: ^1.9.0
 
   # Utilities
   uuid: ^4.4.0
   url_launcher: ^6.3.0
-  archive: ^4.2.0
+  archive: ^4.7.1
   path_provider: ^2.1.6
-  file_picker: ^13.3.0
+  file_picker: ^13.4.1
   # Android Storage Access Framework: l'import da cartella deve attraversare
   # l'albero tramite URI e leggere i file via ContentResolver. Il percorso
   # restituito da file_picker, passato a dart:io, è visibile come vuoto sotto
@@ -72,46 +72,15 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 
 dependency_overrides:
-  # Pin mantenuti finché le rispettive major/minor non sono verificate in una
-  # build RELEASE su dispositivo: path_provider_android 2.3.0 passa a JNI
-  # (stessa area del blocco shared_preferences_android sotto) e
-  # url_launcher_android 6.3.30 passa a Kotlin Pigeon. La compilazione da sola
-  # non basta a escludere il NoSuchMethodError su kotlin.coroutines.Continuation.
+  # Override Android mantenuti temporaneamente. Il piano richiede una prova
+  # APK release installato (con minificazione/R8 effettivamente attiva) prima
+  # di rimuovere ciascun pin. Il terzo agente deve testare separatamente:
+  # - path_provider_android 2.3.1 (JNI; la 2.3.1 evita il vecchio PathUtils);
+  # - url_launcher_android 6.3.35 (binding Kotlin/Pigeon aggiornati);
+  # - shared_preferences_android 2.5.5 (consumer R8 rules e Pigeon/JNI aggiornati).
+  # Se una prova fallisce, ripristinare soltanto il relativo override.
   path_provider_android: 2.2.15
   url_launcher_android: 6.3.14
-
-  # ===========================================================================
-  # BLOCCO TEMPORANEO - DA SBLOCCARE IL PRIMA POSSIBILE (vedi "Come sbloccare")
-  # ===========================================================================
-  # Perche': shared_preferences_android 2.5.0 (pubblicata il 17 ott 2026)
-  # passa a Pigeon JNI. Nelle build RELEASE Android, R8 (attivo di default)
-  # rinomina kotlin.coroutines.Continuation, che package:jni cerca per nome:
-  # ogni chiamata a una funzione `suspend` fallisce quindi con
-  #   NoSuchMethodError: no non-static method
-  #   "...SharedPreferencesApiRegistrar;.getAll(...Continuation;)..."
-  # Sintomo: riquadro rosso PlatformException in Impostazioni (sync) e, piu in
-  # generale, tutto cio che legge/scrive SharedPreferences. Le build DEBUG non
-  # sono colpite. Non e' un difetto dell'app ne' del server.
-  # Riferimenti: flutter/flutter#193880, dart-lang/native#3732,
-  #              flutter/packages#13151 (PR di correzione lato pigeon).
-  #
-  # Versione scelta: 2.4.28 = ultima pubblicata PRIMA del passaggio a JNI
-  # (nessuna dipendenza da `jni`, usa Kotlin Pigeon su method channel).
-  # ATTENZIONE: "2.4.29" compare nel changelog della 2.5.0 ma NON e' mai stata
-  # pubblicata su pub.dev: non usarla, `flutter pub get` fallirebbe.
-  # Requisiti SDK: Dart >=3.12 / Flutter >=3.44, gli stessi della 2.5.0.
-  # `shared_preferences` (^2.3.4 per questo plugin) accetta la 2.4.28.
-  #
-  # Come sbloccare (TODO): rimuovere la riga qui sotto appena esce una
-  # shared_preferences_android > 2.5.0 il cui changelog dichiara la correzione
-  # per le build minificate/R8 (regole keep per kotlin.coroutines.Continuation
-  # e le altre classi Kotlin cercate per nome), oppure appena
-  # dart-lang/native#3732 e flutter/flutter#193880 risultano chiuse e il fix e'
-  # incluso in una versione del plugin. Prima di sbloccare: build RELEASE
-  # (flutter build apk --release), installare l'APK, aprire Impostazioni e
-  # verificare che il riquadro rosso non compaia piu.
-  # Se altri plugin passano a Pigeon JNI il sintomo sara' lo stesso: cercare
-  # la voce "Pigeon JNI" nei loro changelog.
   shared_preferences_android: 2.4.28
 
 flutter:

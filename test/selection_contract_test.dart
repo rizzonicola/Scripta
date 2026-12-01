@@ -1,6 +1,6 @@
 // Test di CONTRATTO sulla selezione della vista di lettura
 // (`MarkdownRenderedView`): asserzioni su fatti dell'API pubblica di
-// `flutter_md` 0.2.0 (dartdoc dei membri pubblici) e del framework Flutter su
+// `flutter_md` 0.3.1 (dartdoc dei membri pubblici) e del framework Flutter su
 // cui `markdown_rendered_view.dart` si appoggia. Servono da regressione: se
 // uno fallisce dopo un aggiornamento del pacchetto o di Flutter, il fatto su
 // cui il codice di produzione si basa è cambiato e va ricontrollato (non
@@ -90,7 +90,7 @@ _PlatformCalls _mockPlatform(WidgetTester tester) {
   return calls;
 }
 
-Future<void> _pumpView(WidgetTester tester) async {
+Future<void> _pumpView(WidgetTester tester, {String? content}) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = _kPhone;
   tester.view.devicePixelRatio = 1.0;
@@ -102,7 +102,10 @@ Future<void> _pumpView(WidgetTester tester) async {
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: ProviderScope(
-          child: MarkdownRenderedView(title: 'Contratto', content: _note()),
+          child: MarkdownRenderedView(
+            title: 'Contratto',
+            content: content ?? _note(),
+          ),
         ),
       ),
     ),
@@ -155,7 +158,64 @@ void main() {
     // ------------------------------------------------------------------
 
     testWidgets(
-      '[CONTRATTO flutter_md 0.2.0] showToolbar/hideToolbar/toolbarIsVisible e '
+      '[CONTRATTO flutter_md 0.3.1] auto-scroll usa il ListView virtualizzato senza host-union gate',
+      (tester) async {
+        await _pumpView(tester);
+        final scope = tester.widget<MarkdownSelectionScope>(
+          find.byType(MarkdownSelectionScope),
+        );
+        expect(scope.autoscroll.enabled, isTrue);
+        expect(scope.autoscroll.useHostUnionGate, isFalse);
+      },
+    );
+
+    testWidgets(
+      '[REGRESSIONE] una nota che inizia con una quote non genera RangeError',
+      (tester) async {
+        _mockPlatform(tester);
+        await _pumpView(
+          tester,
+          content: '> prima riga\n> seconda riga\n\nDopo la quote.',
+        );
+        expect(find.byType(MarkdownSelectionScope), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '[REGRESSIONE] quote e alert con code fence annidati restano selezionabili',
+      (tester) async {
+        _mockPlatform(tester);
+        const nestedMarkdown = '''
+> Introduzione quote
+>
+> ```dart
+> final quotedValue = 42;
+> ```
+> Chiusura quote
+
+> [!NOTE]
+> Introduzione alert
+>
+> ```json
+> {"enabled": true}
+> ```
+''';
+        await _withAndroid(() async {
+          await _pumpView(tester, content: nestedMarkdown);
+          final state = _scope(tester);
+          state.selectAll();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          final selectedText = state.controller.getText();
+          expect(selectedText, contains('final quotedValue = 42;'));
+          expect(selectedText, contains('{"enabled": true}'));
+        });
+      },
+    );
+
+    testWidgets(
+      '[CONTRATTO flutter_md 0.3.1] showToolbar/hideToolbar/toolbarIsVisible e '
       'clearSelection',
       (tester) async {
         _mockPlatform(tester);
@@ -203,7 +263,7 @@ void main() {
     );
 
     testWidgets(
-      '[CONTRATTO flutter_md 0.2.0] copySelection nasconde la toolbar ma NON '
+      '[CONTRATTO flutter_md 0.3.1] copySelection nasconde la toolbar ma NON '
       'annulla la selezione',
       (tester) async {
         final calls = _mockPlatform(tester);
@@ -237,8 +297,8 @@ void main() {
     );
 
     testWidgets(
-      '[CONTRATTO flutter_md 0.2.0] contextMenuAnchors: forma e ancore grezze '
-      'che possono cadere fuori dal viewport',
+      '[CONTRATTO flutter_md 0.3.1] contextMenuAnchors: ancore clampate dentro '
+      'il viewport per una selezione lunga a metà nota',
       (tester) async {
         _mockPlatform(tester);
         await _withAndroid(() async {
@@ -260,9 +320,12 @@ void main() {
             lessThanOrEqualTo(a0.secondaryAnchor!.dy),
           );
 
-          // Scroll lontano: i blocchi montati sono quelli del viewport +
-          // cacheExtent (250 px), quindi l'unione dei rect (o, se vuota, il
-          // box dello scope) sborda dal viewport su entrambi i lati.
+          // Scroll lontano: in 0.3.1 gli estremi veri sono smontati e il
+          // pacchetto clampa le ancore sulla selezione VISIBILE (top-pinned:
+          // primaria sul bordo alto, secondaria 48 px sotto), invece di
+          // restituire le ancore grezze fuori dal viewport come faceva la
+          // versione precedente. È il comportamento documentato in
+          // `contextMenuAnchors`.
           final scrollable = _scrollable(tester);
           scrollable.position.jumpTo(8000);
           await tester.pump();
@@ -271,11 +334,14 @@ void main() {
           final viewport = tester.getRect(find.byKey(_kListKey));
           final a1 = state.contextMenuAnchors;
           expect(a1.secondaryAnchor, isNotNull);
-          expect(a1.primaryAnchor.dy, lessThanOrEqualTo(viewport.top + 0.5));
+          expect(a1.primaryAnchor.dx, closeTo(a1.secondaryAnchor!.dx, 0.01));
+          expect(a1.primaryAnchor.dy, closeTo(viewport.top, 0.5));
           expect(
             a1.secondaryAnchor!.dy,
-            greaterThanOrEqualTo(viewport.bottom - 0.5),
+            closeTo(a1.primaryAnchor.dy + 48, 0.5),
           );
+          expect(viewport.contains(a1.primaryAnchor), isTrue);
+          expect(viewport.contains(a1.secondaryAnchor!), isTrue);
 
           state.clearSelection();
           await tester.pump(const Duration(seconds: 1));

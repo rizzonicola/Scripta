@@ -198,6 +198,9 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
       vsync: this,
       scrollController: _scrollController,
       viewportRect: _viewportGlobalRect,
+      // Qui il TextField non beneficia dell'auto-scroll di flutter_md:
+      // mantenere esplicitamente il ticker/reinjection custom dell'editor.
+      autoScrollEnabled: true,
       onScrollingChanged: (scrolling) =>
           HapticsHelper.selectionAutoScrollActive = scrolling,
     );
@@ -431,53 +434,44 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
   ///
   /// Non usa `contentController.selection` + focus: assegnare una selezione
   /// "vera" farebbe scattare l'aptica di `_SelectionHapticBinder` e potrebbe
-  /// aprire la tastiera. Il calcolo usa la geometria disposta da Flutter e
-  /// un `TextPainter` con lo stesso stile del testo reso.
+  /// aprire la tastiera. La posizione viene ricavata da `RenderEditable`, così
+  /// il match segue il layout effettivo del TextField (wrap, bidi e text scale).
   void _scrollToActiveMatch() {
     final match = widget.activeSearchMatch;
     if (match == null || !mounted) return;
     if (!_scrollController.hasClients) return;
 
     final viewportBox = _scrollViewKey.currentContext?.findRenderObject();
-    final fieldBox = _contentFieldKey.currentContext?.findRenderObject();
-    if (viewportBox is! RenderBox || !viewportBox.attached) return;
-    if (fieldBox is! RenderBox || !fieldBox.attached) return;
-
-    final fieldTopInViewport = fieldBox
-        .localToGlobal(Offset.zero, ancestor: viewportBox)
-        .dy;
-    final fieldTopAbsolute = _scrollController.offset + fieldTopInViewport;
-
-    final settings = ref.read(settingsProvider);
-    final contentStyle = AppTheme.getTextStyleForFont(
-      settings.fontFamily,
-      fontSize: settings.fontSize,
-      height: settings.lineHeight,
-    );
+    final editable = _contentRenderEditable();
+    if (viewportBox is! RenderBox ||
+        !viewportBox.attached ||
+        !viewportBox.hasSize) {
+      return;
+    }
+    if (editable == null || !editable.hasSize) return;
 
     final fullText = widget.contentController.text;
-    final matchStart = match.start.clamp(0, fullText.length);
-    final textBeforeMatch = fullText.substring(0, matchStart);
-
-    final painter = TextPainter(
-      text: TextSpan(text: textBeforeMatch, style: contentStyle),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: fieldBox.size.width);
-
-    // Punto verticale (relativo all'inizio del campo) in cui inizia
-    // l'occorrenza: l'altezza del testo che la precede, con lo stesso
-    // wrapping/stile del testo reale nel campo.
-    final matchOffsetWithinField = painter.height;
-    painter.dispose();
+    if (fullText.isEmpty) return;
+    final matchStart = match.start.clamp(0, fullText.length).toInt();
+    final caretRect = editable.getLocalRectForCaret(
+      TextPosition(offset: matchStart),
+    );
+    final matchTopInViewport = editable
+        .localToGlobal(caretRect.topLeft, ancestor: viewportBox)
+        .dy;
 
     // Centra l'occorrenza leggermente sopra al centro della viewport
     // (30% dall'alto), invece che esattamente al bordo superiore: lascia
-    // un po' di contesto visibile sopra al risultato trovato.
+    // un po' di contesto visibile sopra al risultato trovato. La geometria
+    // del RenderEditable include già wrapping, direzione e scaling effettivi.
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions) return;
     final target =
-        (fieldTopAbsolute +
-                matchOffsetWithinField -
+        (_scrollController.offset +
+                matchTopInViewport -
                 viewportBox.size.height * 0.3)
-            .clamp(0.0, _scrollController.position.maxScrollExtent);
+            .clamp(0.0, position.maxScrollExtent)
+            .toDouble();
 
     _scrollController.animateTo(
       target,
