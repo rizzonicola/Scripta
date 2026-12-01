@@ -59,7 +59,7 @@ jobs:
         with:
           # Toolchain target della migrazione: il pubspec.lock è generato con
           # questo SDK, quindi `flutter pub get --enforce-lockfile` lo richiede.
-          flutter-version: '3.50.1'
+          flutter-version-file: .fvmrc
           cache: true
 
       # arm64: subosito/flutter-action scarica lo zip x64 dell'SDK (Dart x64,
@@ -74,7 +74,8 @@ jobs:
         run: |
           Write-Host "Architettura processo PowerShell: $env:PROCESSOR_ARCHITECTURE"
           $flutterDir = Join-Path $env:RUNNER_TEMP "flutter"
-          git clone --filter=blob:none --branch 3.50.1 https://github.com/flutter/flutter.git $flutterDir
+          $flutterVersion = (Get-Content .fvmrc -Raw | ConvertFrom-Json).flutter
+          git clone --filter=blob:none --branch $flutterVersion https://github.com/flutter/flutter.git $flutterDir
           if ($LASTEXITCODE -ne 0) { throw "git clone di Flutter fallito." }
           Join-Path $flutterDir "bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
@@ -272,7 +273,7 @@ jobs:
         run: |
           # Versione dal tag (v0.8.2 -> 0.8.2); senza tag (run manuale) 0.0.0-dev.
           $version = "0.0.0-dev"
-          if ("${{ github.ref }}" -like "refs/tags/v*") { $version = "${{ github.ref_name }}".TrimStart("v") }
+          if ($env:GITHUB_REF -like "refs/tags/v*") { $version = $env:GITHUB_REF_NAME.TrimStart("v") }
           $numeric = ($version -replace '[^0-9.].*$', '').Trim('.')
           if (-not $numeric) { $numeric = "0.0.0" }
           Write-Host "Versione: $version (numerica: $numeric)"

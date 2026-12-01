@@ -168,7 +168,6 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   // `clearSelection()` da fuori.
   final GlobalKey<MarkdownSelectionScopeState> _selectionScopeKey =
       GlobalKey<MarkdownSelectionScopeState>();
-  MarkdownSelection? _activeSelection;
 
   // flutter_md 0.3.1 annulla la selezione quando il nodo perde il focus;
   // prima della migrazione restava finché un tap non la annullava. Il valore
@@ -402,9 +401,16 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     _restoreReadingPosition();
   }
 
+  /// Invalida un ripristino di selezione in sospeso: selezione salvata e
+  /// revisione che la identifica vanno sempre azzerate insieme.
+  void _discardFocusLossRestore() {
+    _focusLossSelection = null;
+    _focusLossRestoreRevision++;
+  }
+
   void _handleSelectionFocusChange() {
     if (_selectionFocusNode.hasFocus) {
-      _focusLossSelection = null;
+      _discardFocusLossRestore();
       return;
     }
     final selection = _selectionController.selection;
@@ -432,8 +438,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   /// Cancellazione voluta dall'utente: non deve essere ripristinata dalla
   /// perdita di focus che il tap o la chiusura del menù possono provocare.
   void _clearSelectionExplicitly(MarkdownSelectionScopeState state) {
-    _focusLossSelection = null;
-    _focusLossRestoreRevision++;
+    _discardFocusLossRestore();
     state.clearSelection();
   }
 
@@ -684,8 +689,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       // La selezione salvata per il ripristino dopo la perdita di focus
       // appartiene al documento precedente: su un altro contenuto non va
       // riapplicata.
-      _focusLossSelection = null;
-      _focusLossRestoreRevision++;
+      _discardFocusLossRestore();
     }
     if (oldWidget.noteId != widget.noteId) {
       // Qui il widget è già quello nuovo, ma la lista e la geometria sono
@@ -762,28 +766,13 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
               // Il testo reso viene calcolato una volta: su quote/alert
               // annidati la funzione attraversa ricorsivamente tutti i blocchi.
               final renderedText = markdownBlockRenderedText(block);
-              final blockStart = _findBlockStart(
+              final blockSpan = _sourceSpanForBlock(
                 source,
                 block,
                 searchFrom,
                 renderedText: renderedText,
               );
-              final modelTextLength = block.text.trim().length;
-              final renderedTextLength = renderedText.trim().length;
-              final fallbackLength = modelTextLength > renderedTextLength
-                  ? modelTextLength
-                  : (renderedTextLength > 0 ? renderedTextLength : 1);
-              // Per quote e alert il testo del modello non include i marker
-              // `>` né, per gli alert, la riga `[!TYPE]`. La memoria scroll
-              // lavora invece su offset del sorgente: usa quindi l'intero
-              // intervallo di righe quote-prefixed quando è riconoscibile.
-              final blockLength = _sourceLengthForBlock(
-                source,
-                block,
-                blockStart,
-                fallbackLength,
-              );
-              searchFrom = (blockStart + blockLength)
+              searchFrom = (blockSpan.start + blockSpan.length)
                   .clamp(0, source.length)
                   .toInt();
               final id = 'block-${documents.length}';
@@ -794,8 +783,8 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
                   block,
                   id,
                   model,
-                  sourceStart: start + blockStart,
-                  sourceLength: blockLength,
+                  sourceStart: start + blockSpan.start,
+                  sourceLength: blockSpan.length,
                 ),
               );
               itemIndexByDocumentId[id] = itemIndex;
@@ -832,7 +821,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     });
   }
 
-  /// Trova l'inizio di [block] nel tratto Markdown [source].
+  /// Trova inizio e lunghezza di [block] nel tratto Markdown [source].
   ///
   /// `flutter_md` non espone gli offset nel sorgente, ma i blocchi conservano
   /// quasi sempre il testo originale (un titolo senza `#`, il codice senza
@@ -841,7 +830,12 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   /// sbagliato. Se il testo è stato normalizzato (es. formule inline), si usa
   /// come ripiego l'inizio del tratto: la posizione resta comunque
   /// monotona e vicina a quella reale.
-  int _findBlockStart(
+  ///
+  /// Inizio e lunghezza stanno nello stesso risultato perché devono restare
+  /// coerenti: per quote e alert il testo del modello non contiene i marker
+  /// `>` né l'intestazione `[!TYPE]`, e un intervallo stimato da una sola
+  /// delle due parti sposterebbe la memoria di scroll.
+  ({int start, int length}) _sourceSpanForBlock(
     String source,
     MD$Block block,
     int from, {
@@ -850,7 +844,19 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     final startFrom = from.clamp(0, source.length).toInt();
     final modelText = block.text.trim();
     final renderedTextTrimmed = renderedText.trim();
-    if (modelText.isEmpty && renderedTextTrimmed.isEmpty) return startFrom;
+    final fallbackLength = modelText.length > renderedTextTrimmed.length
+        ? modelText.length
+        : (renderedTextTrimmed.isNotEmpty ? renderedTextTrimmed.length : 1);
+    final isQuoteOrAlert = block is MD$Quote || block is MD$Alert;
+
+    if (modelText.isEmpty && renderedTextTrimmed.isEmpty) {
+      return (
+        start: startFrom,
+        length: isQuoteOrAlert
+            ? _quoteLength(source, startFrom, fallbackLength)
+            : fallbackLength,
+      );
+    }
 
     // In flutter_md 0.3.x a quote/alert with fenced code may have no leaf
     // spans: its selectable text is assembled from nested `.blocks`. Search
@@ -874,7 +880,6 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       }
     }
 
-    final isQuoteOrAlert = block is MD$Quote || block is MD$Alert;
     // Evitare di compilare una RegExp per ogni paragrafo/lista del reader.
     final quotePrefix = isQuoteOrAlert ? RegExp(r'^(>[ \t]*)+$') : null;
     for (final candidate in candidates) {
@@ -883,11 +888,13 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         final index = source.indexOf(candidate, candidateFrom);
         if (index < 0) break;
 
-        var lineStart = index == 0
+        final lineStart = index == 0
             ? 0
             : source.lastIndexOf('\n', index - 1) + 1;
+        if (quotePrefix == null) {
+          return (start: index, length: fallbackLength);
+        }
         final prefix = source.substring(lineStart, index);
-        if (quotePrefix == null) return index;
         if (!quotePrefix.hasMatch(prefix)) {
           // Un blocco quote può ripetere una riga già presente prima: non
           // accettare il primo match fuori da una riga con marker `>`.
@@ -897,53 +904,55 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
 
         // Un callout/fenced code può avere header e righe vuote prima del
         // primo testo reso: includere tutte le righe quote-prefixed contigue.
-        while (lineStart > startFrom) {
-          final previousLineEnd = lineStart - 1;
-          final previousLineStart = previousLineEnd == 0
-              ? 0
-              : source.lastIndexOf('\n', previousLineEnd - 1) + 1;
-          final previousLine = source.substring(
-            previousLineStart,
-            previousLineEnd,
-          );
-          if (previousLineStart < startFrom || !previousLine.startsWith('>')) {
-            break;
-          }
-          lineStart = previousLineStart;
-        }
-        return lineStart;
+        final start = _quoteStart(source, lineStart, startFrom);
+        return (
+          start: start,
+          length: _quoteLength(source, start, fallbackLength),
+        );
       }
     }
-    return startFrom;
+
+    if (isQuoteOrAlert) {
+      return (
+        start: startFrom,
+        length: _quoteLength(source, startFrom, fallbackLength),
+      );
+    }
+    return (start: startFrom, length: fallbackLength);
   }
 
-  /// Restituisce la lunghezza effettiva nel Markdown sorgente per quote e
-  /// alert, includendo i marker `>` e l'eventuale intestazione `[!TYPE]`.
-  /// Il parser 0.3.1 conserva il testo del corpo senza quei marker, quindi la
-  /// sola lunghezza di `block.text` sottostimerebbe il range sorgente e
-  /// sposterebbe la memoria semantica verso blocchi successivi.
-  int _sourceLengthForBlock(
-    String source,
-    MD$Block block,
-    int blockStart,
-    int fallbackLength,
-  ) {
-    if (block is! MD$Quote && block is! MD$Alert) return fallbackLength;
-    if (blockStart < 0 || blockStart >= source.length) return fallbackLength;
+  /// Inizio della sequenza di righe quote-prefixed che contiene [lineStart],
+  /// senza risalire oltre [limit].
+  int _quoteStart(String source, int lineStart, int limit) {
+    while (lineStart > limit) {
+      final previousLineEnd = lineStart - 1;
+      final previousLineStart = previousLineEnd == 0
+          ? 0
+          : source.lastIndexOf('\n', previousLineEnd - 1) + 1;
+      final previousLine = source.substring(previousLineStart, previousLineEnd);
+      if (previousLineStart < limit || !previousLine.startsWith('>')) break;
+      lineStart = previousLineStart;
+    }
+    return lineStart;
+  }
 
-    var lineStart = blockStart;
-    var blockEnd = blockStart;
+  /// Lunghezza delle righe quote-prefixed contigue che iniziano a [start].
+  /// flutter_md riconosce quote/callout solo se il marker è a colonna 0.
+  int _quoteLength(String source, int start, int fallbackLength) {
+    if (start < 0 || start >= source.length) return fallbackLength;
+
+    var lineStart = start;
+    var blockEnd = start;
     while (lineStart < source.length) {
       final newline = source.indexOf('\n', lineStart);
       final lineEnd = newline < 0 ? source.length : newline;
-      // flutter_md riconosce quote/callout solo se il marker è a colonna 0.
       if (!source.startsWith('>', lineStart)) break;
       blockEnd = lineEnd;
       if (newline < 0) break;
       lineStart = newline + 1;
     }
 
-    final sourceLength = blockEnd - blockStart;
+    final sourceLength = blockEnd - start;
     return sourceLength > 0 ? sourceLength : fallbackLength;
   }
 
@@ -1029,7 +1038,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       ),
       surfaceColor: surfaceColor,
       monospaceBackgroundColor: monospaceBackgroundColor,
-      monospaceFontFamily: 'JetBrains Mono',
+      monospaceFontFamily: AppTheme.monospaceFontFamily,
       dividerColor: theme.colorScheme.outline.withValues(alpha: 0.4),
       onLinkTap: (title, url) async {
         // Solo http, https e mailto (vedi safeExternalUri): qualunque altro
@@ -1145,7 +1154,6 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
               selectionColor: selectionColor,
               selectionControls: _platformSelectionControls,
               onSelectionChanged: (selection) {
-                _activeSelection = selection;
                 // Durante un ripristino programmatico la selezione passa per
                 // `null` per un istante: segnalarlo pianificherebbe il riarmo
                 // aptico (vedi `HapticsHelper.reportSelectionState`). Il
@@ -1419,7 +1427,6 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       _rebuildingSelectionOverlay = false;
     }
     _searchSelection = selection;
-    _activeSelection = selection;
     final state = _selectionScopeKey.currentState;
     if (state != null && state.toolbarIsVisible) state.hideToolbar();
     _scrollToDocumentId(hit.documentId);
@@ -1538,7 +1545,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     void check(int retriesLeft) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !state.mounted) return;
-        final selection = _activeSelection;
+        final selection = _selectionController.selection;
         if (selection == null || selection.isCollapsed) return;
         if (!state.toolbarIsVisible) state.showToolbar();
         if (retriesLeft > 0) check(retriesLeft - 1);
@@ -2200,7 +2207,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     if (pending.maxDistanceFromOrigin > _tapTouchSlop) return;
     if (DateTime.now().difference(pending.downTime) > _tapMaxDuration) return;
 
-    final selection = _activeSelection;
+    final selection = _selectionController.selection;
     if (selection == null || selection.isCollapsed) return;
     final state = _selectionScopeKey.currentState;
     if (state != null) _clearSelectionExplicitly(state);

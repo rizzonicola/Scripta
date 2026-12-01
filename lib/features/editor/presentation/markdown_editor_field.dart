@@ -199,8 +199,7 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
       scrollController: _scrollController,
       viewportRect: _viewportGlobalRect,
       // Qui il TextField non beneficia dell'auto-scroll di flutter_md:
-      // mantenere esplicitamente il ticker/reinjection custom dell'editor.
-      autoScrollEnabled: true,
+      // serve il ticker/reinjection custom dell'editor (default attivo).
       onScrollingChanged: (scrolling) =>
           HapticsHelper.selectionAutoScrollActive = scrolling,
     );

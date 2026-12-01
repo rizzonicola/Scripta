@@ -33,7 +33,7 @@ jobs:
         with:
           # Toolchain target della migrazione: il pubspec.lock è generato con
           # questo SDK, quindi `flutter pub get --enforce-lockfile` lo richiede.
-          flutter-version: '3.50.1'
+          flutter-version-file: .fvmrc
           cache: true
 
       - name: Install Linux Build Dependencies

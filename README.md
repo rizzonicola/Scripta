@@ -120,7 +120,7 @@ flutter run        # or: flutter run -d linux / windows / macos / <device-id>
 Before opening a pull request, run:
 
 ```bash
-flutter analyze
+flutter analyze --no-fatal-infos
 flutter test
 ```
 
@@ -162,7 +162,7 @@ Bug reports, feature ideas and pull requests are welcome. For larger changes, pl
 
 - [Open an issue](https://github.com/rizzonicola/Scripta/issues)
 - [Browse the source](https://github.com/rizzonicola/Scripta)
-- Run `flutter analyze` and `flutter test` before submitting a PR.
+- Run `flutter analyze --no-fatal-infos` and `flutter test` before submitting a PR.
 
 ---
 
