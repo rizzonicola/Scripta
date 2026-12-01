@@ -38,8 +38,20 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get --enforce-lockfile
 
+      # sqlite3 scarica la dylib precompilata durante i build hook: un
+      # download corrotto farebbe fallire l'intera release, quindi si
+      # ritenta una volta.
       - name: Build macOS (release)
-        run: flutter build macos --release
+        run: |
+          flutter build macos --release || {
+            echo "::warning::macOS build failed; retrying once."
+            flutter build macos --release
+          }
+
+      - name: Native asset hook logs
+        if: failure()
+        run: |
+          find .dart_tool/hooks_runner -name stderr.txt -print -exec cat {} \; 2>/dev/null || true
 
       - name: Individua l'app e verifica le architetture
         run: |
