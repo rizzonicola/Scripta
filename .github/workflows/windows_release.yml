@@ -113,8 +113,27 @@ jobs:
 
       # Nessun --target-platform: Flutter costruisce per l'architettura
       # dell'host (x64 sul runner x64, ARM64 sul runner ARM64).
+      # sqlite3 scarica la DLL precompilata durante i build hook: un errore
+      # di rete transitorio farebbe fallire l'intera release, quindi si
+      # ritenta una volta.
       - name: Build Windows (release)
-        run: flutter build windows --release
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::Windows build failed; retrying once."
+            flutter build windows --release
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+      - name: Native asset hook logs
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem .dart_tool/hooks_runner -Recurse -Filter stderr.txt -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "== $($_.FullName) =="
+            Get-Content $_.FullName
+          }
 
       - name: Individua il bundle Release
         shell: bash
