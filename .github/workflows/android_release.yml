@@ -40,7 +40,9 @@ jobs:
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          # AGP 9.3.1 ships a lint that calls Java 21's List.removeLast();
+          # running it on JDK 17 makes lintVitalAnalyzeRelease crash.
+          java-version: '21'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
