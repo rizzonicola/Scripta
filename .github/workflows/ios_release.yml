@@ -38,8 +38,15 @@ jobs:
 
       # Nessuna firma: l'IPA sarà ri-firmato dal sideloader (AltStore,
       # Sideloadly, ...) con l'Apple ID dell'utente.
+      # sqlite3 scarica la dylib precompilata durante i build hook: un
+      # download corrotto farebbe fallire l'intera release, quindi si
+      # ritenta una volta.
       - name: Build iOS (release, senza firma)
-        run: flutter build ios --release --no-codesign
+        run: |
+          flutter build ios --release --no-codesign || {
+            echo "::warning::iOS build failed; retrying once."
+            flutter build ios --release --no-codesign
+          }
 
       - name: Impacchetta l'IPA (Payload/Runner.app)
         run: |

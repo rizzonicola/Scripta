@@ -115,8 +115,15 @@ jobs:
             echo "keyPassword=$ANDROID_KEY_PASSWORD"
           } > android/key.properties
 
+      # sqlite3 scarica le librerie precompilate durante i build hook: un
+      # download corrotto farebbe fallire l'intera release, quindi si
+      # ritenta una volta.
       - name: Build Split APKs
-        run: flutter build apk --release --split-per-abi
+        run: |
+          flutter build apk --release --split-per-abi || {
+            echo "::warning::Android build failed; retrying once."
+            flutter build apk --release --split-per-abi
+          }
 
       - name: Rename Split APKs
         run: |
