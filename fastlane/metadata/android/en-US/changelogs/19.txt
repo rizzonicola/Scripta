@@ -1,0 +1,4 @@
+Version 1.1.9.
+
+- Flutter 3.50.1 migration.
+- Selection, scrolling and import fixes.
