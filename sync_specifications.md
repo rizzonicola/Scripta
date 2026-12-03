@@ -13,7 +13,7 @@
 > `server_wins`, file `.md` su disco). Quel protocollo **non esiste più**: oggi ogni cartella e ogni nota ha un `id` (UUID), il contenuto
 > sta nel database e la sync è uno scambio unico `POST /api/v1/sync`.
 >
-> **Ambito:** questo archivio contiene il client Flutter 1.1.9, non il repository
+> **Ambito:** questo archivio contiene il client Flutter 1.2.0, non il repository
 > `notes-server`. I dettagli server descritti qui sono il contratto atteso dal
 > client e non una verifica indipendente dell'implementazione server distribuita;
 > retention, autorizzazioni e compatibilità vanno confermate sulla release
@@ -304,7 +304,7 @@ richiesta alcuna elaborazione dal backend.
 2. **Esportazione Singola Nota**:
    - È disponibile il formato Markdown (`.md`).
    - Non risultano implementati export PDF o HTML nel servizio applicativo
-     1.1.9.
+     1.2.0.
 
 **Nota sulla riservatezza:** il servizio non cifra il contenuto del backup ZIP.
 Il file esportato contiene testo e metadati leggibili e va custodito come una

@@ -1,0 +1,7 @@
+Version 1.2.0.
+
+- More reliable sync: stricter response validation and atomic folder deletion.
+- Safer conflict handling when notes or folders change during sync.
+- Android: ZIP backups are imported in streaming, without copying the file to
+  the cache first.
+- Minor stability and import fixes.
