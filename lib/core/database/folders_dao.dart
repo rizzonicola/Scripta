@@ -245,7 +245,8 @@ class FoldersDao {
   /// Applica righe remote in un'unica transazione. Stessa regola di
   /// `NotesDao.applyRemoteLWWBatch`: la copia remota vince se la riga locale
   /// non esiste, è pulita (`dirty = 0`) o è meno recente; una modifica locale
-  /// sporca e più recente non viene mai sovrascritta. Le righe applicate
+  /// sporca e più recente o con lo stesso timestamp non viene mai
+  /// sovrascritta. Le righe applicate
   /// diventano pulite. `isExpanded` e `orderIndex` non fanno parte del DTO
   /// della riga e vengono sempre preservati qui; `orderIndex` è sincronizzato
   /// separatamente tramite `OrderingPush`.
@@ -279,8 +280,8 @@ class FoldersDao {
         if (existing == null) {
           isExpanded = remote.isExpanded;
           orderIndex = remote.orderIndex;
-        } else if (existing.dirty && remote.updatedAt < existing.updatedAt) {
-          continue; // modifica locale non ancora inviata e più recente: resta
+        } else if (existing.dirty && remote.updatedAt <= existing.updatedAt) {
+          continue; // modifica locale non ancora inviata: resta anche a pari data
         } else {
           isExpanded = existing.isExpanded;
           orderIndex = existing.orderIndex;
@@ -314,20 +315,39 @@ class FoldersDao {
     return sortFoldersParentsFirst(rows.map(FolderRow.fromMap).toList());
   }
 
-  /// Vedi `NotesDao.markSynced`.
-  Future<void> markSynced(Map<String, int> idToPushedUpdatedAt) async {
-    if (idToPushedUpdatedAt.isEmpty) return;
+  /// Vedi `NotesDao.markSynced`: azzera `dirty` solo se la riga è ancora
+  /// identica a quella inviata. `isExpanded` e `orderIndex` restano fuori dal
+  /// confronto perché non fanno parte del push per-riga.
+  Future<void> markSynced(Iterable<FolderRow> pushed) async {
+    final sent = {for (final row in pushed) row.id: row};
+    if (sent.isEmpty) return;
     final db = await _db;
-    final batch = db.batch();
-    for (final e in idToPushedUpdatedAt.entries) {
-      batch.update(
-        'folders',
-        {'dirty': 0},
-        where: 'id = ? AND updated_at = ?',
-        whereArgs: [e.key, e.value],
-      );
-    }
-    await batch.commit(noResult: true);
+    await db.transaction((txn) async {
+      final toClear = <String>[];
+      for (final ids in chunked(sent.keys.toList())) {
+        final rows = await txn.query(
+          'folders',
+          where: 'id IN (${sqlPlaceholders(ids.length)})',
+          whereArgs: ids,
+        );
+        for (final map in rows) {
+          final current = FolderRow.fromMap(map);
+          final expected = sent[current.id];
+          if (expected != null && _sameSyncedFolder(current, expected)) {
+            toClear.add(current.id);
+          }
+        }
+      }
+      if (toClear.isEmpty) return;
+      final batch = txn.batch();
+      for (final ids in chunked(toClear)) {
+        batch.rawUpdate(
+          'UPDATE folders SET dirty = 0 WHERE id IN (${sqlPlaceholders(ids.length)})',
+          ids,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   /// Elimina i tombstone già confermati dal server (`dirty = 0`). Stessa
@@ -515,3 +535,12 @@ class FoldersDao {
     await db.delete('folders');
   }
 }
+
+/// Campi che viaggiano nel DTO della cartella. `isExpanded` e `orderIndex`
+/// sono esclusi: il primo è solo UI locale, il secondo viaggia nel blob
+/// `OrderingPush` separato.
+bool _sameSyncedFolder(FolderRow a, FolderRow b) =>
+    a.name == b.name &&
+    a.parentId == b.parentId &&
+    a.updatedAt == b.updatedAt &&
+    a.deletedAt == b.deletedAt;

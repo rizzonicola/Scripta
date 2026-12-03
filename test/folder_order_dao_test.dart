@@ -53,7 +53,9 @@ void main() {
     await dao.upsert(
       _folder('f', name: 'Locale', isExpanded: false, orderIndex: 7),
     );
-    await dao.markSynced({'f': 1000});
+    await dao.markSynced([
+      _folder('f', name: 'Locale', isExpanded: false, orderIndex: 7),
+    ]);
 
     await dao.applyRemoteLWW(_folder('f', name: 'Remoto', updatedAt: 2000));
 
@@ -70,7 +72,10 @@ void main() {
       final dao = FoldersDao();
       await dao.upsert(_folder('a'));
       await dao.upsert(_folder('b'));
-      await dao.markSynced({'a': 1000, 'b': 1000});
+      await dao.markSynced([
+        _folder('a', updatedAt: 1000),
+        _folder('b', updatedAt: 1000),
+      ]);
 
       await dao.setOrderIndexes({'a': 2, 'b': 1});
 

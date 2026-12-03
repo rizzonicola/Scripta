@@ -1744,16 +1744,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           // = server senza caps: nessuna funzione opzionale).
           _rememberServerCaps(serverUrl, response.caps);
 
-          // 1) Righe inviate -> pulite (solo se non ri-modificate durante il
-          //    round-trip). 2) Applica la risposta (che include anche la
-          //    versione del server per i conflitti persi). Ordine importante:
-          //    markSynced prima, così l'eco del server sostituisce le righe.
-          await _foldersDao.markSynced({
-            for (final f in dirtyFolders) f.id: f.updatedAt,
-          });
-          await _notesDao.markSynced({
-            for (final n in dirtyNotes) n.id: n.updatedAt,
-          });
+          // 1) Righe inviate -> pulite (solo se identiche alla copia spedita,
+          //    anche a parità di millisecondo). 2) Applica la risposta (che
+          //    include anche la versione del server per i conflitti persi).
+          //    Ordine importante: markSynced prima, così l'eco del server
+          //    sostituisce le righe non ri-modificate.
+          await _foldersDao.markSynced(dirtyFolders);
+          await _notesDao.markSynced(dirtyNotes);
 
           if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
             return false;

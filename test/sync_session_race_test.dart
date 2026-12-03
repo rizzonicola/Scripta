@@ -130,12 +130,12 @@ class _BlockingNotesDao extends NotesDao {
   }
 
   @override
-  Future<void> markSynced(Map<String, int> idToPushedUpdatedAt) async {
+  Future<void> markSynced(Iterable<NoteRow> pushed) async {
     if (block && releaseGate != null) {
       entered?.complete();
       await releaseGate!.future;
     }
-    await super.markSynced(idToPushedUpdatedAt);
+    await super.markSynced(pushed);
   }
 }
 

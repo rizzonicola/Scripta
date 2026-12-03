@@ -60,10 +60,43 @@ void main() {
       // "a" viene ri-modificata mentre la sync era in corso.
       await dao.upsert(_note('a', updatedAt: 2000));
 
-      await dao.markSynced({'a': 1000, 'b': 1000});
+      await dao.markSynced([
+        _note('a', updatedAt: 1000),
+        _note('b', updatedAt: 1000),
+      ]);
 
       final dirty = (await dao.listDirty()).map((r) => r.id).toSet();
       expect(dirty, {'a'});
+    },
+  );
+
+  test(
+    'markSynced non azzera una riga ri-modificata nello stesso millisecondo',
+    () async {
+      final dao = NotesDao();
+      await dao.upsert(_note('a', updatedAt: 1000, title: 'inviata'));
+      // Seconda modifica durante il round-trip con lo stesso millisecondo:
+      // il solo confronto su updated_at non la distinguerebbe.
+      await dao.upsert(_note('a', updatedAt: 1000, title: 'seconda modifica'));
+
+      await dao.markSynced([_note('a', updatedAt: 1000, title: 'inviata')]);
+
+      expect((await dao.listDirty()).map((r) => r.id).toSet(), {'a'});
+    },
+  );
+
+  test(
+    'una pull a pari timestamp non sovrascrive una modifica locale sporca',
+    () async {
+      final dao = NotesDao();
+      await dao.upsert(_note('a', updatedAt: 5000, title: 'locale'));
+
+      await dao.applyRemoteLWWBatch([
+        _note('a', updatedAt: 5000, title: 'remota'),
+      ]);
+
+      expect((await dao.getById('a'))!.title, 'locale');
+      expect((await dao.listDirty()).map((r) => r.id).toSet(), {'a'});
     },
   );
 
@@ -86,7 +119,9 @@ void main() {
       await dao.upsert(
         _note('a', updatedAt: 9000, title: 'locale (orologio avanti)'),
       );
-      await dao.markSynced({'a': 9000});
+      await dao.markSynced([
+        _note('a', updatedAt: 9000, title: 'locale (orologio avanti)'),
+      ]);
       await dao.applyRemoteLWWBatch([
         _note('a', updatedAt: 3000, title: 'server'),
       ]);

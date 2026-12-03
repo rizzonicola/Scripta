@@ -178,7 +178,7 @@ void main() {
       () async {
         final dao = NotesDao();
         await dao.upsert(_note('a', createdAt: 50, updatedAt: 1000));
-        await dao.markSynced({'a': 1000});
+        await dao.markSynced([_note('a', createdAt: 50, updatedAt: 1000)]);
 
         await dao.applyRemoteLWWBatch([
           _note('a', createdAt: 999, updatedAt: 2000, title: 'dal server'),
@@ -195,7 +195,7 @@ void main() {
       () async {
         final dao = NotesDao();
         await dao.upsert(_note('a', createdAt: 9000, updatedAt: 9500));
-        await dao.markSynced({'a': 9500});
+        await dao.markSynced([_note('a', createdAt: 9000, updatedAt: 9500)]);
 
         await dao.applyRemoteLWWBatch([
           _note('a', createdAt: 5000, updatedAt: 3000),
@@ -208,7 +208,7 @@ void main() {
     test('una data di creazione remota assente usa updated_at', () async {
       final dao = NotesDao();
       await dao.upsert(_note('a', createdAt: 50, updatedAt: 1000));
-      await dao.markSynced({'a': 1000});
+      await dao.markSynced([_note('a', createdAt: 50, updatedAt: 1000)]);
 
       await dao.applyRemoteLWWBatch([
         _note('a', createdAt: 0, updatedAt: 3000),
@@ -345,8 +345,14 @@ void main() {
 
         // Partire da righe pulite permette di controllare che il rollback
         // ripristini anche `dirty`, oltre a `updated_at` e `deleted_at`.
-        await folders.markSynced({'root': 1000, 'child': 1000});
-        await notes.markSynced({'root-note': 1000, 'child-note': 1000});
+        await folders.markSynced([
+          _folder('root', updatedAt: 1000),
+          _folder('child', parentId: 'root', updatedAt: 1000),
+        ]);
+        await notes.markSynced([
+          _note('root-note', folderId: 'root', updatedAt: 1000),
+          _note('child-note', folderId: 'child', updatedAt: 1000),
+        ]);
         expect(await folders.listDirty(), isEmpty);
         expect(await notes.listDirty(), isEmpty);
 
@@ -456,7 +462,9 @@ void main() {
     test('cascadeSoftDelete marca come sporche le righe cancellate', () async {
       final folders = FoldersDao();
       await folders.upsert(_folder('root'));
-      await folders.markSynced({'root': 1000}); // parte da pulita
+      await folders.markSynced([
+        _folder('root', updatedAt: 1000),
+      ]); // parte da pulita
 
       await folders.cascadeSoftDelete(
         'root',
@@ -472,7 +480,9 @@ void main() {
       () async {
         final folders = FoldersDao();
         await folders.upsert(_folder('f', name: 'F', isExpanded: false));
-        await folders.markSynced({'f': 1000});
+        await folders.markSynced([
+          _folder('f', name: 'F', isExpanded: false, updatedAt: 1000),
+        ]);
 
         await folders.applyRemoteLWWBatch([
           _folder('f', name: 'Rinominata', isExpanded: true, updatedAt: 2000),
@@ -492,6 +502,38 @@ void main() {
 
         await folders.applyRemoteLWWBatch([
           _folder('f', name: 'remota vecchia', updatedAt: 4000),
+        ]);
+
+        expect((await folders.getById('f'))!.name, 'locale');
+        expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
+      },
+    );
+
+    test(
+      'markSynced non azzera una cartella ri-modificata nello stesso millisecondo',
+      () async {
+        final folders = FoldersDao();
+        await folders.upsert(_folder('f', name: 'inviata', updatedAt: 1000));
+        await folders.upsert(
+          _folder('f', name: 'seconda modifica', updatedAt: 1000),
+        );
+
+        await folders.markSynced([
+          _folder('f', name: 'inviata', updatedAt: 1000),
+        ]);
+
+        expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
+      },
+    );
+
+    test(
+      'applyRemoteLWWBatch non sovrascrive una cartella sporca a pari timestamp',
+      () async {
+        final folders = FoldersDao();
+        await folders.upsert(_folder('f', name: 'locale', updatedAt: 5000));
+
+        await folders.applyRemoteLWWBatch([
+          _folder('f', name: 'remota', updatedAt: 5000),
         ]);
 
         expect((await folders.getById('f'))!.name, 'locale');

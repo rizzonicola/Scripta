@@ -135,23 +135,46 @@ class ImportService {
     WidgetRef ref,
   ) async {
     try {
-      // file_picker 13.x espone pickFile() per selezioni singole; pickFiles()
-      // consente più selezioni e non è adatto a questo flusso. Il metodo
-      // restituisce null quando l'utente annulla.
-      final picked = await FilePicker.pickFile(
-        dialogTitle: 'Seleziona un backup ZIP da importare',
-        type: FileType.custom,
-        allowedExtensions: ['zip'],
-      );
-      if (picked == null || !context.mounted) return;
-      // Non usare readAsBytes(): con sorgenti pathless materializzerebbe
-      // l'intero ZIP prima del controllo di dimensione. Lo stream del picker
-      // viene invece consumato al massimo fino a maxZipBytes + 1; il byte
-      // aggiuntivo basta a rifiutare l'archivio e interrompe la lettura anche
-      // quando il provider non espone un filesystem path o una size affidabile.
       final Uint8List bytes;
       try {
-        bytes = await readLimitedBytes(picked.readAsByteStream(), maxZipBytes);
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          // SAF legge il content URI in streaming: il file non viene prima
+          // copiato nella cache dell'app senza limite dal picker nativo.
+          final saf = Saf();
+          final picked = await saf.pickFile();
+          if (picked == null || picked.isDir || !context.mounted) return;
+          if (p.extension(picked.name).toLowerCase() != '.zip') {
+            _showSnack(
+              context,
+              'Seleziona un file ZIP da importare.',
+              isError: true,
+            );
+            return;
+          }
+          bytes = await readLimitedBytes(
+            await saf.readFileStream(picked.uri, bufferSize: safReadChunkBytes),
+            maxZipBytes,
+          );
+        } else {
+          // file_picker 13.x espone pickFile() per selezioni singole; pickFiles()
+          // consente più selezioni e non è adatto a questo flusso. Il metodo
+          // restituisce null quando l'utente annulla.
+          final picked = await FilePicker.pickFile(
+            dialogTitle: 'Seleziona un backup ZIP da importare',
+            type: FileType.custom,
+            allowedExtensions: ['zip'],
+          );
+          if (picked == null || !context.mounted) return;
+          // Non usare readAsBytes(): con sorgenti pathless materializzerebbe
+          // l'intero ZIP prima del controllo di dimensione. Lo stream del
+          // picker viene consumato al massimo fino a maxZipBytes + 1; il byte
+          // aggiuntivo basta a rifiutare l'archivio e interrompe la lettura
+          // anche quando il provider non espone un path o una size affidabile.
+          bytes = await readLimitedBytes(
+            picked.readAsByteStream(),
+            maxZipBytes,
+          );
+        }
       } catch (_) {
         if (context.mounted) {
           _showSnack(

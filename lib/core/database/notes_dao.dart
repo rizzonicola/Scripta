@@ -191,9 +191,11 @@ class NotesDao {
   ///  - la riga locale è PULITA (`dirty = 0`, nessuna modifica in attesa di
   ///    invio): il server è autoritativo (include il caso in cui il server
   ///    ha corretto un timestamp con clock skew o ha risolto un conflitto), oppure
-  ///  - la copia remota è più recente o uguale (`updated_at`, LWW).
-  /// Una riga locale SPORCA e più recente resta intatta (e dirty): la
-  /// modifica non ancora inviata non viene mai cancellata da una pull.
+  ///  - la copia remota è più recente (`updated_at`, LWW).
+  /// Una riga locale SPORCA e più recente O con lo stesso timestamp resta
+  /// intatta (e dirty): la modifica non ancora inviata non viene mai
+  /// cancellata da una pull. A parità di timestamp vince il locale, che verrà
+  /// inviato al giro successivo; il server applica il push con `>=`.
   /// Le righe applicate diventano pulite (`dirty = 0`).
   ///
   /// `createdAt` è sincronizzato come gli altri metadati: quando la versione
@@ -232,8 +234,8 @@ class NotesDao {
         final existing = local[remote.id];
         if (existing != null &&
             existing.dirty &&
-            remote.updatedAt < existing.updatedAt) {
-          continue; // modifica locale non ancora inviata e più recente: resta
+            remote.updatedAt <= existing.updatedAt) {
+          continue; // modifica locale non ancora inviata: resta anche a pari data
         }
         // La creazione non può essere posteriore a una modifica conosciuta:
         // se il remoto manca del campo (server vecchio) o ha una data
@@ -280,23 +282,41 @@ class NotesDao {
     return rows.map(NoteRow.fromMap).toList();
   }
 
-  /// Segna come pulite le righe appena inviate, MA solo se non sono state
-  /// modificate di nuovo durante il round-trip di rete: la condizione su
-  /// `updated_at` (valore che era stato inviato) evita di perdere una
-  /// modifica fatta mentre la sync era in corso.
-  Future<void> markSynced(Map<String, int> idToPushedUpdatedAt) async {
-    if (idToPushedUpdatedAt.isEmpty) return;
+  /// Segna come pulite le righe appena inviate, MA solo se sono ancora
+  /// identiche alla copia spedita. Il confronto sull'intera riga, non sul solo
+  /// `updated_at`, copre anche una seconda modifica avvenuta nello stesso
+  /// millisecondo durante il round-trip: un timestamp uguale non basta a
+  /// dimostrare che il contenuto non sia cambiato.
+  Future<void> markSynced(Iterable<NoteRow> pushed) async {
+    final sent = {for (final row in pushed) row.id: row};
+    if (sent.isEmpty) return;
     final db = await _db;
-    final batch = db.batch();
-    for (final e in idToPushedUpdatedAt.entries) {
-      batch.update(
-        'notes',
-        {'dirty': 0},
-        where: 'id = ? AND updated_at = ?',
-        whereArgs: [e.key, e.value],
-      );
-    }
-    await batch.commit(noResult: true);
+    await db.transaction((txn) async {
+      final toClear = <String>[];
+      for (final ids in chunked(sent.keys.toList())) {
+        final rows = await txn.query(
+          'notes',
+          where: 'id IN (${sqlPlaceholders(ids.length)})',
+          whereArgs: ids,
+        );
+        for (final map in rows) {
+          final current = NoteRow.fromMap(map);
+          final expected = sent[current.id];
+          if (expected != null && _sameSyncedNote(current, expected)) {
+            toClear.add(current.id);
+          }
+        }
+      }
+      if (toClear.isEmpty) return;
+      final batch = txn.batch();
+      for (final ids in chunked(toClear)) {
+        batch.rawUpdate(
+          'UPDATE notes SET dirty = 0 WHERE id IN (${sqlPlaceholders(ids.length)})',
+          ids,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   /// Elimina fisicamente i tombstone già confermati dal server
@@ -376,3 +396,16 @@ class NotesDao {
     await db.delete('notes');
   }
 }
+
+/// Campi che viaggiano nel DTO della nota. Esclusi `dirty` (stato locale) e
+/// l'id, già usato come chiave della mappa delle righe inviate.
+bool _sameSyncedNote(NoteRow a, NoteRow b) =>
+    a.title == b.title &&
+    a.content == b.content &&
+    a.folderId == b.folderId &&
+    a.isFavorite == b.isFavorite &&
+    a.isPinned == b.isPinned &&
+    a.orderIndex == b.orderIndex &&
+    a.createdAt == b.createdAt &&
+    a.updatedAt == b.updatedAt &&
+    a.deletedAt == b.deletedAt;
