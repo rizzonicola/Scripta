@@ -331,8 +331,26 @@ class NotesDao {
     await deleteByIds(db, 'notes', stale, onlyClean: true);
   }
 
-  /// Soft-delete di tutte le note attive di una cartella, usata dalla
-  /// cascade quando quella cartella (o un suo antenato) viene cancellata.
+  /// Soft-delete di tutte le note attive appartenenti alle cartelle indicate.
+  /// Il chiamante passa la transaction che comprende anche l'aggiornamento
+  /// delle cartelle: note e cartelle diventano tombstone nello stesso commit.
+  Future<void> softDeleteByFoldersInTransaction(
+    Transaction txn,
+    List<String> folderIds,
+    int now,
+  ) async {
+    for (final ids in chunked(folderIds)) {
+      await txn.rawUpdate(
+        'UPDATE notes SET updated_at = ?, deleted_at = ?, dirty = 1 '
+        'WHERE deleted_at IS NULL '
+        'AND folder_id IN (${sqlPlaceholders(ids.length)})',
+        [now, now, ...ids],
+      );
+    }
+  }
+
+  /// Variante singola mantenuta per gli altri chiamanti che non partecipano
+  /// a una cascade multi-tabella.
   Future<void> softDeleteByFolder(String folderId, int now) async {
     final db = await _db;
     await db.update(

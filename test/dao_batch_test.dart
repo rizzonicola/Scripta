@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
 import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
@@ -314,7 +315,7 @@ void main() {
         await folders.cascadeSoftDelete(
           'root',
           5000,
-          deleteNotesInFolder: notes.softDeleteByFolder,
+          deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
         );
 
         expect((await folders.getActive()).map((f) => f.id).toSet(), {
@@ -331,6 +332,110 @@ void main() {
     );
 
     test(
+      'cascadeSoftDelete annulla note e cartelle se la transaction fallisce',
+      () async {
+        final folders = FoldersDao();
+        final notes = NotesDao();
+        await folders.upsert(_folder('root'));
+        await folders.upsert(_folder('child', parentId: 'root'));
+        await notes.upsertBatch([
+          _note('root-note', folderId: 'root'),
+          _note('child-note', folderId: 'child'),
+        ]);
+
+        // Partire da righe pulite permette di controllare che il rollback
+        // ripristini anche `dirty`, oltre a `updated_at` e `deleted_at`.
+        await folders.markSynced({'root': 1000, 'child': 1000});
+        await notes.markSynced({'root-note': 1000, 'child-note': 1000});
+        expect(await folders.listDirty(), isEmpty);
+        expect(await notes.listDirty(), isEmpty);
+
+        final db = await AppDatabase.instance.db;
+        // Il trigger fallisce durante lo statement di produzione che aggiorna
+        // le cartelle. Il wrapper registra che l'UPDATE delle note è terminato
+        // prima dell'errore: così il test dimostra il rollback multi-tabella,
+        // non soltanto un fallimento avvenuto prima di toccare le note.
+        await db.execute('''
+          CREATE TRIGGER fail_folder_soft_delete
+          BEFORE UPDATE ON folders
+          WHEN OLD.id = 'root'
+          BEGIN
+            SELECT RAISE(ABORT, 'failure injection');
+          END;
+        ''');
+
+        var notesSoftDeleteCompleted = false;
+        Future<void> deleteNotesThenRecord(
+          Transaction txn,
+          List<String> folderIds,
+          int now,
+        ) async {
+          await notes.softDeleteByFoldersInTransaction(txn, folderIds, now);
+          notesSoftDeleteCompleted = true;
+        }
+
+        await expectLater(
+          folders.cascadeSoftDelete(
+            'root',
+            6000,
+            deleteNotesInFolders: deleteNotesThenRecord,
+          ),
+          throwsA(isA<Exception>()),
+        );
+
+        expect(notesSoftDeleteCompleted, isTrue);
+        expect((await folders.getActive()).map((f) => f.id).toSet(), {
+          'root',
+          'child',
+        });
+        expect(await _activeNoteIds(notes), {'root-note', 'child-note'});
+        expect(await folders.listDirty(), isEmpty);
+        expect(await notes.listDirty(), isEmpty);
+        for (final id in ['root', 'child']) {
+          final row = (await folders.getById(id))!;
+          expect(row.deletedAt, isNull, reason: id);
+          expect(row.updatedAt, 1000, reason: id);
+        }
+        for (final id in ['root-note', 'child-note']) {
+          final row = (await notes.getById(id))!;
+          expect(row.deletedAt, isNull, reason: id);
+          expect(row.updatedAt, 1000, reason: id);
+        }
+
+        await db.execute('DROP TRIGGER fail_folder_soft_delete');
+      },
+    );
+
+    test('cascadeSoftDelete gestisce sottoalberi oltre 500 ID', () async {
+      final folders = FoldersDao();
+      final notes = NotesDao();
+      await folders.upsert(_folder('root'));
+      final db = await AppDatabase.instance.db;
+      final folderBatch = db.batch();
+      for (var i = 0; i < 505; i++) {
+        folderBatch.insert('folders', {
+          ..._folder('child-$i', parentId: 'root').toMap(),
+          'dirty': 1,
+        });
+      }
+      await folderBatch.commit(noResult: true);
+      await notes.upsertBatch([
+        for (var i = 0; i < 505; i++) _note('note-$i', folderId: 'child-$i'),
+      ]);
+
+      await folders.cascadeSoftDelete(
+        'root',
+        7000,
+        deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
+      );
+
+      expect(await folders.getActive(), isEmpty);
+      expect(await notes.getActive(), isEmpty);
+      expect((await folders.listDirty()).length, 506);
+      expect((await notes.listDirty()).length, 505);
+    });
+
+    test(
       'cascadeSoftDelete termina anche con riferimenti genitore ciclici',
       () async {
         final folders = FoldersDao();
@@ -340,7 +445,7 @@ void main() {
         await folders.cascadeSoftDelete(
           'a',
           7000,
-          deleteNotesInFolder: (folderId, now) async {},
+          deleteNotesInFolders: (txn, folderIds, now) async {},
         );
 
         expect((await folders.getById('a'))!.deletedAt, 7000);
@@ -356,7 +461,7 @@ void main() {
       await folders.cascadeSoftDelete(
         'root',
         5000,
-        deleteNotesInFolder: (folderId, now) async {},
+        deleteNotesInFolders: (txn, folderIds, now) async {},
       );
 
       expect((await folders.listDirty()).map((f) => f.id).toSet(), {'root'});

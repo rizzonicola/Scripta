@@ -12,6 +12,12 @@
 > Le versioni 1.x di questo documento descrivevano un protocollo **a percorsi** (`relative_path`, liste `accepted` e
 > `server_wins`, file `.md` su disco). Quel protocollo **non esiste più**: oggi ogni cartella e ogni nota ha un `id` (UUID), il contenuto
 > sta nel database e la sync è uno scambio unico `POST /api/v1/sync`.
+>
+> **Ambito:** questo archivio contiene il client Flutter 1.1.9, non il repository
+> `notes-server`. I dettagli server descritti qui sono il contratto atteso dal
+> client e non una verifica indipendente dell'implementazione server distribuita;
+> retention, autorizzazioni e compatibilità vanno confermate sulla release
+> backend effettivamente abbinata al client.
 
 ---
 
@@ -40,19 +46,19 @@ Il client conserva i dati in un database **SQLite** locale (pacchetto `sqflite`,
 │ name            │       │ title, content   │
 │ parent_id       │       │ folder_id        │
 │ is_expanded *   │       │ is_favorite      │
-│ updated_at (ms) │       │ is_pinned        │
-│ deleted_at (ms) │       │ order_index      │
-│ dirty           │       │ created_at *     │
-└─────────────────┘       │ updated_at (ms)  │
-                          │ deleted_at (ms)  │
+│ order_index †   │       │ is_pinned        │
+│ updated_at (ms) │       │ order_index      │
+│ deleted_at (ms) │       │ created_at       │
+│ dirty           │       │ updated_at (ms)  │
+└─────────────────┘       │ deleted_at (ms)  │
                           │ dirty            │
                           └──────────────────┘
 ┌─────────────────┐
-│    SYNC_META    │      * campi SOLO locali: non vengono mai inviati
-├─────────────────┤
-│ key (TEXT PK)   │
-│ value (TEXT)    │      oggi: `last_synced_at` (il cursore)
-└─────────────────┘
+│    SYNC_META    │      * `is_expanded`: solo locale, mai inviato.
+├─────────────────┤      † `folders.order_index`: persistito in SQLite,
+│ key (TEXT PK)   │         ma sincronizzato separatamente nel blob
+│ value (TEXT)    │         `OrderingPush` se `syncOrdering` è attivo.
+└─────────────────┘      oggi: `last_synced_at` (il cursore)
 ```
 
 `parent_id` e `folder_id` sono semplici colonne di testo, **senza chiave esterna** nel database locale: l'integrità dei riferimenti la verifica il server (vedi §4.2, rifiuti `422`).
@@ -65,6 +71,7 @@ CREATE TABLE folders (
   name        TEXT NOT NULL,
   parent_id   TEXT,
   is_expanded INTEGER NOT NULL DEFAULT 1,
+  order_index INTEGER NOT NULL DEFAULT 0, -- persistito localmente; sync separata via OrderingPush
   updated_at  INTEGER NOT NULL,
   deleted_at  INTEGER,
   dirty       INTEGER NOT NULL DEFAULT 1
@@ -89,12 +96,22 @@ CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- PARZIALI sui tombstone (`WHERE deleted_at IS NOT NULL`).
 ```
 
-Tutti i timestamp sono **millisecondi** Unix UTC.
+Tutti i timestamp sono **millisecondi** Unix UTC. `folders.order_index` è stato
+aggiunto nella migrazione incrementale **v3 → v4**. Il valore è persistito
+nella tabella locale `folders`, ma non fa parte di `FolderChangeDto` e non
+partecipa al push per-riga selezionato tramite `dirty`: quando l'opzione
+`syncOrdering` è attiva, il client lo include separatamente in
+`SyncRequest.ordering.data.folders`, tramite `OrderingPush` con `base_version`.
+La risposta remota può applicarlo con `setOrderIndexes`, che non modifica
+`updated_at` né `dirty`. `folders.is_expanded` resta invece esclusivamente
+locale e non viene inviato. `notes.order_index` e `notes.created_at` fanno
+parte del DTO della nota e del payload wire; gli ordinamenti personalizzati
+delle note sono inoltre rappresentati nel blob separato di posizionamento.
 
 ### 2.3 Selezione di ciò che si invia: `dirty`
 - Ogni scrittura **locale** (`upsert`) imposta `dirty = 1`. È il flag a decidere cosa va inviato, **non** il confronto fra `updated_at` e l'orologio: un orologio del dispositivo sbagliato non può far perdere modifiche.
 - Le righe applicate dalla pull sono scritte con `dirty = 0`.
-- Dopo un invio riuscito, `markSynced` azzera `dirty` **solo se la riga non è cambiata** durante il round-trip (confronto sull'`updated_at` letto prima dell'invio): una modifica fatta mentre la sync era in corso resta sporca e parte al giro successivo.
+- Dopo un invio riuscito, `markSynced` confronta l'`updated_at` letto prima dell'invio e azzera `dirty` solo se il valore coincide ancora. Questo protegge le modifiche con timestamp diverso, ma `updated_at` ha granularità millisecondale e non distingue due mutazioni nello stesso millisecondo: non è un token di revisione monotono. Il client 1.1.9 conserva quindi una race nota; la correzione richiede una revisione locale dedicata.
 
 ### 2.4 Ciclo di Vita delle Eliminazioni (Tombstoning)
 1. Eliminare una cartella o una nota **non cancella la riga**: imposta `deleted_at` (e `dirty = 1`). La riga resta nel database locale come *tombstone*.
@@ -266,15 +283,32 @@ Invia l'aggiornamento completo delle preferenze non appena l'utente modifica tem
 
 ### 4.5 Esportazione Dati e Backup: Architettura Client-Side (`ExportService`)
 
-A tutela della privacy (zero-knowledge) e per garantire la massima efficienza senza gravare con elaborazioni compresse sul backend Go, l'esportazione dell'archivio documentale è gestita interamente lato client tramite `ExportService` (`lib/core/services/export_service.dart`):
+L'esportazione è gestita interamente dal client Flutter tramite
+`ExportService` (`lib/features/export/services/export_service.dart`) e la
+costruzione ZIP in `lib/features/export/services/export_archive.dart`. Non è
+richiesta alcuna elaborazione dal backend.
 
 1. **Esportazione Archivio Completo (ZIP)**:
-   - Viene generato un file ZIP compresso (`archive`) preservando l'intera gerarchia delle cartelle, i file Markdown `.md` e il file `settings.json` con le preferenze correnti.
-   - Supporto nativo al selettore di sistema (Android SAF, iOS Files, Linux/macOS/Windows file picker).
+   - Il file ZIP preserva la gerarchia delle cartelle e contiene i file Markdown
+     `.md` e un manifest radice chiamato `scripta-backup.json`.
+   - Il manifest usa `format: "scripta-backup"`, `version: 1` e include le liste
+     `folders` e `notes`; il backup completo include inoltre le preferenze
+     correnti nell'oggetto `settings` dello stesso manifest (non in un file
+     `settings.json` separato).
+   - Le cartelle vuote e i metadati delle note sono rappresentati nel manifest.
+     L'export di una singola cartella usa lo stesso manifest ma non include
+     `settings`.
+   - Il selettore di sistema gestisce il salvataggio; su Android/iOS il client
+     dispone anche di un fallback nella directory privata dell'app se il picker
+     non è disponibile.
 2. **Esportazione Singola Nota**:
-   - Formato grezzo Markdown (`.md`)
-   - Formato documento PDF con impaginazione tipografica curata (`pdf` package)
-   - Formato HTML renderizzato con foglio di stile coerente con il tema attivo.
+   - È disponibile il formato Markdown (`.md`).
+   - Non risultano implementati export PDF o HTML nel servizio applicativo
+     1.1.9.
+
+**Nota sulla riservatezza:** il servizio non cifra il contenuto del backup ZIP.
+Il file esportato contiene testo e metadati leggibili e va custodito come una
+copia non cifrata dei dati dell'utente.
 
 ---
 

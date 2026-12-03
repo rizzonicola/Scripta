@@ -319,8 +319,17 @@ class SyncResponse {
   });
 
   factory SyncResponse.fromJson(Map<String, dynamic> json) {
+    // `server_time` è il cursore della sync: il backend lo emette sempre come
+    // epoch millis intero e strettamente crescente. Un 200 senza cursore
+    // valido (proxy, server incompatibile) non deve far avanzare il cursore a
+    // zero né troncare un decimale: si rifiuta la risposta prima di toccare
+    // dirty state e tombstone.
+    final serverTime = json['server_time'];
+    if (serverTime is! int || serverTime <= 0) {
+      throw const FormatException('server_time mancante o non valido');
+    }
     return SyncResponse(
-      serverTime: (json['server_time'] as num?)?.toInt() ?? 0,
+      serverTime: serverTime,
       fullResync: json['full_resync'] == true,
       folders:
           (json['folders'] as List<dynamic>?)

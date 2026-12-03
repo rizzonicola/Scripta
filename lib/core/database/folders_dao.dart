@@ -12,9 +12,10 @@ class FolderRow {
   final String? parentId;
   final bool isExpanded;
 
-  /// Posizione manuale tra i fratelli (stesso `parent_id`). È un dato
-  /// puramente LOCALE, come [isExpanded]: non viaggia nella sync e non tocca
-  /// `updated_at`, così riordinare non genera traffico verso il server.
+  /// Posizione manuale tra i fratelli (stesso `parent_id`). È persistita nel
+  /// DB locale ma non fa parte di `FolderChangeDto` e non tocca `updated_at`
+  /// né `dirty`; viene sincronizzata separatamente nel blob `OrderingPush`
+  /// quando `syncOrdering` è attivo.
   final int orderIndex;
 
   final int updatedAt;
@@ -135,8 +136,9 @@ List<FolderRow> sortFoldersParentsFirst(List<FolderRow> rows) {
 }
 
 /// Metadati minimi di una riga locale per la risoluzione LWW in
-/// [FoldersDao.applyRemoteLWWBatch] (`isExpanded` e `orderIndex` sono solo
-/// locali e vanno sempre preservati).
+/// [FoldersDao.applyRemoteLWWBatch]. `isExpanded` è solo locale;
+/// `orderIndex` viene preservato dal dato locale e sincronizzato a parte
+/// tramite il flusso `OrderingPush` (non nel DTO per-riga).
 typedef _LocalFolderMeta = ({
   bool isExpanded,
   int orderIndex,
@@ -165,8 +167,9 @@ class FoldersDao {
   }
 
   /// Scrive le posizioni manuali tra fratelli in un'unica transazione.
-  /// Come [setExpanded], è puro stato UI locale: non tocca `updated_at` né
-  /// `dirty`, quindi riordinare non genera traffico di sync.
+  /// Come [setExpanded], non tocca `updated_at` né `dirty`: resta fuori dal
+  /// push delle righe. Il flusso separato `OrderingPush` può esportare queste
+  /// posizioni quando `syncOrdering` è attivo.
   Future<void> setOrderIndexes(Map<String, int> indexes) async {
     if (indexes.isEmpty) return;
     final db = await _db;
@@ -237,8 +240,9 @@ class FoldersDao {
   /// `NotesDao.applyRemoteLWWBatch`: la copia remota vince se la riga locale
   /// non esiste, è pulita (`dirty = 0`) o è meno recente; una modifica locale
   /// sporca e più recente non viene mai sovrascritta. Le righe applicate
-  /// diventano pulite. `isExpanded` e `orderIndex` sono solo locali e vengono
-  /// sempre preservati.
+  /// diventano pulite. `isExpanded` e `orderIndex` non fanno parte del DTO
+  /// della riga e vengono sempre preservati qui; `orderIndex` è sincronizzato
+  /// separatamente tramite `OrderingPush`.
   /// Stesso schema di costo: letture raggruppate per blocco di id + un solo
   /// batch di scritture.
   Future<void> applyRemoteLWWBatch(List<FolderRow> remotes) async {
@@ -405,36 +409,30 @@ class FoldersDao {
   /// connettività l'utente veda immediatamente sparire l'intero sottoalbero,
   /// senza dover attendere la prossima sync.
   ///
-  /// RESISTENZA ALLA CHIUSURA IMPROVVISA: prima le righe delle cartelle
-  /// venivano marcate una alla volta (radice per prima) con statement
-  /// separati; un kill dell'app a metà lasciava la radice cancellata e
-  /// sottocartelle/note ancora attive ("orfane" di un genitore tombstone),
-  /// visibili in "Tutte le note" fino alla sync successiva. Ora:
-  ///  1. il sottoalbero attivo si calcola con UNA sola lettura (in memoria,
-  ///     senza una query per livello);
-  ///  2. si cancellano PRIMA le note di ogni cartella;
-  ///  3. infine le cartelle, tutte insieme in UNA transazione.
-  /// Se l'app viene interrotta tra 2 e 3 le note risultano già cancellate
-  /// (e `dirty`) e le cartelle restano attive ma vuote: nessuno stato
-  /// incoerente, e ripetere l'eliminazione completa l'operazione.
+  /// Atomicità della cascade: la lettura del sottoalbero, il soft-delete
+  /// delle note e quello delle cartelle avvengono nella stessa transaction.
+  /// Un errore o la chiusura del processo prima del commit lascia quindi
+  /// entrambe le tabelle nello stato precedente, senza una cascade parziale.
   ///
-  /// La radice viene marcata cancellata anche se lo era già (come prima):
-  /// senza questo UPDATE la sua riga resterebbe con `deleted_at = NULL` e
-  /// non sarebbe mai inviata al server.
+  /// La radice viene sempre inclusa, anche se non compare fra le righe
+  /// attive lette dal sottoalbero: conserva la semantica preesistente per
+  /// chiamate ripetute o radici già tombstone. I discendenti, invece, sono
+  /// raccolti soltanto se attivi.
   Future<void> cascadeSoftDelete(
     String rootFolderId,
     int now, {
-    required Future<void> Function(String folderId, int now)
-    deleteNotesInFolder,
+    required Future<void> Function(
+      Transaction txn,
+      List<String> folderIds,
+      int now,
+    )
+    deleteNotesInFolders,
   }) async {
     final db = await _db;
-    final subtree = await _collectActiveSubtreeIds(db, rootFolderId);
-
-    for (final folderId in subtree) {
-      await deleteNotesInFolder(folderId, now);
-    }
-
     await db.transaction((txn) async {
+      final subtree = await _collectActiveSubtreeIds(txn, rootFolderId);
+      await deleteNotesInFolders(txn, subtree, now);
+
       for (final ids in chunked(subtree)) {
         await txn.rawUpdate(
           'UPDATE folders SET updated_at = ?, deleted_at = ?, dirty = 1 '
@@ -451,7 +449,7 @@ class FoldersDao {
   /// sicura anche con riferimenti `parent_id` ciclici in un database
   /// corrotto.
   Future<List<String>> _collectActiveSubtreeIds(
-    Database db,
+    DatabaseExecutor db,
     String rootId,
   ) async {
     final rows = await db.query(

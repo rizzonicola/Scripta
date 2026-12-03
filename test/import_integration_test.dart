@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -767,19 +768,37 @@ void main() {
     );
 
     test(
-      'la lettura limitata si ferma al primo byte oltre il limite',
+      'readLimitedBytes accetta uno stream entro il limite esatto',
+      () async {
+        final bytes = await ImportService.readLimitedBytes(
+          Stream<List<int>>.fromIterable([
+            [1, 2],
+            [3, 4, 5],
+          ]),
+          5,
+        );
+
+        expect(bytes, orderedEquals([1, 2, 3, 4, 5]));
+      },
+    );
+
+    test(
+      'readLimitedBytes interrompe lo stream ZIP al limite più un byte',
       () async {
         var yielded = 0;
         Stream<List<int>> chunks() async* {
           for (var i = 0; i < 100; i++) {
             yielded++;
-            yield Uint8List(64);
+            yield Uint8List.fromList(
+              List<int>.generate(64, (index) => i * 64 + index),
+            );
           }
         }
 
         final bytes = await ImportService.readLimitedBytes(chunks(), 100);
 
         expect(bytes, hasLength(101));
+        expect(bytes, orderedEquals(List<int>.generate(101, (i) => i)));
         expect(yielded, 2, reason: 'il resto dello stream non viene consumato');
       },
     );

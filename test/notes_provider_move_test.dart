@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/features/notes/providers/notes_provider.dart';
 
@@ -73,6 +74,17 @@ class FakeNotesDao implements NotesDao {
       if (r.folderId == folderId && !r.isDeleted) {
         _rows[id] = r.copyWith(updatedAt: now, deletedAt: now);
       }
+    }
+  }
+
+  @override
+  Future<void> softDeleteByFoldersInTransaction(
+    Transaction txn,
+    List<String> folderIds,
+    int now,
+  ) async {
+    for (final folderId in folderIds) {
+      await softDeleteByFolder(folderId, now);
     }
   }
 

@@ -434,8 +434,7 @@ class FolderNotifier extends StateNotifier<FolderState> {
       await _foldersDao.cascadeSoftDelete(
         id,
         now,
-        deleteNotesInFolder: (folderIdInSubtree, cascadeNow) =>
-            _notesDao.softDeleteByFolder(folderIdInSubtree, cascadeNow),
+        deleteNotesInFolders: _notesDao.softDeleteByFoldersInTransaction,
       );
       // Le note della cartella cancellata sono sparite anche dal DB locale:
       // la vista "Tutte le note"/per-cartella deve rifletterlo subito.

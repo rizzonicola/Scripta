@@ -209,6 +209,24 @@ void main() {
       expect(response.notes, isEmpty);
     });
 
+    test('SyncResponse rejects a missing or invalid server_time', () {
+      final invalid = <String, Map<String, dynamic>>{
+        'assente': {'folders': <Object>[], 'notes': <Object>[]},
+        'nullo': {'server_time': null},
+        'zero': {'server_time': 0},
+        'negativo': {'server_time': -1},
+        'stringa': {'server_time': '2000'},
+        'decimale': {'server_time': 2000.5},
+      };
+      for (final entry in invalid.entries) {
+        expect(
+          () => SyncResponse.fromJson(entry.value),
+          throwsFormatException,
+          reason: 'server_time ${entry.key} deve invalidare la risposta',
+        );
+      }
+    });
+
     test('UserSettingsDto serializes matching backend schema', () {
       const settings = UserSettingsDto(
         theme: 'dark',

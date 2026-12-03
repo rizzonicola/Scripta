@@ -292,6 +292,32 @@ void main() {
       },
     );
 
+    test('un 200 senza server_time valido è un 502', () async {
+      final client = MockClient(
+        (_) async => http.Response(
+          json.encode({
+            'full_resync': false,
+            'folders': <Object>[],
+            'notes': <Object>[],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      final service = SyncApiService(client);
+
+      expect(
+        () => service.sync(
+          baseUrl: 'http://localhost:8080',
+          token: 't',
+          lastSyncedAt: 1000,
+          folders: const [],
+          notes: const [],
+        ),
+        throwsA(predicate((e) => e is SyncApiException && e.statusCode == 502)),
+      );
+    });
+
     test(
       '403 account_blocked conserva il codice stabile sulle impostazioni',
       () async {

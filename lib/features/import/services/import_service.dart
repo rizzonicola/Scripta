@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -134,47 +135,39 @@ class ImportService {
     WidgetRef ref,
   ) async {
     try {
-      // file_picker v12+ (architettura federata): FilePicker.platform è
-      // stato rimosso, pickFiles() ora restituisce direttamente
-      // List<PlatformFile> (lista vuota se annullato), e 'withData'/
-      // 'PlatformFile.bytes' sono deprecati in favore di
-      // PlatformFile.readAsBytes(), che carica i byte on-demand in modo
-      // uniforme su tutte le piattaforme (che il file sia già in memoria o
-      // vada letto da 'path').
-      final result = await FilePicker.pickFiles(
+      // file_picker 13.x espone pickFile() per selezioni singole; pickFiles()
+      // consente più selezioni e non è adatto a questo flusso. Il metodo
+      // restituisce null quando l'utente annulla.
+      final picked = await FilePicker.pickFile(
         dialogTitle: 'Seleziona un backup ZIP da importare',
         type: FileType.custom,
         allowedExtensions: ['zip'],
       );
-      if (result.isEmpty) return;
-
-      final picked = result.single;
-      // PlatformFile.size non esiste più in file_picker v12: la dimensione
-      // si ricava dal file su disco (se disponibile) prima di caricarlo in
-      // memoria; in assenza di path si applica comunque il controllo sui
-      // byte letti (ripetuto in _extractFromZipBytes).
-      final pickedPath = picked.path;
-      final pickedSize = pickedPath != null
-          ? await File(pickedPath).length()
-          : null;
-      if (pickedSize != null && pickedSize > maxZipBytes) {
-        if (context.mounted) {
-          _showSnack(
-            context,
-            'File ZIP troppo grande (massimo ${_mb(maxZipBytes)}).',
-            isError: true,
-          );
-        }
-        return;
-      }
+      if (picked == null || !context.mounted) return;
+      // Non usare readAsBytes(): con sorgenti pathless materializzerebbe
+      // l'intero ZIP prima del controllo di dimensione. Lo stream del picker
+      // viene invece consumato al massimo fino a maxZipBytes + 1; il byte
+      // aggiuntivo basta a rifiutare l'archivio e interrompe la lettura anche
+      // quando il provider non espone un filesystem path o una size affidabile.
       final Uint8List bytes;
       try {
-        bytes = await picked.readAsBytes();
+        bytes = await readLimitedBytes(picked.readAsByteStream(), maxZipBytes);
       } catch (_) {
         if (context.mounted) {
           _showSnack(
             context,
             'Impossibile leggere il file selezionato.',
+            isError: true,
+          );
+        }
+        return;
+      }
+
+      if (bytes.length > maxZipBytes) {
+        if (context.mounted) {
+          _showSnack(
+            context,
+            'File ZIP troppo grande (massimo ${_mb(maxZipBytes)}).',
             isError: true,
           );
         }

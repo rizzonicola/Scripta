@@ -15,8 +15,9 @@ import '../utils/platform_utils.dart';
 /// della tabella `notes` (non più su file separati).
 ///
 ///   folders(id TEXT PK, name, parent_id NULLABLE, is_expanded (solo UI,
-///           MAI inviato al server), order_index (solo UI, MAI inviato al
-///           server), updated_at, deleted_at NULLABLE)
+///           MAI inviato al server), order_index (persistito localmente,
+///           sincronizzato solo nel blob OrderingPush se abilitato),
+///           updated_at, deleted_at NULLABLE)
 ///   notes(id TEXT PK, title, content, folder_id NULLABLE, is_favorite,
 ///         is_pinned, order_index, created_at (metadato sincronizzato),
 ///         updated_at, deleted_at NULLABLE)
@@ -40,8 +41,10 @@ class AppDatabase {
   ///        tabella note (contenuto incluso). L'indice parziale contiene solo
   ///        le righe cancellate (poche), quindi non costa spazio né scritture
   ///        sulle note attive.
-  ///   4 -> colonna `order_index` su folders: ordine manuale tra fratelli,
-  ///        puramente locale come `is_expanded`, mai inviato al server.
+  ///   4 -> colonna `order_index` su folders: ordine manuale tra fratelli.
+  ///        Non entra nel DTO della riga FolderChangeDto né nel dirty push;
+  ///        viene sincronizzato separatamente nel blob OrderingPush se
+  ///        `syncOrdering` è attivo. `is_expanded` resta solo locale.
   static const int _schemaVersion = 4;
   static final AppDatabase instance = AppDatabase._();
 

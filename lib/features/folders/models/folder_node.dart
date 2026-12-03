@@ -16,9 +16,10 @@ class FolderNode {
   final List<FolderNode> children;
   final bool isExpanded;
 
-  /// Posizione manuale tra i fratelli. È un dato LOCALE (come [isExpanded]):
-  /// non viaggia nella sync. `0` significa "nessun ordine manuale": in quel
-  /// caso i fratelli restano in ordine alfabetico.
+  /// Posizione manuale tra i fratelli. È persistita localmente, ma non entra
+  /// nel DTO per-riga delle cartelle: la sync la trasporta separatamente nel
+  /// blob `OrderingPush` quando `syncOrdering` è attivo. `0` significa
+  /// "nessun ordine manuale": in quel caso i fratelli restano alfabetici.
   final int orderIndex;
 
   const FolderNode({

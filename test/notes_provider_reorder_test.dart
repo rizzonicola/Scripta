@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/features/notes/models/note_model.dart';
@@ -67,6 +68,13 @@ class _FakeDao implements NotesDao {
 
   @override
   Future<void> softDeleteByFolder(String folderId, int now) async {}
+
+  @override
+  Future<void> softDeleteByFoldersInTransaction(
+    Transaction txn,
+    List<String> folderIds,
+    int now,
+  ) async {}
 
   @override
   Future<void> replaceId(String oldId, String newId) async {
