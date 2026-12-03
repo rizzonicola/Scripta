@@ -349,18 +349,6 @@ class NotesDao {
     }
   }
 
-  /// Variante singola mantenuta per gli altri chiamanti che non partecipano
-  /// a una cascade multi-tabella.
-  Future<void> softDeleteByFolder(String folderId, int now) async {
-    final db = await _db;
-    await db.update(
-      'notes',
-      {'updated_at': now, 'deleted_at': now, 'dirty': 1},
-      where: 'folder_id = ? AND deleted_at IS NULL',
-      whereArgs: [folderId],
-    );
-  }
-
   /// Sostituisce l'id di una nota rifiutata dal server con `invalid_id`.
   /// La riga nuova resta `dirty = 1`, così il prossimo giro la invia.
   Future<void> replaceId(String oldId, String newId) async {

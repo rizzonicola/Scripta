@@ -67,9 +67,6 @@ class _FakeDao implements NotesDao {
   Future<void> deleteCleanNotIn(Set<String> serverIds) async {}
 
   @override
-  Future<void> softDeleteByFolder(String folderId, int now) async {}
-
-  @override
   Future<void> softDeleteByFoldersInTransaction(
     Transaction txn,
     List<String> folderIds,

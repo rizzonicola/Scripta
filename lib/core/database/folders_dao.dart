@@ -146,6 +146,12 @@ typedef _LocalFolderMeta = ({
   bool dirty,
 });
 
+/// Soft-delete delle note del sottoalbero durante una cascade. DEVE usare la
+/// [Transaction] ricevuta, così note e cartelle diventano tombstone nello
+/// stesso commit.
+typedef DeleteNotesInFolders =
+    Future<void> Function(Transaction txn, List<String> folderIds, int now);
+
 /// Data Access Object per le cartelle. Ogni mutazione locale imposta
 /// `updated_at` (LWW) e `dirty = 1` (cosa inviare al server); le righe
 /// applicate dalla pull sono scritte con `dirty = 0`.
@@ -421,12 +427,7 @@ class FoldersDao {
   Future<void> cascadeSoftDelete(
     String rootFolderId,
     int now, {
-    required Future<void> Function(
-      Transaction txn,
-      List<String> folderIds,
-      int now,
-    )
-    deleteNotesInFolders,
+    required DeleteNotesInFolders deleteNotesInFolders,
   }) async {
     final db = await _db;
     await db.transaction((txn) async {

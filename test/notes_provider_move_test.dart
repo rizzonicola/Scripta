@@ -68,23 +68,16 @@ class FakeNotesDao implements NotesDao {
   Future<void> deleteCleanNotIn(Set<String> serverIds) async {}
 
   @override
-  Future<void> softDeleteByFolder(String folderId, int now) async {
-    for (final id in _rows.keys.toList()) {
-      final r = _rows[id]!;
-      if (r.folderId == folderId && !r.isDeleted) {
-        _rows[id] = r.copyWith(updatedAt: now, deletedAt: now);
-      }
-    }
-  }
-
-  @override
   Future<void> softDeleteByFoldersInTransaction(
     Transaction txn,
     List<String> folderIds,
     int now,
   ) async {
-    for (final folderId in folderIds) {
-      await softDeleteByFolder(folderId, now);
+    for (final id in _rows.keys.toList()) {
+      final r = _rows[id]!;
+      if (folderIds.contains(r.folderId) && !r.isDeleted) {
+        _rows[id] = r.copyWith(updatedAt: now, deletedAt: now);
+      }
     }
   }
 
