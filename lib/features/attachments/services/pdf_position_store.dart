@@ -1,0 +1,37 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../core/constants/app_constants.dart';
+
+/// Ultima pagina letta di un PDF, salvata SOLO in locale (SharedPreferences).
+/// Non entra nel payload di sync: è una posizione di lettura del dispositivo.
+///
+/// Nessun metodo lancia eccezioni: se le preferenze non sono leggibili si
+/// riparte dalla prima pagina, senza impedire l'apertura del documento.
+class PdfPositionStore {
+  const PdfPositionStore._();
+
+  static String _key(String attachmentId) =>
+      '${AppConstants.prefPdfLastPagePrefix}$attachmentId';
+
+  /// Pagina salvata, oppure 1 se assente o non valida.
+  static Future<int> read(String attachmentId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final page = prefs.getInt(_key(attachmentId));
+      return page != null && page > 0 ? page : 1;
+    } catch (_) {
+      return 1;
+    }
+  }
+
+  /// Best effort: al prossimo avvio si riparte dall'ultima pagina scritta.
+  static Future<void> write(String attachmentId, int page) async {
+    if (page < 1) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_key(attachmentId), page);
+    } catch (_) {
+      // Posizione non salvata: nessun impatto sul documento aperto.
+    }
+  }
+}

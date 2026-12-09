@@ -45,6 +45,9 @@ class AppConstants {
   // Auto-download degli allegati: preferenza SOLO locale (non sincronizzata).
   static const String prefAttachmentAutoDownload =
       'scripta_attachment_auto_download';
+  // Ultima pagina letta di un PDF, per id allegato. SOLO locale: non fa parte
+  // del payload di sync e non dipende dall'account.
+  static const String prefPdfLastPagePrefix = 'scripta_pdf_last_page_';
 
   /// Valore sincronizzato per la lingua “Sistema” (locale locale `null`).
   static const String remoteLanguageSystem = 'system';

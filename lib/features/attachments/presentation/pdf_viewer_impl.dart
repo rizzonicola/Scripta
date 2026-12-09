@@ -15,13 +15,18 @@ class PdfDocumentView extends StatefulWidget {
   const PdfDocumentView({
     super.key,
     required this.file,
+    this.initialPage = 1,
     this.onSaveCopy,
     this.showPageIndicator = true,
     this.onTap,
     this.onPageTurn,
+    this.onPageChanged,
   });
 
   final File file;
+
+  /// Pagina da mostrare all'apertura (1 se il chiamante non ne conosce una).
+  final int initialPage;
 
   /// "Salva una copia" mostrato quando il PDF non si apre.
   final VoidCallback? onSaveCopy;
@@ -35,13 +40,16 @@ class PdfDocumentView extends StatefulWidget {
   /// Chiamato a ogni cambio pagina, per far ricomparire il chip.
   final VoidCallback? onPageTurn;
 
+  /// Chiamato a ogni cambio pagina, per salvare la posizione di lettura.
+  final ValueChanged<int>? onPageChanged;
+
   @override
   State<PdfDocumentView> createState() => _PdfDocumentViewState();
 }
 
 class _PdfDocumentViewState extends State<PdfDocumentView> {
   final PdfViewerController _controller = PdfViewerController();
-  int _page = 1;
+  late int _page = widget.initialPage;
   int _total = 0;
 
   Future<void> _goToPage(AttachmentStrings strings) async {
@@ -95,6 +103,7 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
         PdfViewer.file(
           widget.file.path,
           controller: _controller,
+          initialPageNumber: widget.initialPage,
           params: PdfViewerParams(
             // Durante pan e zoom i tile nitidi non partono a ogni frame: la
             // GPU trasla l'immagine già pronta e il tile arriva quando il
@@ -109,6 +118,7 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
               if (page != null && mounted) {
                 setState(() => _page = page);
                 widget.onPageTurn?.call();
+                widget.onPageChanged?.call(page);
               }
             },
             // Solo il tocco semplice: long-press e doppio tocco restano a

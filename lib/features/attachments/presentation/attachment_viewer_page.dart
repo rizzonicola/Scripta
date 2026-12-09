@@ -10,6 +10,7 @@ import '../../../core/l10n/attachment_strings.dart';
 import '../models/attachment_model.dart';
 import '../providers/attachment_content_provider.dart';
 import '../providers/attachments_provider.dart';
+import '../services/pdf_position_store.dart';
 import 'attachment_actions.dart';
 import 'image_viewer.dart';
 import 'pdf_viewer_impl.dart';
@@ -34,11 +35,19 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
   bool _barVisible = true;
   bool _chipVisible = true;
   bool _systemBarsHidden = false;
+  int? _initialPage;
   Timer? _chipTimer;
 
   @override
   void initState() {
     super.initState();
+    // La pagina salvata è letta prima di creare il viewer: passarla dopo
+    // comporterebbe un salto visibile dalla prima pagina a quella ripresa.
+    unawaited(
+      PdfPositionStore.read(widget.attachmentId).then((page) {
+        if (mounted) setState(() => _initialPage = page);
+      }),
+    );
     // Il download parte appena la pagina si apre, ignorando la policy di
     // auto-download (azione esplicita dell'utente). Se il file c'è già, il
     // servizio esce subito.
@@ -283,15 +292,21 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
     return switch (content) {
       ContentReady(:final file) =>
         model.kind == AttachmentKind.pdf
-            ? PdfDocumentView(
-                key: ValueKey(model.sha256),
-                file: file,
-                onSaveCopy: () =>
-                    AttachmentActions.saveCopy(context, ref, model),
-                showPageIndicator: _chipVisible,
-                onTap: _toggleChrome,
-                onPageTurn: _onPageTurn,
-              )
+            ? _initialPage == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : PdfDocumentView(
+                      key: ValueKey(model.sha256),
+                      file: file,
+                      initialPage: _initialPage!,
+                      onSaveCopy: () =>
+                          AttachmentActions.saveCopy(context, ref, model),
+                      showPageIndicator: _chipVisible,
+                      onTap: _toggleChrome,
+                      onPageTurn: _onPageTurn,
+                      onPageChanged: (page) => unawaited(
+                        PdfPositionStore.write(widget.attachmentId, page),
+                      ),
+                    )
             : ImageViewerView(
                 key: ValueKey(model.sha256),
                 file: file,

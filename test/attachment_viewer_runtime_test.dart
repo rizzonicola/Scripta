@@ -9,6 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/features/attachments/models/attachment_model.dart';
 import 'package:scripta/features/attachments/presentation/attachment_viewer_page.dart';
 import 'package:scripta/features/attachments/presentation/image_viewer.dart';
@@ -86,6 +88,53 @@ void main() {
     // pdfrx pianifica un timer di 100 ms per il caricamento in background:
     // smontare il viewer e far scadere i timer evita il falso errore
     // "Timer is still pending" a fine test.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('PDF: riapre dalla pagina salvata in locale', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      '${AppConstants.prefPdfLastPagePrefix}a4': 2,
+    });
+    addTearDown(
+      () => SharedPreferences.setMockInitialValues(<String, Object>{}),
+    );
+
+    final file = File(
+      p.join('test', 'fixtures', 'attachments', 'two_pages.pdf'),
+    );
+    final model = AttachmentModel(
+      id: 'a4',
+      name: 'two_pages.pdf',
+      folderId: null,
+      kind: AttachmentKind.pdf,
+      mime: 'application/pdf',
+      sizeBytes: file.lengthSync(),
+      sha256: 'd' * 64,
+      isFavorite: false,
+      isPinned: false,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      deletedAt: null,
+      uploadState: AttachmentUploadState.synced,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          attachmentsByIdProvider.overrideWithValue({'a4': model}),
+          attachmentContentProvider.overrideWith(
+            (ref, id) => ContentReady(file),
+          ),
+        ],
+        child: const MaterialApp(
+          home: AttachmentViewerPage(attachmentId: 'a4'),
+        ),
+      ),
+    );
+    await _pumpUntil(tester, find.text('Page 2 of 2'));
+    expect(find.text('Page 2 of 2'), findsOneWidget);
+
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));
   });
