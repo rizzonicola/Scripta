@@ -7,8 +7,6 @@ import '../../../core/l10n/attachment_strings.dart';
 
 /// Decodifica un'immagine limitando il lato lungo a [maxSide] pixel, così una
 /// foto da 100 megapixel non occupa centinaia di MB di memoria GPU.
-/// VERIFY: API `dart:ui` (`ImmutableBuffer.fromFilePath`,
-/// `ImageDescriptor.encoded`, `instantiateCodec(targetWidth:, targetHeight:)`).
 Future<ui.Image> _decodeBounded(File file, {int maxSide = 4096}) async {
   final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
   try {
@@ -124,13 +122,13 @@ class _ImageViewerViewState extends State<ImageViewerView> {
               width: 64,
               height: 64,
               decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.08),
+                color: theme.colorScheme.error.withValues(alpha: 0.08),
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 Icons.broken_image_outlined,
                 size: 28,
-                color: theme.colorScheme.primary.withValues(alpha: 0.85),
+                color: theme.colorScheme.error.withValues(alpha: 0.85),
               ),
             ),
             const SizedBox(height: 16),

@@ -9,9 +9,8 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../../../core/l10n/attachment_strings.dart';
 
-/// Visualizzatore PDF (unica classe esposta del file). VERIFY (API di pdfrx non compilabili qui): costruttore
-/// `PdfViewer.file`, `PdfViewerParams.onViewerReady/onPageChanged`,
-/// `PdfViewerController.goToPage(pageNumber:)`.
+/// Visualizzatore PDF (unica classe esposta del file). pdfrx inizializza
+/// PDFium da solo al primo `PdfViewer`: nessun passo in `main()`.
 class PdfDocumentView extends StatefulWidget {
   const PdfDocumentView({super.key, required this.file, this.onSaveCopy});
 

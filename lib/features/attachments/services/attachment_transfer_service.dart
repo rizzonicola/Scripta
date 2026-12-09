@@ -158,6 +158,9 @@ class AttachmentTransferService {
   DateTime? _quotaPausedAt;
 
   final Map<String, _Job> _jobs = {};
+  /// Download attivi per hash: due righe possono condividere lo stesso file
+  /// (dedupe dello store) e non devono scrivere lo stesso `.part` in parallelo.
+  final Set<String> _downloadingShas = {};
   final List<String> _downloadQueue = [];
   /// Falliti in modo DEFINITIVO per la sessione (file mancante sul server,
   /// corrotto, annullato dall'utente): non si riprovano da soli.
@@ -590,6 +593,9 @@ class AttachmentTransferService {
       _clearProgress(id);
       return;
     }
+    // Stesso file già in download per un'altra riga: si attende quel
+    // trasferimento (lo stato "disponibile" è per hash, non per riga).
+    if (!_downloadingShas.add(row.sha256)) return;
     final job = _Job(gen);
     _jobs[id] = job;
     try {
@@ -622,6 +628,7 @@ class AttachmentTransferService {
       _emitError(id, row.sizeBytes, TransferDirection.download, TransferError.network);
       _onChanged?.call();
     } finally {
+      _downloadingShas.remove(row.sha256);
       _jobs.remove(id);
     }
   }

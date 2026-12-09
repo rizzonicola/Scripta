@@ -12,6 +12,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
+import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/events/note_mutation_events.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
@@ -488,6 +490,67 @@ void main() {
       expect(repaired.id, isNot('bad-id'));
       expect(repaired.content, 'contenuto');
       expect(await dao.listDirty(), isEmpty);
+    });
+  });
+
+  group('422 invalid_folder_id (contratto §7.4)', () {
+    test('l\'allegato passa alla radice anche se la cartella locale '
+        'esiste ancora', () async {
+      await FoldersDao().upsert(
+        const FolderRow(
+          id: 'f1',
+          name: 'cartella attiva',
+          parentId: null,
+          isExpanded: false,
+          updatedAt: 1000,
+          deletedAt: null,
+        ),
+      );
+      final dao = AttachmentsDao();
+      await dao.insert(
+        const AttachmentRow(
+          id: 'a1',
+          name: 'doc.pdf',
+          folderId: 'f1',
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: 100,
+          sha256:
+              '0000000000000000000000000000000000000000000000000000000000000000',
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+          uploadState: 0,
+        ),
+      );
+
+      final server = _Server()
+        ..syncScript.add(
+          _Reply(
+            422,
+            body: json.encode({
+              'error': 'record non validi',
+              'rejected': [
+                {
+                  'kind': 'attachment',
+                  'id': 'a1',
+                  'reason': 'invalid_folder_id',
+                },
+              ],
+            }),
+          ),
+        );
+      final h = harness(server);
+
+      expect(await h.login(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(server.syncCalls, 2, reason: 'primo 422 + retry riparato');
+      final repaired = (await dao.getById('a1'))!;
+      expect(repaired.folderId, isNull);
+      expect(repaired.deletedAt, isNull);
     });
   });
 

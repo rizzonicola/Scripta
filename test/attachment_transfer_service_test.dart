@@ -34,6 +34,7 @@ class _FakeApi extends BlobApiService {
   Object? patchError;
   bool corruptDownloads = false;
   int downloadCalls = 0;
+  Duration downloadDelay = Duration.zero;
   final List<int> rangeStarts = [];
 
   @override
@@ -96,6 +97,7 @@ class _FakeApi extends BlobApiService {
   }) async {
     downloadCalls++;
     rangeStarts.add(rangeStart);
+    if (downloadDelay > Duration.zero) await Future<void>.delayed(downloadDelay);
     final data = blobs[sha256];
     if (data == null) throw BlobApiException('x', 404, code: 'blob_not_found');
     var slice = data.sublist(rangeStart);
@@ -229,6 +231,21 @@ void main() {
     await svc.enqueueDownload('d', userInitiated: true);
     expect(await store.exists(_sha(bytes)), isTrue);
     expect(svc.progress.value.containsKey('d'), isFalse);
+  });
+
+  test('due righe con lo stesso sha: un solo download, file integro', () async {
+    final bytes = _pdf(400);
+    await dao.applyRemoteLWWBatch([
+      _row('d1', bytes, uploadState: 0),
+      _row('d2', bytes, uploadState: 0),
+    ]);
+    api.blobs[_sha(bytes)] = bytes;
+    api.downloadDelay = const Duration(milliseconds: 50);
+    final s = build(policy: AttachmentAutoDownload.always);
+    addTearDown(s.dispose);
+    await s.pump();
+    expect(api.downloadCalls, 1);
+    expect(await store.exists(_sha(bytes)), isTrue);
   });
 
   test('blob già presente sul server (exists): nessun PATCH', () async {

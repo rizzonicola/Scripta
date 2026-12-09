@@ -245,8 +245,6 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
         allowedExtensions: kAttachmentPickerExtensions,
       );
       if (picked == null) return;
-      // VERIFY: `picked.name` e `readAsByteStream()` (file_picker 13.x);
-      // valutare `pickFiles` per la selezione multipla.
       result = await _addFromStream(
         picked.readAsByteStream(),
         picked.name,

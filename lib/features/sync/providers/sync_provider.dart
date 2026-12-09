@@ -1014,7 +1014,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       await _ref.read(attachmentStoreProvider).wipeAll();
     } catch (e) {
       // Un errore sugli allegati non deve bloccare il cambio account.
-      debugPrint('SyncNotifier: pulizia allegati non riuscita: $e');
+      debugPrint(
+        'SyncNotifier: pulizia allegati non riuscita (${e.runtimeType})',
+      );
     }
     await _syncMetaDao.clearSyncState(accountIdentity: newIdentity);
     // La posizione salvata (nota/cartella aperta) appartiene all'account
@@ -2206,13 +2208,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         } else {
           await _attachmentsDao.markRejected(row.id);
         }
+      // Contratto §7.4: il server ha rifiutato la cartella, quindi la riga
+      // passa alla radice a prescindere dallo stato locale (una cartella
+      // attiva ma non accettata dal server creerebbe un ciclo di rifiuti).
       case 'invalid_folder_id':
-        final folderId = row.folderId;
-        if (folderId == null) return;
-        final folder = await _foldersDao.getById(folderId);
-        if (folder == null || folder.deletedAt != null) {
-          await _attachmentsDao.moveToRoot(row.id, now);
-        }
+        await _attachmentsDao.moveToRoot(row.id, now);
       default:
         await _attachmentsDao.markRejected(row.id);
     }
