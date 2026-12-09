@@ -290,7 +290,7 @@ class _StatusLine extends ConsumerWidget {
                 style: muted?.copyWith(color: color),
               ),
             ),
-            if (action != null) action,
+            ?action,
           ],
         ),
       );

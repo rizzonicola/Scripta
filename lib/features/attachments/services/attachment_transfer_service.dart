@@ -111,26 +111,17 @@ class _Job {
 /// mai la UI (hash in isolate, lettura a blocchi).
 class AttachmentTransferService {
   AttachmentTransferService({
-    required AttachmentsDao dao,
-    required AttachmentStore store,
-    required BlobApiService api,
-    required AuthorizedCall authorized,
-    required bool Function() canTransfer,
-    required AttachmentAutoDownload Function() autoDownloadPolicy,
-    void Function()? onChanged,
-    void Function()? onUploaded,
-    void Function()? onQuotaExceeded,
+    required this._dao,
+    required this._store,
+    required this._api,
+    required this._authorized,
+    required this._canTransfer,
+    required this._autoDownloadPolicy,
+    this._onChanged,
+    this._onUploaded,
+    this._onQuotaExceeded,
     Future<void> Function(Duration)? delay,
-  }) : _dao = dao,
-       _store = store,
-       _api = api,
-       _authorized = authorized,
-       _canTransfer = canTransfer,
-       _autoDownloadPolicy = autoDownloadPolicy,
-       _onChanged = onChanged,
-       _onUploaded = onUploaded,
-       _onQuotaExceeded = onQuotaExceeded,
-       _delay = delay ?? Future<void>.delayed;
+  }) : _delay = delay ?? Future<void>.delayed;
 
   final AttachmentsDao _dao;
   final AttachmentStore _store;

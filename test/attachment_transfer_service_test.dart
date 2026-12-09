@@ -21,7 +21,7 @@ String _sha(List<int> b) => sha256.convert(b).toString();
 
 /// API finta: tiene in memoria una sessione di upload e i blob.
 class _FakeApi extends BlobApiService {
-  _FakeApi({this.chunk = 100});
+  _FakeApi() : chunk = 100;
   final int chunk;
   final Map<String, List<int>> blobs = {};
   final List<int> received = [];

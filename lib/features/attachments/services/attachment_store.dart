@@ -93,8 +93,7 @@ Future<String> _sha256OfFile(String path) async {
 /// temporanea. Lo stato "scaricato" è l'esistenza del file: verificato alla
 /// scrittura (hash) e mai ricalcolato a ogni apertura.
 class AttachmentStore {
-  AttachmentStore({required Future<Directory> Function() rootProvider})
-    : _rootProvider = rootProvider;
+  AttachmentStore({required this._rootProvider});
 
   /// Radice di produzione: `<ApplicationSupport>/attachments`.
   factory AttachmentStore.defaultRoot() => AttachmentStore(

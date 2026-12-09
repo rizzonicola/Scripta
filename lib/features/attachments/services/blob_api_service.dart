@@ -251,7 +251,7 @@ class BlobApiService {
           body: jsonEncode({
             'sha256': sha256,
             'size': size,
-            if (mime != null) 'mime': mime,
+            'mime': ?mime,
           }),
         )
         .timeout(_smallTimeout);
