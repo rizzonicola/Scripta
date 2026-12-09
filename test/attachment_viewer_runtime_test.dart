@@ -36,9 +36,8 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('plugins.flutter.io/path_provider'),
-          (call) async => call.method == 'getTemporaryDirectory'
-              ? cacheDir.path
-              : null,
+          (call) async =>
+              call.method == 'getTemporaryDirectory' ? cacheDir.path : null,
         );
   });
 
@@ -71,12 +70,12 @@ void main() {
   testWidgets('immagine reale: decodifica limitata e nessun errore', (
     tester,
   ) async {
-    final file = File(
-      p.join('linux', 'packaging', 'icons', '256x256.png'),
-    );
+    final file = File(p.join('linux', 'packaging', 'icons', '256x256.png'));
     expect(file.existsSync(), isTrue);
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: ImageViewerView(file: file))),
+      MaterialApp(
+        home: Scaffold(body: ImageViewerView(file: file)),
+      ),
     );
     await _pumpUntil(tester, find.byType(RawImage));
     expect(find.byType(RawImage), findsOneWidget);

@@ -68,10 +68,7 @@ void main() {
     );
     addTearDown(service.dispose);
 
-    final ingested = await store.ingestFile(
-      File(pdfPath),
-      maxBytes: 10 << 20,
-    );
+    final ingested = await store.ingestFile(File(pdfPath), maxBytes: 10 << 20);
     expect(ingested.mime, 'application/pdf');
     final now = DateTime.now().millisecondsSinceEpoch;
     AttachmentRow row(String id) => AttachmentRow(
@@ -94,7 +91,8 @@ void main() {
 
     await service.pump();
     await _wait(
-      () async => (await dao.getById('e2e-live-1'))?.uploadState == 0 &&
+      () async =>
+          (await dao.getById('e2e-live-1'))?.uploadState == 0 &&
           (await dao.getById('e2e-live-2'))?.uploadState == 0,
       'upload non completato',
     );
@@ -104,16 +102,10 @@ void main() {
     await local.delete();
     expect(await store.exists(ingested.sha256), isFalse);
     await service.enqueueDownload('e2e-live-1', userInitiated: true);
-    await _wait(
-      () => store.exists(ingested.sha256),
-      'download non completato',
-    );
+    await _wait(() => store.exists(ingested.sha256), 'download non completato');
     await store.verifyFile(ingested.sha256, ingested.sizeBytes);
     expect(await local.length(), ingested.sizeBytes);
-    expect(
-      await local.readAsBytes(),
-      await File(pdfPath).readAsBytes(),
-    );
+    expect(await local.readAsBytes(), await File(pdfPath).readAsBytes());
   }, skip: skip);
 }
 
