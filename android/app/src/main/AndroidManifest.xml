@@ -31,6 +31,27 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!--
+              "Apri con Scripta": gli stessi formati registrati su desktop
+              (Markdown, testo, PDF e immagini supportate). L'URI arriva a
+              MainActivity, che copia il documento in cache e lo consegna al
+              flusso di apertura esterna già usato da Linux/macOS/Windows.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="text/markdown"/>
+                <data android:mimeType="text/x-markdown"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="application/pdf"/>
+                <data android:mimeType="image/jpeg"/>
+                <data android:mimeType="image/png"/>
+                <data android:mimeType="image/webp"/>
+                <data android:mimeType="image/gif"/>
+            </intent-filter>
         </activity>
         <meta-data
             android:name="flutterEmbedding"

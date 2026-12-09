@@ -1,5 +1,7 @@
 Version 1.3.0.
 
+- Android: "Open with Scripta" for Markdown, text, PDF and images. After
+  choosing Scripta, pick the destination folder as on desktop.
 - PDF attachments: the viewer reopens at the last page you read on this
   device, even after restarting the app.
 - Reading positions stay on the device: they are not synced and are cleared

@@ -45,9 +45,13 @@ class ExternalOpenService {
   static Iterable<String> commandLineTargets(List<String> arguments) =>
       arguments.where((arg) => arg.isNotEmpty && !arg.startsWith('-'));
 
-  /// `true` solo sulle piattaforme desktop in cui esiste un ingresso nativo.
+  /// `true` sulle piattaforme in cui esiste un ingresso nativo: desktop
+  /// (riga di comando, Finder/Explorer) e Android ("Apri con Scripta").
   static bool get isSupported =>
-      Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+      Platform.isLinux ||
+      Platform.isMacOS ||
+      Platform.isWindows ||
+      Platform.isAndroid;
 
   static final RegExp _windowsDrivePath = RegExp(r'^[A-Za-z]:[\\/]');
 
@@ -98,13 +102,13 @@ class ExternalOpenService {
   }
 
   /// Collega l'interfaccia. Gli eventi arrivati prima di questo momento
-  /// vengono consegnati subito; su macOS si chiede anche al nativo se ha
-  /// messo da parte file aperti durante il launch.
+  /// vengono consegnati subito; su macOS e Android si chiede anche al nativo
+  /// se ha messo da parte file aperti durante il launch.
   void attach(ExternalOpenListener listener) {
     if (!isSupported) return;
     if (_listeners.add(listener)) {
       _flushPending();
-      if (Platform.isMacOS) {
+      if (Platform.isMacOS || Platform.isAndroid) {
         unawaited(_requestPendingFromNative());
       }
     }
@@ -154,7 +158,7 @@ class ExternalOpenService {
     }
   }
 
-  /// Su macOS `application:openURLs:` può scattare prima che il canale Dart
+  /// Su macOS/Android l'evento nativo può scattare prima che il canale Dart
   /// sia pronto: il nativo conserva i percorsi e li restituisce qui. Se il
   /// canale non è ancora registrato si riprova per un secondo circa, senza
   /// bloccare l'avvio.
