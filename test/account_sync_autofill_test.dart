@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
 import 'package:scripta/features/settings/presentation/account_sync_section.dart';
@@ -56,7 +57,7 @@ void main() {
         UncontrolledProviderScope(
           container: container,
           child: const MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: kAppLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: SingleChildScrollView(child: AccountSyncSection()),

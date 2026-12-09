@@ -1,12 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart' show ParseException;
 import 'package:flutter_md/flutter_md.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/features/editor/presentation/display_math_block.dart';
 import 'package:scripta/features/editor/presentation/markdown_rendered_view.dart';
 import 'package:scripta/features/editor/presentation/note_scroll_memory.dart';
@@ -71,7 +72,7 @@ Future<ProviderContainer> _pumpView(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: kAppLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: textScaler == null
             ? null
@@ -400,7 +401,7 @@ void main() {
     final calls = _mockPlatform(tester);
     await tester.pumpWidget(
       MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: kAppLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: DisplayMathBlock(

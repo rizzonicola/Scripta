@@ -1,9 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/l10n/desktop_strings.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../settings/presentation/settings_view.dart';
@@ -167,12 +169,11 @@ class _FolderTreeViewState extends ConsumerState<FolderTreeView> {
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+        // Stessa tela della barra e dell'editor: la colonna si distingue con
+        // la linea verticale e la selezione, non con una fascia di colore.
+        color: theme.scaffoldBackgroundColor,
         border: Border(
-          right: BorderSide(
-            color: theme.colorScheme.outline.withValues(alpha: 0.4),
-            width: 1,
-          ),
+          right: BorderSide(color: theme.colorScheme.outlineVariant, width: 1),
         ),
       ),
       child: Column(
@@ -184,12 +185,12 @@ class _FolderTreeViewState extends ConsumerState<FolderTreeView> {
             behavior: HitTestBehavior.opaque,
             entriesBuilder: (ctx) => workspaceMenuEntries(ctx, ref),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 8, 12),
+              padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
               child: Row(
                 children: [
                   Icon(
                     Icons.folder_copy_outlined,
-                    size: 20,
+                    size: 18,
                     color: theme.colorScheme.primary,
                   ),
                   const SizedBox(width: 8),
@@ -197,8 +198,8 @@ class _FolderTreeViewState extends ConsumerState<FolderTreeView> {
                     child: Text(
                       l10n.folders,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
                       ),
                     ),
                   ),
@@ -505,22 +506,22 @@ class _DraggableFolderRowState extends ConsumerState<_DraggableFolderRow> {
                 curve: Curves.easeOut,
                 decoration: BoxDecoration(
                   color: isInside
-                      ? Theme.of(
-                          context,
-                        ).colorScheme.primary.withValues(alpha: 0.12)
+                      ? Theme.of(context).colorScheme.primary
+                            .withValues(alpha: 0.12)
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                 ),
                 // Il bordo è in foreground: non partecipa al layout, quindi la
                 // riga non cambia dimensione (e non fa "saltare" le righe
                 // sotto il puntatore) quando la zona centrale è attiva.
                 foregroundDecoration: isInside
                     ? BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.radiusSmall,
+                        ),
                         border: Border.all(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.35),
+                          color: Theme.of(context).colorScheme.primary
+                              .withValues(alpha: 0.35),
                         ),
                       )
                     : null,
@@ -568,7 +569,7 @@ class _FolderDragFeedback extends StatelessWidget {
           color: theme.colorScheme.surfaceContainerHigh,
           elevation: 10,
           shadowColor: theme.shadowColor.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
           child: Container(
             constraints: const BoxConstraints(minWidth: 120, maxWidth: 220),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -663,7 +664,7 @@ class _RootDropTarget extends StatelessWidget {
                 : theme.colorScheme.surfaceContainerHigh.withValues(
                     alpha: 0.96,
                   ),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
             border: Border.all(
               color: highlight
                   ? theme.colorScheme.primary

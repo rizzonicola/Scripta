@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/features/onboarding/presentation/onboarding_dialog.dart';
 import 'package:scripta/features/onboarding/providers/onboarding_provider.dart';
 
@@ -31,12 +31,7 @@ Future<void> _pumpApp(WidgetTester tester, ProviderContainer container) async {
       child: const MaterialApp(
         locale: Locale('it'),
         supportedLocales: AppLocalizations.supportedLocales,
-        localizationsDelegates: [
-          AppLocalizations.delegate,
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
+        localizationsDelegates: kAppLocalizationsDelegates,
         home: _Host(),
       ),
     ),

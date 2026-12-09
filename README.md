@@ -107,7 +107,7 @@ Download the latest build for your platform from the [Releases page](https://git
 
 ### Build from source
 
-> **Toolchain:** Flutter 3.50.1 with Dart 3.14.0 (CI target). The package minimums remain Flutter 3.44.0 / Dart 3.12.0. **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50.1, so `nix develop` still provides the previous SDK until the Nixpkgs input and lock are refreshed to a revision that contains the 3.50.1 derivation; do not assume Nix and CI are aligned yet.
+> **Toolchain:** Flutter 3.50.1 with Dart 3.14.0 (CI target). The package minimums are Flutter 3.47.0 / Dart 3.13.0 (required by the standalone `material_ui` package). **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50.1, so `nix develop` still provides the previous SDK until the Nixpkgs input and lock are refreshed to a revision that contains the 3.50.1 derivation; do not assume Nix and CI are aligned yet.
 
 ```bash
 git clone https://github.com/rizzonicola/Scripta.git

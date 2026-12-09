@@ -66,6 +66,7 @@
   "applyFontToInterfaceDescription": "Se disattivato, solo l’editor usa il font scelto; l’interfaccia resta in Inter.",
   "fontSize": "Dimensione Testo",
   "lineHeight": "Interlinea",
+  "hapticFeedback": "Feedback Tattile",
   "about": "Info & Crediti",
   "aboutDescription": "Scripta è uno strumento minimalista per la scrittura di note in Markdown, pensato per eleganza e concentrazione.",
   "openSourceLicenses": "Licenze Open Source",

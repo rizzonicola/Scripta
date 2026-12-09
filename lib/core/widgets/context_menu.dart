@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../theme/app_theme.dart';
 import '../theme/color_schemes.dart';
 
 /// Voce di un menu contestuale (tasto destro / pulsante "...").
@@ -84,7 +85,7 @@ Future<void> showContextMenu(
           thickness: 1,
           indent: 8,
           endIndent: 8,
-          color: theme.colorScheme.outline.withValues(alpha: 0.45),
+          color: theme.colorScheme.outlineVariant,
         ),
       );
       continue;
@@ -133,7 +134,7 @@ class _ContextMenuHeaderState extends State<_ContextMenuHeader> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return SizedBox(
-      height: 28,
+      height: widget.height,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
         child: Align(
@@ -143,7 +144,7 @@ class _ContextMenuHeaderState extends State<_ContextMenuHeader> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 10.5,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.8,
               color: theme.mutedTextColor,
@@ -186,8 +187,8 @@ class _ContextMenuActionState extends State<_ContextMenuAction> {
         ? theme.subtleTextColor
         : entry.isDestructive
         ? theme.dangerColor
-        : theme.colorScheme.primary;
-    final radius = BorderRadius.circular(10);
+        : theme.colorScheme.onSurfaceVariant;
+    final radius = BorderRadius.circular(AppTheme.radiusSmall);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
@@ -207,7 +208,7 @@ class _ContextMenuActionState extends State<_ContextMenuAction> {
             ),
             focusColor: theme.colorScheme.primary.withValues(alpha: 0.12),
             child: Container(
-              height: entry.description == null ? 38 : 50,
+              height: widget.height,
               padding: EdgeInsets.fromLTRB(
                 10,
                 entry.description == null ? 0 : 7,
@@ -229,8 +230,7 @@ class _ContextMenuActionState extends State<_ContextMenuAction> {
                           entry.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
+                          style: theme.textTheme.labelLarge?.copyWith(
                             fontWeight: FontWeight.w500,
                             color: labelColor,
                           ),
@@ -241,7 +241,7 @@ class _ContextMenuActionState extends State<_ContextMenuAction> {
                             entry.description!,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: theme.textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
                               height: 1.2,
                               color: theme.mutedTextColor,
@@ -287,7 +287,7 @@ class _ShortcutHint extends StatelessWidget {
         color: theme.colorScheme.onSurface.withValues(
           alpha: theme.brightness == Brightness.dark ? 0.06 : 0.045,
         ),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
         border: Border.all(
           color: theme.colorScheme.outline.withValues(alpha: 0.28),
         ),
@@ -295,7 +295,7 @@ class _ShortcutHint extends StatelessWidget {
       child: Text(
         shortcut,
         style: TextStyle(
-          fontSize: 10.5,
+          fontSize: 11,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.2,
           color: theme.mutedTextColor,

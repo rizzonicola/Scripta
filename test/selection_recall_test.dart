@@ -7,12 +7,13 @@ import 'package:flutter/gestures.dart'
         kPressTimeout,
         kPrimaryButton,
         kSecondaryButton;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_md/flutter_md.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/features/editor/presentation/markdown_rendered_view.dart';
 import 'package:scripta/features/editor/presentation/selection_handle_visibility.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -75,11 +76,25 @@ final String _longNote = List<String>.generate(
 // Primo blocco volutamente ALTO (code fence): in cima alla nota l'ultimo
 // paragrafo resta fuori dalla cacheExtent. È la condizione in cui il pacchetto
 // aggancia ENTRAMBE le maniglie alla stessa superficie montata (test 11).
+// 400 righe servono a superare la cache estesa della vista di lettura (vedi
+// `scrollCacheExtent` in markdown_rendered_view.dart).
 final String _tallNote =
     '```text\n'
-    '${List<String>.generate(120, (i) => 'riga $i').join('\n')}\n'
+    '${List<String>.generate(400, (i) => 'riga $i').join('\n')}\n'
     '```\n\n'
     'Ultimo paragrafo.';
+
+// Variante lunga per il test 8: a metà scroll gli estremi della selezione
+// devono restare fuori dalla cache estesa (6000 px). Con 300 paragrafi da
+// quattro righe la nota supera abbondantemente i 12 000 px.
+final String _farSelectionNote = List<String>.generate(
+  300,
+  (i) =>
+      'Paragrafo numero $i con del testo di riempimento.\n'
+      'Seconda riga di testo.\n'
+      'Terza riga di testo.\n'
+      'Quarta riga di testo.',
+).join('\n\n');
 
 /// Imposta la piattaforma, esegue [body] e la ripristina SEMPRE.
 Future<void> _withPlatform(
@@ -131,7 +146,7 @@ Future<void> _pumpView(
 
   await tester.pumpWidget(
     MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: kAppLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: ProviderScope(
@@ -849,7 +864,7 @@ void main() {
         await _withPlatform(TargetPlatform.android, () async {
           final log = _PlatformLog();
           _mockPlatformChannel(tester, log);
-          await _pumpView(tester, _longNote);
+          await _pumpView(tester, _farSelectionNote, locateWords: false);
 
           final scope = _scope(tester);
           final controller = scope.controller;
@@ -1166,9 +1181,8 @@ void main() {
           expect(endpoints.startSurface.documentId, documents[0].id);
           expect(endpoints.endSurface.documentId, documents[0].id);
 
-          final painted = _realHandles(
-            tester,
-          ).where((handle) => handle.isPainted);
+          final painted = _realHandles(tester)
+              .where((handle) => handle.isPainted);
           expect(
             painted.where(
               (handle) => handle.type == TextSelectionHandleType.left,
@@ -1208,7 +1222,7 @@ void main() {
         FocusManager.instance.primaryFocus?.unfocus();
         await tester.pumpWidget(
           const MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: kAppLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: ProviderScope(

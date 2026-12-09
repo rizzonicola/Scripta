@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class AppThemePalette {
   final String id;
@@ -198,10 +198,9 @@ extension ScriptaThemeExtension on ThemeData {
       ? const Color(0xFFFBBF24)
       : const Color(0xFFB45309);
 
-  /// Rosso per errori testuali e azioni distruttive.
-  Color get dangerColor => brightness == Brightness.dark
-      ? const Color(0xFFF87171)
-      : const Color(0xFFB91C1C);
+  /// Rosso per errori testuali e azioni distruttive: stessa fonte di
+  /// `ColorScheme.error`, così Material e i widget custom non divergono.
+  Color get dangerColor => colorScheme.error;
 
   /// Testo secondario con contrasto AA anche nelle palette chiare.
   Color get mutedTextColor => colorScheme.onSurface.withValues(alpha: 0.68);

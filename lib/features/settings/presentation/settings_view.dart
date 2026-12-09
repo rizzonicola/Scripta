@@ -1,16 +1,19 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/l10n/desktop_strings.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/color_schemes.dart';
 import '../../../core/utils/app_commands.dart';
+import '../../../core/utils/haptics_helper.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/shortcuts_help_dialog.dart';
-import '../../../core/theme/color_schemes.dart';
-import '../../../core/utils/haptics_helper.dart';
 import '../providers/settings_provider.dart';
 import 'about_credits_dialog.dart';
 import 'account_sync_section.dart';
+import 'settings_section_header.dart';
 
 const Map<String, String> _fontFamilyLabels = {
   'Inter': 'Inter (Clean Modern Sans)',
@@ -26,7 +29,6 @@ class SettingsView extends ConsumerWidget {
       return showDialog<void>(
         context: context,
         builder: (ctx) => Dialog(
-          insetPadding: const EdgeInsets.all(24),
           clipBehavior: Clip.antiAlias,
           child: SizedBox(
             width: (size.width - 48).clamp(320.0, 760.0).toDouble(),
@@ -40,9 +42,6 @@ class SettingsView extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) =>
           const FractionallySizedBox(heightFactor: 0.85, child: SettingsView()),
     );
@@ -53,10 +52,30 @@ class SettingsView extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final settings = ref.watch(settingsProvider);
+    final horizontalPadding = MediaQuery.sizeOf(context).width >= 700
+        ? 40.0
+        : 20.0;
+    // In Sistema la palette attiva è quella base per la luminosità corrente;
+    // con una palette custom è la palette scelta. Così la card selezionata
+    // sotto non contraddice mai l'indicatore della sezione Tema.
+    final themeIds = AppTheme.themeIdsFor(
+      themeMode: settings.themeMode,
+      selectedThemeId: settings.selectedThemeId,
+    );
+    final activeThemeId = theme.brightness == Brightness.dark
+        ? themeIds.dark
+        : themeIds.light;
+    final selectedBaseMode = AppTheme.baseThemeModeFor(
+      themeMode: settings.themeMode,
+      selectedThemeId: settings.selectedThemeId,
+    );
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
+        // Stessa superficie del pannello, ma opaca: il contenuto che scorre
+        // sotto non deve intravedersi dietro titolo e pulsante di chiusura.
+        backgroundColor: theme.surfaceElevated,
         title: Text(l10n.settings),
         automaticallyImplyLeading: false,
         actions: [
@@ -67,20 +86,39 @@ class SettingsView extends ConsumerWidget {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontalPadding,
+          vertical: 16,
+        ),
         children: [
-          // Section: Account & Sync Toggles
           const AccountSyncSection(),
           const SizedBox(height: 24),
 
-          // Section: Appearance & Theme
-          _buildSectionHeader(theme, l10n.theme),
+          SettingsSectionHeader(l10n.theme.toUpperCase()),
           Card(
             child: RadioGroup<ThemeMode>(
-              groupValue: settings.themeMode,
+              // Per una palette custom è null: nessun indicatore nella
+              // sezione Tema, la selezione resta solo nella Palette Colori.
+              groupValue: selectedBaseMode,
               onChanged: (mode) {
-                if (mode != null) {
-                  ref.read(settingsProvider.notifier).setThemeMode(mode);
+                if (mode == ThemeMode.light) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setThemeId(AppTheme.baseLightThemeId);
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setThemeMode(ThemeMode.light);
+                } else if (mode == ThemeMode.dark) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setThemeId(AppTheme.baseDarkThemeId);
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setThemeMode(ThemeMode.dark);
+                } else if (mode == ThemeMode.system) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setThemeMode(ThemeMode.system);
                 }
               },
               child: Column(
@@ -107,8 +145,7 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 24),
 
-          // Section: Color Palette (including Dark Teal and OLED Black)
-          _buildSectionHeader(theme, l10n.themePalette),
+          SettingsSectionHeader(l10n.themePalette.toUpperCase()),
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -121,7 +158,7 @@ class SettingsView extends ConsumerWidget {
             itemCount: AppThemePalettes.all.length,
             itemBuilder: (context, index) {
               final palette = AppThemePalettes.all[index];
-              final isSelected = settings.selectedThemeId == palette.id;
+              final isSelected = activeThemeId == palette.id;
 
               return Semantics(
                 button: true,
@@ -129,12 +166,12 @@ class SettingsView extends ConsumerWidget {
                 child: Ink(
                   decoration: BoxDecoration(
                     color: palette.surface,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                     border: Border.all(
                       color: isSelected
                           ? palette.primary
                           : palette.border.withValues(alpha: 0.8),
-                      width: isSelected ? 2 : 1,
+                      width: isSelected ? 1.5 : 1,
                     ),
                   ),
                   child: InkWell(
@@ -150,15 +187,14 @@ class SettingsView extends ConsumerWidget {
                                 : ThemeMode.light,
                           );
                     },
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
+                        horizontal: 12,
+                        vertical: 10,
                       ),
                       child: Row(
                         children: [
-                          // Palette color swatches
                           Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
@@ -198,9 +234,9 @@ class SettingsView extends ConsumerWidget {
                                   style: TextStyle(
                                     color: palette.textPrimary,
                                     fontWeight: isSelected
-                                        ? FontWeight.bold
+                                        ? FontWeight.w600
                                         : FontWeight.w500,
-                                    fontSize: 12,
+                                    fontSize: 11.5,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
@@ -210,7 +246,7 @@ class SettingsView extends ConsumerWidget {
                                       : l10n.themeLight,
                                   style: TextStyle(
                                     color: palette.textSecondary,
-                                    fontSize: 12,
+                                    fontSize: 11,
                                   ),
                                 ),
                               ],
@@ -219,7 +255,7 @@ class SettingsView extends ConsumerWidget {
                           if (isSelected)
                             Icon(
                               Icons.check_circle_rounded,
-                              size: 16,
+                              size: 18,
                               color: palette.primary,
                             ),
                         ],
@@ -233,8 +269,7 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 24),
 
-          // Section: Language
-          _buildSectionHeader(theme, l10n.language),
+          SettingsSectionHeader(l10n.language.toUpperCase()),
           Card(
             child: RadioGroup<String?>(
               groupValue: settings.locale?.languageCode,
@@ -273,15 +308,13 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 24),
 
-          // Section: Typography
-          _buildSectionHeader(theme, l10n.typography),
+          SettingsSectionHeader(l10n.typography.toUpperCase()),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Font family dropdown
                   Text(
                     l10n.fontFamily,
                     style: theme.textTheme.labelMedium?.copyWith(
@@ -291,13 +324,7 @@ class SettingsView extends ConsumerWidget {
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     initialValue: settings.fontFamily,
-                    decoration: const InputDecoration(
-                      border: OutlineInputBorder(),
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                    ),
+                    isExpanded: true,
                     items: [
                       for (final family in AppConstants.supportedFontFamilies)
                         DropdownMenuItem(
@@ -330,17 +357,16 @@ class SettingsView extends ConsumerWidget {
 
                   const SizedBox(height: 12),
 
-                  // Font size slider
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
+                      Text(l10n.fontSize, style: theme.textTheme.labelMedium),
                       Text(
-                        l10n.fontSize,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+                        '${settings.fontSize.toInt()} pt',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.mutedTextColor,
                         ),
                       ),
-                      Text('${settings.fontSize.toInt()} pt'),
                     ],
                   ),
                   Slider(
@@ -355,17 +381,16 @@ class SettingsView extends ConsumerWidget {
 
                   const SizedBox(height: 12),
 
-                  // Line height slider
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
+                      Text(l10n.lineHeight, style: theme.textTheme.labelMedium),
                       Text(
-                        l10n.lineHeight,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+                        settings.lineHeight.toStringAsFixed(1),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.mutedTextColor,
                         ),
                       ),
-                      Text(settings.lineHeight.toStringAsFixed(1)),
                     ],
                   ),
                   Slider(
@@ -384,8 +409,7 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 24),
 
-          // Section: Haptic Feedback (vibrazione)
-          _buildSectionHeader(theme, 'Feedback Tattile'),
+          SettingsSectionHeader(l10n.hapticFeedback.toUpperCase()),
           Card(
             child: RadioGroup<HapticIntensity>(
               groupValue: settings.hapticIntensity,
@@ -425,8 +449,7 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 24),
 
-          // Section: About
-          _buildSectionHeader(theme, l10n.about),
+          SettingsSectionHeader(l10n.about.toUpperCase()),
           Card(
             child: Column(
               children: [
@@ -455,20 +478,6 @@ class SettingsView extends ConsumerWidget {
 
           const SizedBox(height: 32),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSectionHeader(ThemeData theme, String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(
-        title.toUpperCase(),
-        style: theme.textTheme.labelSmall?.copyWith(
-          color: theme.colorScheme.primary,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.1,
-        ),
       ),
     );
   }

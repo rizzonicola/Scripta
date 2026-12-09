@@ -1,12 +1,15 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../sync/models/sync_config.dart';
 import '../../sync/providers/sync_provider.dart';
+import 'settings_section_header.dart';
 
 class AccountSyncSection extends ConsumerStatefulWidget {
   const AccountSyncSection({super.key});
@@ -44,7 +47,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
 
   String _formatTimestamp(DateTime? dateTime, String neverText) {
     if (dateTime == null) return neverText;
-    return DateFormat('dd/MM/yyyy HH:mm:ss').format(dateTime);
+    return DateFormat('dd/MM/yyyy HH:mm').format(dateTime);
   }
 
   String _formatBytes(int bytes) {
@@ -153,7 +156,6 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
 
-    // Keep controller updated if state serverUrl changed
     if (_serverUrlController.text.isEmpty && syncConfig.serverUrl.isNotEmpty) {
       _serverUrlController.text = syncConfig.serverUrl;
     }
@@ -162,38 +164,17 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Section Header: Account & Server
-          _buildSectionHeader(theme, l10n.accountServerSection),
+          SettingsSectionHeader(l10n.accountServerSection),
           _buildAccountCard(context, theme, syncConfig, l10n),
 
           const SizedBox(height: 24),
 
-          // Section Header: Sync Toggles
-          _buildSectionHeader(theme, l10n.syncTogglesSection),
+          SettingsSectionHeader(l10n.syncTogglesSection),
           _buildSyncTogglesCard(context, theme, syncConfig, l10n),
         ],
       ),
     );
   }
-
-  Widget _buildSectionHeader(ThemeData theme, String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(
-        title,
-        style: theme.textTheme.labelSmall?.copyWith(
-          color: theme.colorScheme.primary,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.1,
-        ),
-      ),
-    );
-  }
-
-  ShapeBorder _sectionCardShape(ThemeData theme) => RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(16),
-    side: BorderSide(color: theme.colorScheme.outline.withValues(alpha: 0.25)),
-  );
 
   Widget _buildAccountCard(
     BuildContext context,
@@ -207,8 +188,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     final messageColor = switch (messageKind) {
       SyncMessageKind.error => theme.dangerColor,
       SyncMessageKind.warning => theme.warningColor,
-      SyncMessageKind.success || SyncMessageKind.info =>
-        theme.colorScheme.primary,
+      SyncMessageKind.success ||
+      SyncMessageKind.info => theme.colorScheme.primary,
     };
     final messageIcon = switch (messageKind) {
       SyncMessageKind.error => Icons.error_outline_rounded,
@@ -217,14 +198,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       SyncMessageKind.info => Icons.sync_rounded,
     };
     return Card(
-      elevation: 0,
-      shape: _sectionCardShape(theme),
       child: Padding(
-        padding: const EdgeInsets.all(18.0),
+        padding: const EdgeInsets.all(16.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Status bar: Connection badge & Last sync
             Row(
               children: [
                 _buildStatusBadge(theme, syncConfig, l10n),
@@ -232,7 +210,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 Icon(
                   Icons.history_rounded,
                   size: 15,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
                 Text(
@@ -247,32 +225,57 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
 
             if (syncConfig.lastSyncMessage != null) ...[
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: messageColor.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
+              // Successo e informazioni sono già detti dal badge e da
+              // "Ultimo sync": restano una riga sobria. Solo errori e avvisi
+              // meritano il riquadro tinto che chiede attenzione.
+              if (messageKind == SyncMessageKind.success ||
+                  messageKind == SyncMessageKind.info)
+                Row(
                   children: [
-                    Icon(messageIcon, size: 14, color: messageColor),
+                    Icon(
+                      messageIcon,
+                      size: 15,
+                      color: theme.colorScheme.primary,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         syncConfig.lastSyncMessage!,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: messageColor,
+                          color: theme.mutedTextColor,
                           fontSize: 12,
-                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
                   ],
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: messageColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(messageIcon, size: 14, color: messageColor),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          syncConfig.lastSyncMessage!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: messageColor,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
             ],
 
             if (syncConfig.lastError != null) ...[
@@ -284,7 +287,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 ),
                 decoration: BoxDecoration(
                   color: theme.dangerColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                   border: Border.all(
                     color: theme.dangerColor.withValues(alpha: 0.35),
                   ),
@@ -317,7 +320,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: theme.warningColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                   border: Border.all(
                     color: theme.warningColor.withValues(alpha: 0.45),
                   ),
@@ -370,21 +373,23 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             const SizedBox(height: 16),
 
             if (syncConfig.isAuthenticated) ...[
-              // Logged in state
+              // Riga account: identità e server. Le azioni distruttive non
+              // stanno qui, così non comprimono nome e URL.
               Row(
                 children: [
                   CircleAvatar(
                     backgroundColor: theme.colorScheme.primary.withValues(
-                      alpha: 0.2,
+                      alpha: 0.14,
                     ),
-                    radius: 20,
+                    radius: 22,
                     child: Text(
                       (syncConfig.username?.isNotEmpty == true
                               ? syncConfig.username![0]
                               : 'U')
                           .toUpperCase(),
                       style: TextStyle(
-                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                         color: theme.colorScheme.primary,
                       ),
                     ),
@@ -396,61 +401,75 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                       children: [
                         Text(
                           syncConfig.username ?? 'Utente',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: theme.textTheme.titleMedium,
                         ),
+                        const SizedBox(height: 1),
                         Text(
                           syncConfig.serverUrl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.6,
-                            ),
+                            color: theme.mutedTextColor,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.logout_rounded, size: 16),
-                    label: Text(l10n.disconnect),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: theme.dangerColor,
-                      side: BorderSide(
-                        color: theme.dangerColor.withValues(alpha: 0.5),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Divider(height: 1),
+              const SizedBox(height: 2),
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _loggingOutAll
+                            ? null
+                            : () => _confirmLogoutAll(context, l10n),
+                        style: TextButton.styleFrom(
+                          foregroundColor: theme.dangerColor.withValues(
+                            alpha: 0.8,
+                          ),
+                          disabledForegroundColor: theme.dangerColor.withValues(
+                            alpha: 0.4,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          textStyle: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        child: Text(
+                          l10n.logoutAllDevices,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
+                  ),
+                  TextButton(
                     onPressed: () {
                       ref.read(syncProvider.notifier).logout();
                     },
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.dangerColor,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: Text(l10n.disconnect),
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: _loggingOutAll
-                      ? null
-                      : () => _confirmLogoutAll(context, l10n),
-                  style: TextButton.styleFrom(
-                    foregroundColor: theme.dangerColor,
-                    disabledForegroundColor: theme.dangerColor.withValues(
-                      alpha: 0.45,
-                    ),
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  child: Text(l10n.logoutAllDevices),
-                ),
-              ),
             ] else ...[
-              // Login Form
               TextField(
                 controller: _serverUrlController,
                 keyboardType: TextInputType.url,
@@ -459,17 +478,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 decoration: InputDecoration(
                   labelText: l10n.serverUrlLabel,
                   hintText: AppConstants.serverUrlPlaceholder,
-                  // Stesso trattamento del campo username: il testo di
-                  // esempio usa il colore semantico `hintColor` del tema,
-                  // così resta leggermente trasparente e non sembra un
-                  // valore già inserito.
-                  hintStyle: TextStyle(color: theme.hintColor),
                   prefixIcon: const Icon(Icons.dns_outlined, size: 20),
-                  border: const OutlineInputBorder(),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -483,21 +492,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 decoration: InputDecoration(
                   labelText: l10n.usernameLabel,
                   hintText: 'mario.rossi',
-                  // Il testo di esempio deve leggersi chiaramente come
-                  // placeholder (non come un valore già inserito): usiamo
-                  // il colore semantico `hintColor` del tema attivo, che si
-                  // adatta automaticamente a ciascuna delle palette
-                  // chiare/scure dell'app, invece di ereditare lo stesso
-                  // colore/peso del testo digitato dall'utente.
-                  hintStyle: TextStyle(color: theme.hintColor),
                   prefixIcon: const Icon(
                     Icons.person_outline_rounded,
                     size: 20,
-                  ),
-                  border: const OutlineInputBorder(),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
                   ),
                 ),
               ),
@@ -510,11 +507,6 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 decoration: InputDecoration(
                   labelText: l10n.passwordLabel,
                   prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
-                  border: const OutlineInputBorder(),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
                   suffixIcon: IconButton(
                     icon: Icon(
                       _obscurePassword
@@ -535,12 +527,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 width: double.infinity,
                 child: FilledButton.icon(
                   icon: syncConfig.isSyncing
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.white,
+                            color: theme.colorScheme.onPrimary,
                           ),
                         )
                       : const Icon(Icons.login_rounded, size: 18),
@@ -619,35 +611,25 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ? l10n.syncing
         : (isOnline ? l10n.online : l10n.offline);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: badgeColor.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: badgeColor,
-              shape: BoxShape.circle,
-            ),
+    // Indicatore essenziale: il colore vive nel puntino, il testo resta
+    // un'informazione secondaria. Niente pillola con bordo, tinta e testo
+    // colorato tutti insieme.
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: badgeColor, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 7),
+        Text(
+          statusText,
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: isOnline && !isSyncing ? theme.mutedTextColor : badgeColor,
           ),
-          const SizedBox(width: 6),
-          Text(
-            statusText,
-            style: TextStyle(
-              color: badgeColor,
-              fontWeight: FontWeight.bold,
-              fontSize: 12,
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -660,13 +642,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     final notifier = ref.read(syncProvider.notifier);
 
     return Card(
-      elevation: 0,
-      shape: _sectionCardShape(theme),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
           children: [
-            // Manual Sync Button
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
@@ -727,56 +706,40 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
 
             const Divider(height: 1),
 
-            // Toggle: App Launch
             SwitchListTile(
               secondary: const Icon(Icons.power_settings_new_rounded),
               title: Text(l10n.syncOnAppLaunch),
-              subtitle: Text(
-                l10n.syncOnAppLaunchDesc,
-                style: const TextStyle(fontSize: 12),
-              ),
+              subtitle: Text(l10n.syncOnAppLaunchDesc),
               value: syncConfig.syncOnAppLaunch,
               onChanged: (val) => notifier.setSyncOnAppLaunch(val),
             ),
 
             const Divider(height: 1),
 
-            // Toggle: App Lifecycle / Exit
             SwitchListTile(
               secondary: const Icon(Icons.pause_circle_outline_rounded),
               title: Text(l10n.syncOnAppLifecycle),
-              subtitle: Text(
-                l10n.syncOnAppLifecycleDesc,
-                style: const TextStyle(fontSize: 12),
-              ),
+              subtitle: Text(l10n.syncOnAppLifecycleDesc),
               value: syncConfig.syncOnAppLifecycle,
               onChanged: (val) => notifier.setSyncOnAppLifecycle(val),
             ),
 
             const Divider(height: 1),
 
-            // Toggle: Note Switch / Editor Close
             SwitchListTile(
               secondary: const Icon(Icons.swap_horiz_rounded),
               title: Text(l10n.syncOnNoteSwitch),
-              subtitle: Text(
-                l10n.syncOnNoteSwitchDesc,
-                style: const TextStyle(fontSize: 12),
-              ),
+              subtitle: Text(l10n.syncOnNoteSwitchDesc),
               value: syncConfig.syncOnNoteSwitch,
               onChanged: (val) => notifier.setSyncOnNoteSwitch(val),
             ),
 
             const Divider(height: 1),
 
-            // Toggle: Inactivity Debounce
             SwitchListTile(
               secondary: const Icon(Icons.timer_outlined),
               title: Text(l10n.syncOnInactivity),
-              subtitle: Text(
-                l10n.syncOnInactivityDesc,
-                style: const TextStyle(fontSize: 12),
-              ),
+              subtitle: Text(l10n.syncOnInactivityDesc),
               value: syncConfig.syncOnInactivity,
               onChanged: (val) => notifier.setSyncOnInactivity(val),
             ),
@@ -806,14 +769,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                           ),
                           decoration: BoxDecoration(
                             color: theme.colorScheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(
+                              AppTheme.radiusSmall,
+                            ),
                           ),
                           child: Text(
                             '${syncConfig.inactivitySeconds} ${l10n.seconds}',
                             style: TextStyle(
                               color: theme.colorScheme.onPrimaryContainer,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 11.5,
                             ),
                           ),
                         ),
@@ -850,10 +815,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             SwitchListTile(
               secondary: const Icon(Icons.swap_vert_rounded),
               title: Text(l10n.syncOrdering),
-              subtitle: Text(
-                l10n.syncOrderingDesc,
-                style: const TextStyle(fontSize: 12),
-              ),
+              subtitle: Text(l10n.syncOrderingDesc),
               value: syncConfig.syncOrdering,
               onChanged: (val) => notifier.setSyncOrdering(val),
             ),

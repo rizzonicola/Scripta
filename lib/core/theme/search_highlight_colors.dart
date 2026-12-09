@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Palette delle occorrenze della ricerca interna alla nota, derivata dallo
 /// schema del tema attivo. Vive nel core perché la usano sia il controller

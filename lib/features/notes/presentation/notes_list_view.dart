@@ -1,8 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/focus_requests.dart';
@@ -10,6 +11,7 @@ import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../folders/presentation/folder_dialogs.dart'
     show showAddFolderDialog;
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../editor/providers/note_search_provider.dart';
 import '../../folders/providers/folder_provider.dart';
@@ -333,12 +335,9 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+        color: theme.scaffoldBackgroundColor,
         border: Border(
-          right: BorderSide(
-            color: theme.colorScheme.outline.withValues(alpha: 0.4),
-            width: 1,
-          ),
+          right: BorderSide(color: theme.colorScheme.outlineVariant, width: 1),
         ),
       ),
       child: Column(
@@ -373,17 +372,6 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                         },
                       )
                     : null,
-                isDense: true,
-                filled: true,
-                fillColor: theme.surfaceElevated,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
               ),
             ),
           ),
@@ -413,9 +401,6 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
                     ),
                     icon: const Icon(Icons.add_rounded, size: 18),
                     label: Text(l10n.newNote),
@@ -481,7 +466,9 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                                   child: Material(
                                     color: Colors.transparent,
                                     elevation: 10 * lift,
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(
+                                      AppTheme.radiusMedium,
+                                    ),
                                     shadowColor: Colors.black.withValues(
                                       alpha: 0.3,
                                     ),
@@ -610,33 +597,43 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
   ) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(32),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.note_alt_outlined,
-              size: 48,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.35),
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.note_alt_outlined,
+                size: 28,
+                color: theme.colorScheme.primary.withValues(alpha: 0.85),
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             Text(
               _searchController.text.isNotEmpty
                   ? l10n.noNotesFound
                   : l10n.noNotes,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+              style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w600,
               ),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 4),
-            Text(
-              l10n.createFirstNote,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.mutedTextColor,
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: Text(
+                l10n.createFirstNote,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.mutedTextColor,
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
             ),
           ],
         ),

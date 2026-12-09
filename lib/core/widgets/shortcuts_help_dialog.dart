@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../l10n/desktop_strings.dart';
+import '../theme/app_theme.dart';
 import '../utils/app_commands.dart';
 
 /// Finestra "Scorciatoie da tastiera" (F1).
@@ -98,13 +99,16 @@ class ShortcutsHelpDialog extends StatelessWidget {
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 2,
+                            vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.07,
+                            color: theme.colorScheme.surface,
+                            borderRadius: BorderRadius.circular(
+                              AppTheme.radiusSmall,
                             ),
-                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: theme.colorScheme.outlineVariant,
+                            ),
                           ),
                           child: Text(
                             keys,

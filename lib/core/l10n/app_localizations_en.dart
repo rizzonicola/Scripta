@@ -1,5 +1,8 @@
+// ignore_for_file: deprecated_member_use
+
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -208,6 +211,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get lineHeight => 'Line Spacing';
+
+  @override
+  String get hapticFeedback => 'Haptic Feedback';
 
   @override
   String get about => 'About & Credits';

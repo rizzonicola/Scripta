@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
@@ -140,7 +140,10 @@ void showDeleteFolderDialog(
             child: Text(l10n.cancel),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogCtx).colorScheme.error,
+              foregroundColor: Theme.of(dialogCtx).colorScheme.onError,
+            ),
             onPressed: () {
               ref.read(folderProvider.notifier).deleteFolder(node.id);
               // NB: la generazione precedente non lo faceva qui, quindi
@@ -208,10 +211,13 @@ void showFolderOptionsSheet(
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(sheetCtx).colorScheme.error,
+              ),
               title: Text(
                 l10n.deleteFolder,
-                style: const TextStyle(color: Colors.red),
+                style: TextStyle(color: Theme.of(sheetCtx).colorScheme.error),
               ),
               onTap: () {
                 Navigator.of(sheetCtx).pop();

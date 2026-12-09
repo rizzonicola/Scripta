@@ -1,10 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../../core/utils/focus_requests.dart';
 import '../models/editor_state_model.dart';
@@ -155,36 +156,56 @@ class _NoteSearchBarState extends ConsumerState<NoteSearchBar> {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Container(
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: theme.surfaceElevated,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                alignment: Alignment.centerLeft,
-                child: TextField(
-                  controller: _queryController,
-                  focusNode: _focusNode,
-                  autofocus: true,
-                  onChanged: _onChanged,
-                  onSubmitted: (_) {
-                    _applyImmediately();
-                    if (total > 0) {
-                      ref.read(noteSearchProvider.notifier).nextMatch(total);
-                    }
-                  },
-                  style: theme.textTheme.bodyMedium,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    isCollapsed: true,
-                    border: InputBorder.none,
-                    hintText: l10n.searchInNote,
-                    hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+              // Il riquadro chiaro è l'unità evidenziata: il bordo di focus
+              // deve prendere anche i suoi margini interni, non solo il campo
+              // di testo.
+              child: ListenableBuilder(
+                listenable: _focusNode,
+                builder: (context, _) {
+                  final isFocused = _focusNode.hasFocus;
+                  return AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+                      border: Border.all(
+                        color: isFocused
+                            ? theme.colorScheme.primary
+                            : Colors.transparent,
+                        width: 1.5,
+                      ),
                     ),
-                  ),
-                ),
+                    alignment: Alignment.centerLeft,
+                    child: TextField(
+                      controller: _queryController,
+                      focusNode: _focusNode,
+                      autofocus: true,
+                      textAlignVertical: TextAlignVertical.center,
+                      onChanged: _onChanged,
+                      onSubmitted: (_) {
+                        _applyImmediately();
+                        if (total > 0) {
+                          ref
+                              .read(noteSearchProvider.notifier)
+                              .nextMatch(total);
+                        }
+                      },
+                      style: theme.textTheme.bodyMedium,
+                      decoration: AppTheme.bareInputDecoration.copyWith(
+                        isDense: true,
+                        hintText: l10n.searchInNote,
+                        hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
             const SizedBox(width: 10),

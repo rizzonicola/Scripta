@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../core/constants/app_constants.dart';
 import '../core/l10n/app_localizations.dart';
+import '../core/theme/app_theme.dart';
 import '../core/theme/color_schemes.dart';
 import '../core/utils/responsive_breakpoints.dart';
 import '../features/editor/models/editor_state_model.dart';
@@ -30,7 +32,7 @@ class TopAppBar extends ConsumerWidget implements PreferredSizeWidget {
   });
 
   @override
-  Size get preferredSize => const Size.fromHeight(52);
+  Size get preferredSize => const Size.fromHeight(56);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -60,15 +62,7 @@ class TopAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final showSettingsShortcut = !showEditorActions && !isDesktop;
 
     return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          bottom: BorderSide(
-            color: theme.colorScheme.outline.withValues(alpha: 0.35),
-            width: 1,
-          ),
-        ),
-      ),
+      color: theme.scaffoldBackgroundColor,
       child: SafeArea(
         bottom: false,
         child: SizedBox(
@@ -105,8 +99,9 @@ class TopAppBar extends ConsumerWidget implements PreferredSizeWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.2,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
                     ),
                   ),
                 ),
@@ -114,7 +109,7 @@ class TopAppBar extends ConsumerWidget implements PreferredSizeWidget {
                 if (showEditorActions) ...[
                   // Dual Mode Toggle: Edit <-> Read-Only
                   Container(
-                    height: 36,
+                    height: 34,
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
                       color: theme.surfaceElevated,
@@ -296,7 +291,7 @@ class _ModeToggleSegment extends StatelessWidget {
     final selectedColor = theme.colorScheme.primary;
 
     return SizedBox(
-      height: 30,
+      height: 28,
       child: Tooltip(
         message: tooltip,
         excludeFromSemantics: true,
@@ -311,13 +306,13 @@ class _ModeToggleSegment extends StatelessWidget {
               color: isSelected
                   ? selectedColor.withValues(alpha: 0.14)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
             ),
             child: Material(
               color: Colors.transparent,
               child: InkWell(
                 onTap: onTap,
-                borderRadius: BorderRadius.circular(7),
+                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                 focusColor: selectedColor.withValues(alpha: 0.12),
                 child: Padding(
                   padding: EdgeInsets.symmetric(

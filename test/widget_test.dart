@@ -11,7 +11,7 @@ import 'package:scripta/core/l10n/app_localizations.dart';
 import 'package:scripta/core/utils/markdown_toolbar_actions.dart';
 import 'package:scripta/features/notes/providers/notes_provider.dart';
 import 'package:scripta/features/folders/providers/folder_provider.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'support/wait_until.dart';
 
 void main() {

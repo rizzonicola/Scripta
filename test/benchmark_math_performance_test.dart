@@ -1,5 +1,5 @@
 // ignore_for_file: avoid_print, deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_math_fork/tex.dart'
     show SyntaxTree, TexParser, TexParserSettings;
@@ -7,6 +7,7 @@ import 'package:flutter_md/flutter_md.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/utils/markdown_math.dart';
 import 'package:scripta/features/editor/presentation/display_math_block.dart';
 import 'package:scripta/features/editor/presentation/markdown_rendered_view.dart';
@@ -166,7 +167,7 @@ void main() {
       final stopwatch = Stopwatch()..start();
       await tester.pumpWidget(
         MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: kAppLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: ProviderScope(
@@ -357,7 +358,7 @@ void main() {
     testWidgets('4. Model-Anchored Selection Integrity Check', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: kAppLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: ProviderScope(

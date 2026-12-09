@@ -1,14 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/l10n/desktop_strings.dart';
 import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../../features/export/services/export_service.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../folders/presentation/folder_picker_dialog.dart';
 import '../../folders/providers/folder_provider.dart';
@@ -103,12 +105,12 @@ class NoteCard extends ConsumerWidget {
     NoteModel note,
   ) {
     final messenger = ScaffoldMessenger.of(context);
+    final theme = Theme.of(context);
     showDialog<bool>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: Text(l10n.deleteNoteConfirmationTitle),
         content: Text(l10n.deleteNoteConfirmation),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(false),
@@ -116,8 +118,8 @@ class NoteCard extends ConsumerWidget {
           ),
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
+              backgroundColor: theme.colorScheme.error,
+              foregroundColor: theme.colorScheme.onError,
             ),
             onPressed: () => Navigator.of(dialogCtx).pop(true),
             child: Text(l10n.delete),
@@ -219,112 +221,107 @@ class NoteCard extends ConsumerWidget {
         '${isCreatedSort ? ds.noteCreatedLabel : ds.noteUpdatedLabel} '
         '${_formatDate(isCreatedSort ? note.createdAt : note.updatedAt, Localizations.localeOf(context).toString())}';
 
+    final surface = theme.colorScheme.surface;
+    final cardColor = isSelected
+        ? Color.alphaBlend(
+            theme.colorScheme.primary.withValues(alpha: isDark ? 0.14 : 0.08),
+            surface,
+          )
+        : surface;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       child: Material(
-        color: isSelected
-            ? theme.colorScheme.primary.withValues(alpha: 0.12)
-            : (isDark ? theme.colorScheme.surface : theme.surfaceElevated),
-        borderRadius: BorderRadius.circular(12),
+        color: cardColor,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
           focusColor: theme.colorScheme.primary.withValues(alpha: 0.12),
           hoverColor: theme.colorScheme.primary.withValues(alpha: 0.05),
           child: Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
               border: Border.all(
                 color: isSelected
-                    ? theme.colorScheme.primary.withValues(alpha: 0.6)
-                    : theme.colorScheme.outline.withValues(alpha: 0.3),
-                width: isSelected ? 1.5 : 1,
+                    ? theme.colorScheme.primary.withValues(alpha: 0.55)
+                    : theme.colorScheme.outlineVariant,
               ),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          if (note.isFavorite) ...[
-                            Icon(
-                              Icons.star_rounded,
-                              size: 15,
-                              color: Colors.amber.shade700,
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          if (note.isPinned) ...[
-                            Icon(
-                              Icons.push_pin_rounded,
-                              size: 14,
-                              color: theme.colorScheme.primary,
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          Expanded(
-                            child: Text(
-                              note.title.trim().isEmpty
-                                  ? l10n.untitledNote
-                                  : note.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: isSelected
-                                    ? theme.colorScheme.primary
-                                    : theme.colorScheme.onSurface,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            dateLabel,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.mutedTextColor,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+                Row(
+                  children: [
+                    if (note.isFavorite) ...[
+                      Icon(
+                        Icons.star_rounded,
+                        size: 15,
+                        color: theme.warningColor,
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        note.previewSnippet,
-                        maxLines: 2,
+                      const SizedBox(width: 4),
+                    ],
+                    if (note.isPinned) ...[
+                      Icon(
+                        Icons.push_pin_rounded,
+                        size: 14,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(
+                        note.title.trim().isEmpty
+                            ? l10n.untitledNote
+                            : note.title,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.mutedTextColor,
-                          height: 1.35,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: isSelected
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.onSurface,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              l10n.noteStats(
-                                note.wordCount,
-                                note.readingTimeMinutes,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.mutedTextColor,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          _NoteCardMenuButton(note: note),
-                        ],
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      dateLabel,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.mutedTextColor,
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  note.previewSnippet,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.mutedTextColor,
+                    height: 1.4,
                   ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l10n.noteStats(note.wordCount, note.readingTimeMinutes),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.mutedTextColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    _NoteCardMenuButton(note: note),
+                  ],
                 ),
               ],
             ),

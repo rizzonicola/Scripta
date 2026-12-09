@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/folder_node.dart';
 
@@ -124,9 +124,8 @@ class FolderPickerDialog extends StatelessWidget {
                   padding: const EdgeInsets.all(16),
                   child: Text(
                     emptyLabel,
-                    style: TextStyle(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                      fontSize: 13,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                     textAlign: TextAlign.center,
                   ),

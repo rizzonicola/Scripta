@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../providers/onboarding_provider.dart';
 
@@ -39,37 +40,31 @@ class _OnboardingDialogState extends ConsumerState<OnboardingDialog> {
         icon: Icons.edit_note_rounded,
         title: l10n.onboardingWelcomeTitle,
         description: l10n.onboardingWelcomeDesc,
-        accentColor: theme.colorScheme.primary,
       ),
       _SlideData(
         icon: Icons.chrome_reader_mode_outlined,
         title: l10n.onboardingDualTitle,
         description: l10n.onboardingDualDesc,
-        accentColor: const Color(0xFF06B6D4),
       ),
       _SlideData(
         icon: Icons.fullscreen_rounded,
         title: l10n.onboardingFocusTitle,
         description: l10n.onboardingFocusDesc,
-        accentColor: const Color(0xFF8B5CF6),
       ),
       _SlideData(
         icon: Icons.account_tree_outlined,
         title: l10n.onboardingFoldersTitle,
         description: l10n.onboardingFoldersDesc,
-        accentColor: const Color(0xFF10B981),
       ),
     ];
 
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 520),
+        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 540),
         child: Padding(
-          padding: const EdgeInsets.all(28.0),
+          padding: const EdgeInsets.all(32.0),
           child: Column(
             children: [
-              // Carousel
               Expanded(
                 child: PageView.builder(
                   controller: _pageController,
@@ -83,39 +78,38 @@ class _OnboardingDialogState extends ConsumerState<OnboardingDialog> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Container(
-                          width: 84,
-                          height: 84,
+                          width: 80,
+                          height: 80,
                           decoration: BoxDecoration(
-                            color: slide.accentColor.withValues(alpha: 0.12),
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.10,
+                            ),
                             shape: BoxShape.circle,
                             border: Border.all(
-                              color: slide.accentColor.withValues(alpha: 0.3),
-                              width: 2,
+                              color: theme.colorScheme.primary.withValues(
+                                alpha: 0.22,
+                              ),
                             ),
                           ),
                           child: Icon(
                             slide.icon,
-                            size: 42,
-                            color: slide.accentColor,
+                            size: 38,
+                            color: theme.colorScheme.primary,
                           ),
                         ),
-                        const SizedBox(height: 28),
+                        const SizedBox(height: 24),
                         Text(
                           slide.title,
                           textAlign: TextAlign.center,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: theme.textTheme.headlineSmall,
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         Text(
                           slide.description,
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.7,
-                            ),
-                            height: 1.45,
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.5,
                           ),
                         ),
                       ],
@@ -167,9 +161,8 @@ class _OnboardingDialogState extends ConsumerState<OnboardingDialog> {
                 ),
               ),
 
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
 
-              // Action buttons
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -219,12 +212,10 @@ class _SlideData {
   final IconData icon;
   final String title;
   final String description;
-  final Color accentColor;
 
   const _SlideData({
     required this.icon,
     required this.title,
     required this.description,
-    required this.accentColor,
   });
 }

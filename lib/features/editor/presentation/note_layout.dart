@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Geometria e tipografia condivise dalle due modalità della nota (lettura
 /// formattata e modifica), così la colonna di testo e il titolo restano

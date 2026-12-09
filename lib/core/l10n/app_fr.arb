@@ -66,6 +66,7 @@
   "applyFontToInterfaceDescription": "Désactivé, seul l’éditeur utilise la police choisie ; l’interface reste en Inter.",
   "fontSize": "Taille de Police",
   "lineHeight": "Interligne",
+  "hapticFeedback": "Retour Haptique",
   "about": "À Propos & Crédits",
   "aboutDescription": "Scripta est un outil d'écriture minimaliste pour la prise de notes en Markdown, conçu pour l'élégance et la fluidité.",
   "openSourceLicenses": "Licences Open Source",

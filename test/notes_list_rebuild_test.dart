@@ -1,11 +1,12 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/theme/app_theme.dart';
 import 'package:scripta/features/folders/providers/folder_provider.dart';
 import 'package:scripta/features/notes/presentation/note_card.dart';
@@ -96,7 +97,7 @@ void main() {
         container: container,
         child: MaterialApp(
           theme: AppTheme.lightTheme(),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: kAppLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: const Scaffold(
             body: SizedBox(width: 380, child: NotesListView()),

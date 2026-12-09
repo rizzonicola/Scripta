@@ -1,3 +1,4 @@
+// ignore_for_file: deprecated_member_use
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -495,6 +496,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Line Spacing'**
   String get lineHeight;
+
+  /// No description provided for @hapticFeedback.
+  ///
+  /// In en, this message translates to:
+  /// **'Haptic Feedback'**
+  String get hapticFeedback;
 
   /// No description provided for @about.
   ///

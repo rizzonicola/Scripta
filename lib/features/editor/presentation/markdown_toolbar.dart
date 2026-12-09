@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../features/export/services/export_service.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../../core/utils/markdown_toolbar_actions.dart';
 import '../../notes/providers/notes_provider.dart';
@@ -50,30 +52,17 @@ class MarkdownToolbar extends ConsumerWidget {
     }
 
     return Container(
-      height: 52,
+      height: 50,
       decoration: BoxDecoration(
         color: theme.surfaceElevated,
         border: Border(
-          top: BorderSide(
-            color: theme.colorScheme.outline.withValues(alpha: 0.3),
-            width: 1,
-          ),
-          bottom: BorderSide(
-            color: theme.colorScheme.outline.withValues(alpha: 0.3),
-            width: 1,
-          ),
+          top: BorderSide(color: theme.colorScheme.outlineVariant, width: 1),
+          bottom: BorderSide(color: theme.colorScheme.outlineVariant, width: 1),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 4,
-            offset: const Offset(0, -1),
-          ),
-        ],
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
           children: [
             // Undo
@@ -272,7 +261,7 @@ class MarkdownToolbar extends ConsumerWidget {
       width: 1,
       height: 20,
       margin: const EdgeInsets.symmetric(horizontal: 6),
-      color: theme.colorScheme.outline.withValues(alpha: 0.3),
+      color: theme.colorScheme.outlineVariant,
     );
   }
 }
@@ -301,7 +290,9 @@ class _ToolbarButton extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onPressed,
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+          hoverColor: theme.colorScheme.primary.withValues(alpha: 0.06),
+          focusColor: theme.colorScheme.primary.withValues(alpha: 0.12),
           child: Container(
             width: 44,
             height: 44,
@@ -310,15 +301,13 @@ class _ToolbarButton extends StatelessWidget {
                 ? Icon(
                     icon,
                     size: 18,
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.85),
+                    color: theme.colorScheme.onSurfaceVariant,
                   )
                 : Text(
                     label ?? '',
                     style: theme.textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.85,
-                      ),
+                      fontWeight: FontWeight.w600,
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
           ),

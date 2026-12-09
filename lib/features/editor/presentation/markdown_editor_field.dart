@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/haptics_helper.dart';
@@ -529,7 +530,6 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Title Field
                   TextField(
                     controller: widget.titleController,
                     onChanged: widget.onTitleChanged,
@@ -537,15 +537,13 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
                     maxLines: null,
                     keyboardType: TextInputType.multiline,
                     textInputAction: TextInputAction.next,
-                    decoration: InputDecoration(
+                    decoration: AppTheme.bareInputDecoration.copyWith(
                       hintText: l10n.untitledNote,
                       hintStyle: titleStyle.copyWith(
                         color: theme.colorScheme.onSurface.withValues(
                           alpha: 0.35,
                         ),
                       ),
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
                     ),
                   ),
 
@@ -556,26 +554,21 @@ class _MarkdownEditorFieldState extends ConsumerState<MarkdownEditorField>
                   ),
                   const SizedBox(height: 16),
 
-                  // Markdown Body Field
-                  Container(
+                  TextField(
                     key: _contentFieldKey,
-                    child: TextField(
-                      controller: widget.contentController,
-                      focusNode: widget.contentFocusNode,
-                      undoController: widget.undoController,
-                      onChanged: widget.onContentChanged,
-                      style: contentStyle,
-                      maxLines: null,
-                      keyboardType: TextInputType.multiline,
-                      decoration: InputDecoration(
-                        hintText: l10n.writeMarkdownHere,
-                        hintStyle: contentStyle.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.35,
-                          ),
+                    controller: widget.contentController,
+                    focusNode: widget.contentFocusNode,
+                    undoController: widget.undoController,
+                    onChanged: widget.onContentChanged,
+                    style: contentStyle,
+                    maxLines: null,
+                    keyboardType: TextInputType.multiline,
+                    decoration: AppTheme.bareInputDecoration.copyWith(
+                      hintText: l10n.writeMarkdownHere,
+                      hintStyle: contentStyle.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.35,
                         ),
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.zero,
                       ),
                     ),
                   ),

@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import 'core/constants/app_constants.dart';
 import 'core/l10n/app_localizations.dart';
+import 'core/l10n/localization_delegates.dart';
 import 'core/services/window_decoration_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/color_schemes.dart';
@@ -12,29 +13,44 @@ import 'shell/adaptive_app_shell.dart';
 import 'shell/desktop_file_drop_region.dart';
 import 'shell/session_persistence.dart';
 
-/// Temi chiaro e scuro, derivati SOLO da tema scelto e famiglia di font.
+/// Temi chiaro e scuro, derivati SOLO da modalità tema, palette scelta e
+/// famiglia di font.
 ///
 /// Costruire un `ThemeData` (con i `TextTheme` dei font inclusi) è costoso.
 /// Tenerli in un provider significa ricalcolarli solo quando cambia uno di
-/// questi tre valori, e non a ogni ricostruzione di [ScriptaApp] (cambio di
+/// questi valori, e non a ogni ricostruzione di [ScriptaApp] (cambio di
 /// luminosità del sistema, lingua, intensità aptica...).
-final _appThemesProvider = Provider<({ThemeData light, ThemeData dark})>((ref) {
+typedef _AppThemes = ({
+  ThemeData light,
+  ThemeData dark,
+  String lightId,
+  String darkId,
+});
+
+final _appThemesProvider = Provider<_AppThemes>((ref) {
+  final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
   final themeId = ref.watch(settingsProvider.select((s) => s.selectedThemeId));
   final fontFamily = ref.watch(settingsProvider.select((s) => s.fontFamily));
   final applyFontGlobally = ref.watch(
     settingsProvider.select((s) => s.applyFontGlobally),
   );
+  final ids = AppTheme.themeIdsFor(
+    themeMode: themeMode,
+    selectedThemeId: themeId,
+  );
   return (
     light: AppTheme.lightTheme(
-      themeId: themeId,
+      themeId: ids.light,
       fontFamily: fontFamily,
       applyFontGlobally: applyFontGlobally,
     ),
     dark: AppTheme.darkTheme(
-      themeId: themeId,
+      themeId: ids.dark,
       fontFamily: fontFamily,
       applyFontGlobally: applyFontGlobally,
     ),
+    lightId: ids.light,
+    darkId: ids.dark,
   );
 });
 
@@ -54,9 +70,6 @@ class ScriptaApp extends ConsumerWidget {
     // prima ne causavano comunque la ricostruzione completa a ogni tick,
     // con rigenerazione dei temi e chiamata al canale nativo della title bar.
     final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
-    final themeId = ref.watch(
-      settingsProvider.select((s) => s.selectedThemeId),
-    );
     final locale = ref.watch(settingsProvider.select((s) => s.locale));
     final hapticIntensity = ref.watch(
       settingsProvider.select((s) => s.hapticIntensity),
@@ -78,7 +91,7 @@ class ScriptaApp extends ConsumerWidget {
     };
 
     final palette = AppThemePalettes.getById(
-      themeId,
+      effectiveBrightness == Brightness.dark ? themes.darkId : themes.lightId,
       fallbackBrightness: effectiveBrightness,
     );
     // Idempotente: il servizio salta la chiamata nativa se tema e
@@ -97,12 +110,7 @@ class ScriptaApp extends ConsumerWidget {
       // Localization
       locale: locale,
       supportedLocales: AppLocalizations.supportedLocales,
-      localizationsDelegates: const [
-        AppLocalizations.delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
+      localizationsDelegates: kAppLocalizationsDelegates,
 
       // Home shell
       home: const AdaptiveAppShell(),

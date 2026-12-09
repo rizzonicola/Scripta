@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../providers/editor_provider.dart';
@@ -29,55 +30,31 @@ class _FocusModeExitButtonState extends ConsumerState<FocusModeExitButton> {
       opacity: isHighlighted
           ? 1.0
           : isDesktopPlatform
-          ? 0.58
-          : 0.82,
+          ? 0.55
+          : 0.78,
       child: Tooltip(
         message: l10n.exitFocusMode,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color:
-                (isDark ? const Color(0xFF222533) : theme.colorScheme.surface)
-                    .withValues(alpha: isDark ? 0.68 : 0.78),
-            border: Border.all(
-              color: theme.colorScheme.outline.withValues(
-                alpha: isHighlighted ? 0.5 : 0.3,
-              ),
-              width: 1,
-            ),
-            boxShadow: isHighlighted
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: isDark ? 0.28 : 0.12,
-                      ),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
-                : null,
+        child: Material(
+          color: theme.colorScheme.surfaceContainerHighest.withValues(
+            alpha: isHighlighted ? 0.92 : (isDark ? 0.55 : 0.7),
           ),
-          child: Material(
-            color: Colors.transparent,
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              focusColor: theme.colorScheme.primary.withValues(alpha: 0.16),
-              onHover: (value) => setState(() => _isHovered = value),
-              onFocusChange: (value) => setState(() => _hasFocus = value),
-              onTap: () {
-                ref.read(editorProvider.notifier).exitFocusMode();
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Icon(
-                  Icons.fullscreen_exit_rounded,
-                  size: 22,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.92),
-                ),
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            focusColor: theme.colorScheme.primary.withValues(alpha: 0.16),
+            onHover: (value) => setState(() => _isHovered = value),
+            onFocusChange: (value) => setState(() => _hasFocus = value),
+            onTap: () {
+              ref.read(editorProvider.notifier).exitFocusMode();
+            },
+            child: SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(
+                Icons.fullscreen_exit_rounded,
+                size: 19,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ),

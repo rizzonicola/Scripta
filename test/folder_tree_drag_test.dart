@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
+import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/features/folders/presentation/folder_tree_view.dart';
 import 'package:scripta/features/folders/providers/folder_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,7 +43,7 @@ Future<void> _pumpTree(WidgetTester tester, ProviderContainer container) async {
       child: const MaterialApp(
         locale: Locale('it'),
         supportedLocales: AppLocalizations.supportedLocales,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: kAppLocalizationsDelegates,
         home: Scaffold(
           body: SizedBox(width: 320, height: 600, child: FolderTreeView()),
         ),

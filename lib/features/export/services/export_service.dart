@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+
 import '../../folders/models/folder_node.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../notes/models/note_model.dart';
@@ -127,7 +129,6 @@ class ExportService {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Errore durante l\'esportazione: $e'),
-            backgroundColor: Colors.red.shade800,
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -191,7 +192,6 @@ class ExportService {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Errore durante l\'esportazione ZIP: $e'),
-            backgroundColor: Colors.red.shade800,
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -245,7 +245,6 @@ class ExportService {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Errore durante il backup ZIP: $e'),
-            backgroundColor: Colors.red.shade800,
             behavior: SnackBarBehavior.floating,
           ),
         );

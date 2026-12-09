@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/l10n/desktop_strings.dart';
+import '../../../core/theme/color_schemes.dart';
 import '../models/note_model.dart';
 import '../providers/notes_provider.dart';
 
@@ -125,7 +126,7 @@ class _NoteMetadataDialogState extends ConsumerState<_NoteMetadataDialog> {
                 title: Text(ds.metadataFavorite),
                 secondary: Icon(
                   _favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-                  color: _favorite ? Colors.amber.shade700 : null,
+                  color: _favorite ? theme.warningColor : null,
                 ),
                 value: _favorite,
                 onChanged: (value) => setState(() => _favorite = value),
@@ -144,9 +145,9 @@ class _NoteMetadataDialogState extends ConsumerState<_NoteMetadataDialog> {
                 leading: const Icon(Icons.event_outlined),
                 title: Text(ds.metadataCreatedAt),
                 subtitle: Text(
-                  DateFormat.yMMMd(
-                    Localizations.localeOf(context).toString(),
-                  ).add_Hm().format(_createdAt),
+                  DateFormat.yMMMd(Localizations.localeOf(context).toString())
+                      .add_Hm()
+                      .format(_createdAt),
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.edit_calendar_outlined),
@@ -159,9 +160,9 @@ class _NoteMetadataDialogState extends ConsumerState<_NoteMetadataDialog> {
                 leading: const Icon(Icons.update_rounded),
                 title: Text(ds.metadataUpdatedAt),
                 subtitle: Text(
-                  DateFormat.yMMMd(
-                    Localizations.localeOf(context).toString(),
-                  ).add_Hm().format(_updatedAt),
+                  DateFormat.yMMMd(Localizations.localeOf(context).toString())
+                      .add_Hm()
+                      .format(_updatedAt),
                 ),
               ),
               TextField(

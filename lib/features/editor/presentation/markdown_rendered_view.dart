@@ -21,15 +21,16 @@ import 'package:flutter/gestures.dart'
         kSecondaryButton,
         kTertiaryButton,
         kTouchSlop;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
-import 'package:flutter/cupertino.dart'
+import 'package:cupertino_ui/cupertino_ui.dart'
     show cupertinoTextSelectionControls, cupertinoDesktopTextSelectionControls;
 import 'package:flutter_md/flutter_md.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/markdown_math.dart';
@@ -39,9 +40,11 @@ import '../../../core/utils/link_safety.dart';
 import '../../../core/utils/selection_auto_scroller.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../providers/note_search_provider.dart';
+
 import 'package:flutter_math_fork/flutter_math.dart' show ParseException;
 import 'package:flutter_math_fork/tex.dart'
     show SyntaxTree, TexParser, TexParserSettings;
+
 import 'code_block_with_copy.dart';
 import 'display_math_block.dart';
 import 'note_layout.dart';
@@ -1009,8 +1012,10 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       color: theme.colorScheme.onSurface,
     );
 
-    _markdownTheme = MarkdownThemeData.mergeTheme(
-      theme,
+    // Passiamo i valori derivati dal tema esplicitamente: mergeTheme accetta
+    // il ThemeData del vecchio Material del framework, non assegnabile al
+    // ThemeData di material_ui dopo la migrazione.
+    _markdownTheme = MarkdownThemeData(
       textScaler: textScaler,
       textStyle: baseTextStyle,
       h1Style: headingStyle(2.0, FontWeight.w800),
@@ -1037,6 +1042,9 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         fontWeight: FontWeight.w500,
       ),
       surfaceColor: surfaceColor,
+      // mergeTheme usava theme.colorScheme.errorContainer come default.
+      // Esplicitarlo mantiene il medesimo colore passando al costruttore.
+      highlightBackgroundColor: theme.colorScheme.errorContainer,
       monospaceBackgroundColor: monospaceBackgroundColor,
       monospaceFontFamily: AppTheme.monospaceFontFamily,
       dividerColor: theme.colorScheme.outline.withValues(alpha: 0.4),
@@ -1071,6 +1079,9 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     _ensureTheme(theme, fontFamily, fontSize, lineHeight, textScaler);
     _syncReadingSearch(searchQuery, requestedMatch);
 
+    // flutter_md 0.3.1 legge solo Theme.of(context).platform; i controlli di
+    // selezione e il menù contestuale sono forniti qui, quindi il bridge
+    // legacy non serve (vedi AUDIT_DIPENDENZE.md).
     return _buildFormattedView(theme);
   }
 
@@ -1102,6 +1113,15 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
               child: ListView.builder(
                 key: const ValueKey('markdown-formatted-listview'),
                 controller: _scrollController,
+                // La lista è virtualizzata: maxScrollExtent è stimato dai
+                // soli blocchi montati. Con la cache di default il campione è
+                // troppo piccolo e la scrollbar cambia posizione/lunghezza a
+                // scatti mentre si scorre. Più schermate di cache rendono la
+                // stima stabile senza rinunciare alla virtualizzazione.
+                // shortcut: resta una stima per note con blocchi molto
+                // irregolari; se tornasse a saltare, serve un indicatore
+                // basato su altezze misurate.
+                scrollCacheExtent: const ScrollCacheExtent.pixels(6000),
                 padding: ReadingLayout.readingPadding,
                 itemCount: itemCount,
                 itemBuilder: (context, index) {
@@ -1221,8 +1241,8 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
             Positioned.fill(child: content),
             if (showOutlineButton)
               Positioned(
-                top: 8,
-                right: 8,
+                top: 12,
+                right: 12,
                 child: _ReadingOverlayButton(
                   icon: Icons.toc_rounded,
                   tooltip: AppLocalizations.of(context).readingOutline,
@@ -1230,7 +1250,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
                 ),
               ),
             if (showOverlayButtons)
-              Positioned(bottom: 16, right: 16, child: _buildBackToTopButton()),
+              Positioned(bottom: 12, right: 12, child: _buildBackToTopButton()),
           ],
         );
       },
@@ -2570,7 +2590,7 @@ class _NoGlowScrollBehavior extends ScrollBehavior {
 }
 
 /// Piccolo pulsante circolare sovrapposto alla vista di lettura (indice e
-/// torna in cima). Ha un'area di tocco di 44×44 e un tooltip localizzato.
+/// torna in cima). Ha un'area di tocco di 40×40 e un tooltip localizzato.
 class _ReadingOverlayButton extends StatelessWidget {
   const _ReadingOverlayButton({
     required this.icon,
@@ -2589,29 +2609,18 @@ class _ReadingOverlayButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: Material(
-        // Un filo di rilievo, non un FAB: la lettura è carta, non una
-        // dashboard. Il fondo è semitrasparente così il pulsante si appoggia
-        // alla pagina invece di ritagliarci sopra un cerchio pieno; il bordo
-        // sottile mantiene il contorno leggibile anche nei temi scuri/OLED,
-        // dove l'ombra quasi non si vede.
-        elevation: 1,
-        shadowColor: Colors.black.withValues(alpha: 0.18),
-        shape: CircleBorder(
-          side: BorderSide(
-            color: scheme.outline.withValues(alpha: 0.55),
-            width: 1,
-          ),
-        ),
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.76),
+        // Stesso linguaggio del pulsante per uscire dal focus.
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: IconButton(
           onPressed: onPressed,
-          icon: Icon(icon, size: 20),
-          iconSize: 20,
+          icon: Icon(icon, size: 18),
+          iconSize: 18,
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+          constraints: const BoxConstraints.tightFor(width: 40, height: 40),
           visualDensity: VisualDensity.compact,
-          color: scheme.onSurface.withValues(alpha: 0.8),
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.9),
         ),
       ),
     );

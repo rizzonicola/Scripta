@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../core/constants/app_constants.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/l10n/desktop_strings.dart';
@@ -293,11 +294,23 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
     if (message == null) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
+    final theme = Theme.of(context);
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red.shade800 : null,
+        content: isError
+            ? Row(
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 18,
+                    color: theme.colorScheme.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(message)),
+                ],
+              )
+            : Text(message),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -342,7 +355,6 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
         messenger.showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context).quotaExceededSnack),
-            backgroundColor: Colors.orange.shade800,
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -360,13 +372,18 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
         ref.watch(folderProvider.select((s) => s.hasPendingWriteError));
 
     final systemOverlay = SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
+      // Le barre di sistema sono parte della tela: stesso colore del drawer
+      // e del contenuto, senza velo di contrasto che le stacchi sopra/sotto.
+      statusBarColor: theme.scaffoldBackgroundColor,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: theme.colorScheme.surface,
+      systemNavigationBarColor: theme.scaffoldBackgroundColor,
+      systemNavigationBarDividerColor: Colors.transparent,
       systemNavigationBarIconBrightness: isDark
           ? Brightness.light
           : Brightness.dark,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
     );
 
     // Un solo stato derivato decide cosa è visibile su mobile: il focus è una

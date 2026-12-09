@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Dialog con un solo campo di testo per il nome di una cartella (creazione
 /// e rinomina).
@@ -74,10 +74,7 @@ class _FolderNameDialogState extends State<FolderNameDialog> {
       content: TextField(
         controller: _controller,
         autofocus: true,
-        decoration: InputDecoration(
-          hintText: widget.hintText,
-          border: const OutlineInputBorder(),
-        ),
+        decoration: InputDecoration(hintText: widget.hintText),
         onSubmitted: (_) => _submit(),
       ),
       actions: [

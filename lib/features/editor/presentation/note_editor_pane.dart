@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/markdown_toolbar_actions.dart';
@@ -321,7 +322,7 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
           // Discrete Floating Exit Button when in Focus Mode
           if (isFocusMode)
-            const Positioned(top: 24, right: 24, child: FocusModeExitButton()),
+            const Positioned(top: 12, right: 12, child: FocusModeExitButton()),
         ],
       ),
     );
