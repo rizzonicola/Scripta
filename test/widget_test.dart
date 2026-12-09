@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -84,6 +85,20 @@ void main() {
   testWidgets(
     'Scripta app initial widget pump test — no fake welcome note/folders',
     (WidgetTester tester) async {
+      // Su macOS la shell interroga il canale nativo all'avvio; nei widget test
+      // il canale non esiste e il retry a 200 ms lascerebbe un timer pendente.
+      const externalOpen = MethodChannel('io.github.scripta/external_open');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        externalOpen,
+        (call) async => <Object?>[],
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          externalOpen,
+          null,
+        ),
+      );
+
       // Solo il pump dell'app intera avvia letture SQLite non attese dal clock
       // finto: si lascia smaltire l'I/O prima del controllo dei timer pendenti
       // (che il framework esegue a fine corpo, prima dei tearDown).
