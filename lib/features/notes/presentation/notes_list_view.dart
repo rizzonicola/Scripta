@@ -420,17 +420,21 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                   _buildSortMenu(l10n, theme, sortOrder),
                   const Spacer(),
                   // Solo icona: non toglie spazio al pulsante "Nuova nota".
-                  IconButton.filledTonal(
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 44,
-                      height: 36,
+                  // Stessa famiglia e stesso stile verticale del pulsante
+                  // accanto, così le due altezze restano identiche anche con
+                  // il testo ingrandito dal sistema.
+                  Tooltip(
+                    message: AttachmentStrings.of(context).addFile,
+                    child: FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      child: const Icon(Icons.attach_file_rounded, size: 18),
+                      onPressed: () => ref
+                          .read(attachmentsProvider.notifier)
+                          .pickAndAdd(context, folderId: selectedFolderId),
                     ),
-                    icon: const Icon(Icons.attach_file_rounded, size: 18),
-                    tooltip: AttachmentStrings.of(context).addFile,
-                    onPressed: () => ref
-                        .read(attachmentsProvider.notifier)
-                        .pickAndAdd(context, folderId: selectedFolderId),
                   ),
                   const SizedBox(width: 6),
                   FilledButton.tonalIcon(

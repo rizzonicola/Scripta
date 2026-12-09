@@ -146,25 +146,28 @@ class TopAppBar extends ConsumerWidget implements PreferredSizeWidget {
 
                   // In-Note Search Toggle (find/highlight occurrences within the open note)
                   const SizedBox(width: 2),
-                  IconButton(
-                    icon: Icon(
-                      isNoteSearchActive
-                          ? Icons.search_off_rounded
-                          : Icons.search_rounded,
-                      size: 20,
+                  TapRegion(
+                    groupId: noteSearchTapGroup,
+                    child: IconButton(
+                      icon: Icon(
+                        isNoteSearchActive
+                            ? Icons.search_off_rounded
+                            : Icons.search_rounded,
+                        size: 20,
+                      ),
+                      tooltip: l10n.searchInNote,
+                      visualDensity: VisualDensity.compact,
+                      color: isNoteSearchActive
+                          ? theme.colorScheme.primary
+                          : null,
+                      onPressed: () {
+                        if (isNoteSearchActive) {
+                          ref.read(noteSearchProvider.notifier).close();
+                        } else {
+                          ref.read(noteSearchProvider.notifier).open();
+                        }
+                      },
                     ),
-                    tooltip: l10n.searchInNote,
-                    visualDensity: VisualDensity.compact,
-                    color: isNoteSearchActive
-                        ? theme.colorScheme.primary
-                        : null,
-                    onPressed: () {
-                      if (isNoteSearchActive) {
-                        ref.read(noteSearchProvider.notifier).close();
-                      } else {
-                        ref.read(noteSearchProvider.notifier).open();
-                      }
-                    },
                   ),
 
                   // Focus Mode Toggle (distraction-free, desktop and Android)

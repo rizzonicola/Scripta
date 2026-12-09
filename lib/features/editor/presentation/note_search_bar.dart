@@ -135,120 +135,129 @@ class _NoteSearchBarState extends ConsumerState<NoteSearchBar> {
       }
     });
 
-    return Material(
-      color: theme.colorScheme.surface,
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: theme.colorScheme.outline.withValues(alpha: 0.35),
-              width: 1,
+    return TapRegion(
+      groupId: noteSearchTapGroup,
+      // Il focus perso (tastiera nascosta) non chiude la ricerca: la
+      // selezione resta finché non si tocca fuori dalla barra.
+      onTapOutside: (_) => ref.read(noteSearchProvider.notifier).close(),
+      child: Material(
+        color: theme.colorScheme.surface,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: theme.colorScheme.outline.withValues(alpha: 0.35),
+                width: 1,
+              ),
             ),
           ),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Row(
-          children: [
-            Icon(
-              Icons.search_rounded,
-              size: 18,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              // Il riquadro chiaro è l'unità evidenziata: il bordo di focus
-              // deve prendere anche i suoi margini interni, non solo il campo
-              // di testo.
-              child: ListenableBuilder(
-                listenable: _focusNode,
-                builder: (context, _) {
-                  final isFocused = _focusNode.hasFocus;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOutCubic,
-                    height: 40,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: theme.surfaceElevated,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                      border: Border.all(
-                        color: isFocused
-                            ? theme.colorScheme.primary
-                            : Colors.transparent,
-                        width: 1.5,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            children: [
+              Icon(
+                Icons.search_rounded,
+                size: 18,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                // Il riquadro chiaro è l'unità evidenziata: il bordo di focus
+                // deve prendere anche i suoi margini interni, non solo il campo
+                // di testo.
+                child: ListenableBuilder(
+                  listenable: _focusNode,
+                  builder: (context, _) {
+                    final isFocused = _focusNode.hasFocus;
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: theme.surfaceElevated,
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.radiusSmall,
+                        ),
+                        border: Border.all(
+                          color: isFocused
+                              ? theme.colorScheme.primary
+                              : Colors.transparent,
+                          width: 1.5,
+                        ),
                       ),
-                    ),
-                    alignment: Alignment.centerLeft,
-                    child: TextField(
-                      controller: _queryController,
-                      focusNode: _focusNode,
-                      autofocus: true,
-                      textAlignVertical: TextAlignVertical.center,
-                      onChanged: _onChanged,
-                      onSubmitted: (_) {
-                        _applyImmediately();
-                        if (total > 0) {
-                          ref
-                              .read(noteSearchProvider.notifier)
-                              .nextMatch(total);
-                        }
-                      },
-                      style: theme.textTheme.bodyMedium,
-                      decoration: AppTheme.bareInputDecoration.copyWith(
-                        isDense: true,
-                        hintText: l10n.searchInNote,
-                        hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.5,
+                      alignment: Alignment.centerLeft,
+                      child: TextField(
+                        controller: _queryController,
+                        focusNode: _focusNode,
+                        autofocus: true,
+                        textAlignVertical: TextAlignVertical.center,
+                        onChanged: _onChanged,
+                        onSubmitted: (_) {
+                          _applyImmediately();
+                          if (total > 0) {
+                            ref
+                                .read(noteSearchProvider.notifier)
+                                .nextMatch(total);
+                          }
+                        },
+                        style: theme.textTheme.bodyMedium,
+                        decoration: AppTheme.bareInputDecoration.copyWith(
+                          isDense: true,
+                          hintText: l10n.searchInNote,
+                          hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.5,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 52,
-              child: Text(
-                hasQuery
-                    ? (total == 0
-                          ? l10n.noMatchesFound
-                          : '${activeIndex + 1}/$total')
-                    : '',
-                textAlign: TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                    );
+                  },
                 ),
               ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
-              tooltip: l10n.previousMatch,
-              visualDensity: VisualDensity.compact,
-              onPressed: total > 0
-                  ? () => ref
-                        .read(noteSearchProvider.notifier)
-                        .previousMatch(total)
-                  : null,
-            ),
-            IconButton(
-              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
-              tooltip: l10n.nextMatch,
-              visualDensity: VisualDensity.compact,
-              onPressed: total > 0
-                  ? () => ref.read(noteSearchProvider.notifier).nextMatch(total)
-                  : null,
-            ),
-            IconButton(
-              icon: const Icon(Icons.close_rounded, size: 18),
-              tooltip: l10n.closeSearch,
-              visualDensity: VisualDensity.compact,
-              onPressed: () => ref.read(noteSearchProvider.notifier).close(),
-            ),
-          ],
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 52,
+                child: Text(
+                  hasQuery
+                      ? (total == 0
+                            ? l10n.noMatchesFound
+                            : '${activeIndex + 1}/$total')
+                      : '',
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                tooltip: l10n.previousMatch,
+                visualDensity: VisualDensity.compact,
+                onPressed: total > 0
+                    ? () => ref
+                          .read(noteSearchProvider.notifier)
+                          .previousMatch(total)
+                    : null,
+              ),
+              IconButton(
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                tooltip: l10n.nextMatch,
+                visualDensity: VisualDensity.compact,
+                onPressed: total > 0
+                    ? () =>
+                          ref.read(noteSearchProvider.notifier).nextMatch(total)
+                    : null,
+              ),
+              IconButton(
+                icon: const Icon(Icons.close_rounded, size: 18),
+                tooltip: l10n.closeSearch,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ref.read(noteSearchProvider.notifier).close(),
+              ),
+            ],
+          ),
         ),
       ),
     );

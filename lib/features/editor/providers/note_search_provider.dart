@@ -5,6 +5,12 @@ import '../../../core/utils/text_search.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../models/note_search_state.dart';
 
+/// Gruppo condiviso dalle regioni che fanno parte della ricerca interna:
+/// la barra "Trova nella nota" e il pulsante che la apre nella barra
+/// superiore. Un tocco sull'uno non è un "tocco fuori" per l'altra, quindi
+/// il toggle resta affidato al pulsante (niente chiusura+riapertura).
+const Object noteSearchTapGroup = 'note-search';
+
 /// Gestisce SOLO lo stato UI della ricerca interna alla nota (aperta/chiusa,
 /// termine cercato, indice dell'occorrenza attiva). Non calcola mai da solo
 /// le occorrenze: quello è compito dei provider derivati più sotto

@@ -14,8 +14,8 @@ import 'package:scripta/features/notes/presentation/notes_list_view.dart';
 import 'package:scripta/features/notes/providers/notes_provider.dart';
 import 'package:scripta/features/workspace/providers/filtered_notes_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'support/wait_until.dart';
 
+import 'support/wait_until.dart';
 
 NoteCard _card(WidgetTester tester, String id) => tester
     .widgetList<NoteCard>(find.byType(NoteCard))
@@ -122,5 +122,55 @@ void main() {
     expect(firstAfter.note.content, 'contenuto aggiornato');
 
     await tester.runAsync(notes.flushPendingSaves);
+  });
+
+  testWidgets('allega e nuova nota hanno la stessa altezza verticale', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    late final NotesNotifier notes;
+    late final FolderNotifier folders;
+    await tester.runAsync(() async {
+      notes = container.read(notesProvider.notifier);
+      folders = container.read(folderProvider.notifier);
+      await waitUntil(
+        () async => notes.initialLoadComplete && folders.initialLoadComplete,
+      );
+    });
+    notes.createNote();
+    await tester.runAsync(notes.flushPendingSaves);
+    addTearDown(notes.flushPendingSaves);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.lightTheme(),
+          localizationsDelegates: kAppLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: SizedBox(width: 380, child: NotesListView()),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    Finder buttonFor(IconData icon) => find
+        .ancestor(of: find.byIcon(icon), matching: find.byType(FilledButton))
+        .first;
+    final attach = buttonFor(Icons.attach_file_rounded);
+    final newNote = buttonFor(Icons.add_rounded);
+
+    // Altezza del riquadro colorato, non del tap target invisibile.
+    double visualHeight(Finder button) => tester
+        .getSize(
+          find.descendant(of: button, matching: find.byType(Material)).first,
+        )
+        .height;
+
+    expect(visualHeight(attach), visualHeight(newNote));
   });
 }

@@ -95,4 +95,59 @@ void main() {
       expect(after.dy, moreOrLessEquals(before.dy));
     },
   );
+
+  testWidgets('un tocco fuori chiude la ricerca, la tastiera nascosta no', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 240);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final container = ProviderContainer(
+      overrides: [
+        noteSearchLowerContentProvider.overrideWithValue('test contenuto'),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(noteSearchProvider.notifier).open();
+    final total = ValueNotifier<int>(0);
+    addTearDown(total.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.darkTheme(),
+          locale: const Locale('it'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: kAppLocalizationsDelegates,
+          home: Scaffold(
+            body: Column(
+              children: [
+                NoteSearchBar(renderedTotal: total),
+                const Expanded(child: SizedBox.expand()),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(noteSearchProvider).isActive, isTrue);
+
+    // Tocco dentro la barra: resta aperta.
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(container.read(noteSearchProvider).isActive, isTrue);
+
+    // Tastiera nascosta / focus perso: resta aperta e "selezionata".
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(container.read(noteSearchProvider).isActive, isTrue);
+
+    // Tocco sul contenuto sotto la barra: chiude.
+    await tester.tapAt(const Offset(180, 200));
+    await tester.pump();
+    expect(container.read(noteSearchProvider).isActive, isFalse);
+  });
 }
