@@ -1,0 +1,12 @@
+Version 1.2.3.
+
+- PDF and image attachments: add files from the editor or drop them on the
+  window, upload them in the background, open them offline and zoom them in
+  the fullscreen viewer.
+- Sync attachment metadata with the existing local-first sync, including
+  folder changes and account switching.
+- More reliable uploads and downloads: bounded chunks, size checks, timestamp
+  validation and cleanup of stale partial files.
+- Smoother PDF panning and zooming, and a fullscreen viewer without colored
+  system-bar strips.
+- Improved note list, search bar and desktop "Open with Scripta" behavior.
