@@ -123,6 +123,20 @@ class ExternalOpenService {
     _listeners.remove(listener);
   }
 
+  /// Elimina le copie in cache dopo l'elaborazione. Solo Android: sulle altre
+  /// piattaforme i percorsi sono file reali dell'utente e non vanno toccati.
+  Future<void> releasePaths(Iterable<String> paths) async {
+    if (!Platform.isAndroid || paths.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>(
+        'release',
+        paths.toList(growable: false),
+      );
+    } catch (_) {
+      // Pulizia best-effort: i residui vengono rimossi al prossimo avvio.
+    }
+  }
+
   /// Ingerisce percorsi o URI da qualunque sorgente (drag & drop, test,
   /// argomenti già normalizzati). [source] distingue l'apertura richiesta dal
   /// sistema dal trascinamento sulla finestra.

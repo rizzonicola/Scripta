@@ -42,6 +42,12 @@ class MainActivity : FlutterActivity() {
         receiveExternalOpen(intent)
     }
 
+    override fun onDestroy() {
+        // Le copie già accodate possono terminare; non ne partono altre.
+        externalOpenExecutor.shutdown()
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -77,17 +83,27 @@ class MainActivity : FlutterActivity() {
             "io.github.scripta/external_open",
         ).apply {
             setMethodCallHandler { call, result ->
-                if (call.method != "ready") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
+                when (call.method) {
+                    "ready" -> {
+                        // Da questo momento il Dart ha registrato il suo handler:
+                        // gli eventi successivi possono essere consegnati subito.
+                        // Quelli arrivati durante il launch vengono restituiti.
+                        dartIsReady = true
+                        val paths = pendingExternalOpenPaths.toList()
+                        pendingExternalOpenPaths.clear()
+                        result.success(paths)
+                    }
+                    "release" -> {
+                        // Il Dart ha finito di elaborare le copie: si possono
+                        // eliminare, senza aspettare il prossimo avvio.
+                        val paths = call.arguments as? List<*>
+                        if (!externalOpenExecutor.isShutdown) {
+                            externalOpenExecutor.execute { releaseExternalOpen(paths) }
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
-                // Da questo momento il Dart ha registrato il suo handler: gli
-                // eventi successivi possono essere consegnati subito. Quelli
-                // arrivati durante il launch vengono restituiti come risposta.
-                dartIsReady = true
-                val paths = pendingExternalOpenPaths.toList()
-                pendingExternalOpenPaths.clear()
-                result.success(paths)
             }
         }
     }
@@ -111,24 +127,70 @@ class MainActivity : FlutterActivity() {
 
         externalOpenExecutor.execute {
             var remaining = MAX_EXTERNAL_OPEN_BYTES
+            var hasFailure = false
             val paths = mutableListOf<String>()
             for (uri in uris) {
-                if (remaining <= 0) break
-                val path = copyToCache(uri, remaining) ?: continue
+                if (remaining <= 0) {
+                    hasFailure = true
+                    break
+                }
+                val path = copyToCache(uri, remaining)
+                if (path == null) {
+                    hasFailure = true
+                    continue
+                }
                 remaining -= File(path).length()
                 paths.add(path)
             }
+            if (hasFailure) paths.add(FAILED_EXTERNAL_OPEN_PATH)
             if (paths.isEmpty()) return@execute
-            runOnUiThread { deliverExternalOpen(paths) }
+            runOnUiThread {
+                if (!isDestroyed) deliverExternalOpen(paths)
+            }
         }
     }
 
     private fun deliverExternalOpen(paths: List<String>) {
         val channel = externalOpenChannel
         if (dartIsReady && channel != null) {
-            channel.invokeMethod("open", paths)
+            // invokeMethod è asincrono: gli errori arrivano al Result, non con
+            // un'eccezione sincrona. In caso di canale già staccato i percorsi
+            // restano in attesa.
+            channel.invokeMethod("open", paths, object : MethodChannel.Result {
+                override fun success(result: Any?) = Unit
+
+                override fun error(
+                    errorCode: String,
+                    errorMessage: String?,
+                    errorDetails: Any?,
+                ) {
+                    pendingExternalOpenPaths.addAll(paths)
+                }
+
+                override fun notImplemented() {
+                    pendingExternalOpenPaths.addAll(paths)
+                }
+            })
         } else {
             pendingExternalOpenPaths.addAll(paths)
+        }
+    }
+
+    /// Elimina solo le copie create da [copyToCache]. I percorsi che non sono
+    /// figli diretti della cache di "Apri con" vengono ignorati.
+    private fun releaseExternalOpen(paths: List<*>?) {
+        val directory = try {
+            File(cacheDir, EXTERNAL_OPEN_DIR).canonicalFile
+        } catch (_: IOException) {
+            return
+        }
+        paths?.filterIsInstance<String>()?.forEach { path ->
+            try {
+                val file = File(path).canonicalFile
+                if (file.parentFile == directory) file.delete()
+            } catch (_: Exception) {
+                // Percorso non più valido: niente da eliminare.
+            }
         }
     }
 
@@ -206,5 +268,9 @@ class MainActivity : FlutterActivity() {
         // non può riempire la cache con uno stream senza fine o con molti URI.
         // Resta sopra il limite predefinito degli allegati.
         const val MAX_EXTERNAL_OPEN_BYTES = 256L * 1024 * 1024
+
+        // Percorso inesistente: il lato Dart lo tratta come apertura fallita e
+        // mostra il messaggio già esistente, senza un nuovo metodo sul canale.
+        const val FAILED_EXTERNAL_OPEN_PATH = "/__scripta_external_open_failed__"
     }
 }

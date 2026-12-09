@@ -238,6 +238,11 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
         } catch (_) {
           outcome = ExternalOpenOutcome(failedPaths: request.paths);
         }
+        if (!fromDragAndDrop) {
+          // Su Android i percorsi di "Apri con" sono copie in cache: vanno
+          // rimosse appena il contenuto è stato importato (o rifiutato).
+          await ExternalOpenService.instance.releasePaths(request.paths);
+        }
         if (!mounted) return;
         if (outcome.importedNotes > 0 || outcome.importedFolders > 0) {
           // Apertura esterna = mutazione locale in blocco, senza i call site

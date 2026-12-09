@@ -16,6 +16,7 @@ internal fun fileNameFor(displayName: String?, mimeType: String?): String {
         ?.trim()
         ?.trimEnd('.')
         ?.take(60)
+        ?.dropTrailingHighSurrogate()
         ?.takeUnless { it.isEmpty() || it == "." || it == ".." }
         ?: "document"
 
@@ -35,6 +36,11 @@ internal fun fileNameFor(displayName: String?, mimeType: String?): String {
     }
     return "$cleaned.$extension"
 }
+
+// Un taglio a 60 unità UTF-16 può separare una coppia surrogate: il carattere
+// finale resterebbe invalido per il filesystem.
+private fun String.dropTrailingHighSurrogate(): String =
+    if (isNotEmpty() && last().isHighSurrogate()) dropLast(1) else this
 
 // Allineato a importableExtensions e kAttachmentExtensionToMime del lato Dart:
 // il nome materializzato decide se il file diventa una nota o un allegato.
