@@ -34,4 +34,29 @@ class PdfPositionStore {
       // Posizione non salvata: nessun impatto sul documento aperto.
     }
   }
+
+  /// Rimuove la posizione di un allegato cancellato.
+  static Future<void> remove(String attachmentId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_key(attachmentId));
+    } catch (_) {
+      // Residuo di un intero: non vale bloccare la cancellazione.
+    }
+  }
+
+  /// Rimuove tutte le posizioni PDF. Al cambio account gli allegati locali
+  /// spariscono: le loro posizioni non devono passare all'account successivo.
+  static Future<void> clear() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const prefix = AppConstants.prefPdfLastPagePrefix;
+      final keys = prefs.getKeys().where((k) => k.startsWith(prefix)).toList();
+      for (final key in keys) {
+        await prefs.remove(key);
+      }
+    } catch (_) {
+      // Best effort: restano solo interi non sincronizzati.
+    }
+  }
 }

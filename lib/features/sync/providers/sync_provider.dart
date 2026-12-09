@@ -27,6 +27,7 @@ import '../../../core/services/session_state_service.dart';
 import '../../../features/sync/services/sync_api_service.dart';
 import '../../../core/utils/perf_marks.dart';
 import '../../attachments/providers/attachment_services_provider.dart';
+import '../../attachments/services/pdf_position_store.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../../settings/providers/settings_provider.dart';
@@ -1014,6 +1015,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // vengono né mostrati né sincronizzati.
     await _attachmentsDao.hardDeleteAll();
     await _ref.read(attachmentStoreProvider).wipeAll();
+    await PdfPositionStore.clear();
     await _syncMetaDao.clearSyncState(accountIdentity: newIdentity);
     // La posizione salvata (nota/cartella aperta) appartiene all'account
     // precedente e non deve essere ripresa dal nuovo.

@@ -21,6 +21,7 @@ import '../services/attachment_exceptions.dart';
 import '../services/attachment_ingestor.dart';
 import '../services/attachment_store.dart';
 import '../services/attachment_transfer_service.dart';
+import '../services/pdf_position_store.dart';
 import 'attachment_services_provider.dart';
 
 /// Esito dell'aggiunta di un file come allegato.
@@ -344,6 +345,7 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
     await _transfer.cancel(id);
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     await _dao.softDelete(id, now);
+    await PdfPositionStore.remove(id);
     await refreshFromDb();
     // Il file nello store resta fino al GC (può servire a un duplicato).
     if (mounted) _ref.read(syncProvider.notifier).onAttachmentsChanged();

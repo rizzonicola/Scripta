@@ -26,4 +26,26 @@ void main() {
     await PdfPositionStore.write('a1', 0);
     expect(await PdfPositionStore.read('a1'), 1);
   });
+
+  test('remove cancella solo la posizione indicata', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await PdfPositionStore.write('a1', 3);
+    await PdfPositionStore.write('a2', 5);
+    await PdfPositionStore.remove('a1');
+    expect(await PdfPositionStore.read('a1'), 1);
+    expect(await PdfPositionStore.read('a2'), 5);
+  });
+
+  test('clear cancella tutte le posizioni PDF e nient\'altro', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      '${AppConstants.prefPdfLastPagePrefix}a1': 3,
+      '${AppConstants.prefPdfLastPagePrefix}a2': 5,
+      AppConstants.prefLocale: 'it',
+    });
+    await PdfPositionStore.clear();
+    expect(await PdfPositionStore.read('a1'), 1);
+    expect(await PdfPositionStore.read('a2'), 1);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(AppConstants.prefLocale), 'it');
+  });
 }
