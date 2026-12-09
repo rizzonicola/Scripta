@@ -26,7 +26,12 @@ class MainActivity : FlutterActivity() {
         // Un cambio di configurazione o un ripristino del processo non deve
         // importare di nuovo un documento già aperto.
         if (savedInstanceState == null) {
-            File(cacheDir, EXTERNAL_OPEN_DIR).deleteRecursively()
+            // La cache può contenere copie grandi: la pulizia resta fuori dal
+            // thread principale e precede la copia del nuovo intent (executor
+            // a thread singolo).
+            externalOpenExecutor.execute {
+                File(cacheDir, EXTERNAL_OPEN_DIR).deleteRecursively()
+            }
             receiveExternalOpen(intent)
         }
     }
@@ -105,7 +110,14 @@ class MainActivity : FlutterActivity() {
         if (uris.isEmpty()) return
 
         externalOpenExecutor.execute {
-            val paths = uris.mapNotNull(::copyToCache)
+            var remaining = MAX_EXTERNAL_OPEN_BYTES
+            val paths = mutableListOf<String>()
+            for (uri in uris) {
+                if (remaining <= 0) break
+                val path = copyToCache(uri, remaining) ?: continue
+                remaining -= File(path).length()
+                paths.add(path)
+            }
             if (paths.isEmpty()) return@execute
             runOnUiThread { deliverExternalOpen(paths) }
         }
@@ -120,8 +132,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun copyToCache(uri: Uri): String? {
-        if (uri.scheme == "file") return uri.path
+    private fun copyToCache(uri: Uri, maxBytes: Long): String? {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            return path.takeIf { File(it).length() <= maxBytes }
+        }
 
         var partial: File? = null
         return try {
@@ -142,22 +157,25 @@ class MainActivity : FlutterActivity() {
             val directory = File(cacheDir, EXTERNAL_OPEN_DIR).apply { mkdirs() }
             val target = uniqueFile(directory, fileNameFor(displayName, mimeType))
             partial = target
+            val limit = minOf(MAX_EXTERNAL_OPEN_BYTES, maxBytes)
 
-            contentResolver.openInputStream(uri)?.use { input ->
+            val input = contentResolver.openInputStream(uri)
+                ?: throw IOException("Unreadable document")
+            input.use { stream ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
                     while (true) {
-                        val read = input.read(buffer)
+                        val read = stream.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > MAX_EXTERNAL_OPEN_BYTES) {
+                        if (total > limit) {
                             throw IOException("Document too large")
                         }
                         output.write(buffer, 0, read)
                     }
                 }
-            } ?: return null
+            }
 
             target.absolutePath
         } catch (_: Exception) {
@@ -183,8 +201,10 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val EXTERNAL_OPEN_DIR = "external_open"
 
-        // Limite di sicurezza: un provider non può riempire la cache con uno
-        // stream senza fine. Resta sopra il limite predefinito degli allegati.
+        // Limite di sicurezza per una richiesta "Apri con": vale per il
+        // singolo documento e per il totale della ClipData, così un provider
+        // non può riempire la cache con uno stream senza fine o con molti URI.
+        // Resta sopra il limite predefinito degli allegati.
         const val MAX_EXTERNAL_OPEN_BYTES = 256L * 1024 * 1024
     }
 }

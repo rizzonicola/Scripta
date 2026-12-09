@@ -53,6 +53,11 @@ class ExternalOpenService {
       Platform.isWindows ||
       Platform.isAndroid;
 
+  /// Piattaforme in cui il nativo conserva gli eventi arrivati prima che il
+  /// canale Dart sia pronto. Linux e Windows passano i file negli argomenti.
+  static bool get _usesNativePendingQueue =>
+      Platform.isMacOS || Platform.isAndroid;
+
   static final RegExp _windowsDrivePath = RegExp(r'^[A-Za-z]:[\\/]');
 
   /// Accetta un percorso nativo oppure un URI `file://` (Linux e macOS
@@ -108,7 +113,7 @@ class ExternalOpenService {
     if (!isSupported) return;
     if (_listeners.add(listener)) {
       _flushPending();
-      if (Platform.isMacOS || Platform.isAndroid) {
+      if (_usesNativePendingQueue) {
         unawaited(_requestPendingFromNative());
       }
     }

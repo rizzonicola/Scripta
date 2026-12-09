@@ -36,6 +36,8 @@ internal fun fileNameFor(displayName: String?, mimeType: String?): String {
     return "$cleaned.$extension"
 }
 
+// Allineato a importableExtensions e kAttachmentExtensionToMime del lato Dart:
+// il nome materializzato decide se il file diventa una nota o un allegato.
 private val knownExtensions = setOf(
     "md",
     "markdown",
