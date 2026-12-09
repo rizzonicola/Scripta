@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:pdfrx/pdfrx.dart' show PdfViewer;
 import 'package:scripta/features/attachments/models/attachment_model.dart';
 import 'package:scripta/features/attachments/presentation/attachment_viewer_page.dart';
 import 'package:scripta/features/attachments/presentation/image_viewer.dart';
@@ -223,6 +224,13 @@ void main() {
     // Lascia assestare i timer di pdfrx: un tap troppo presto viene ignorato.
     await tester.pump(const Duration(seconds: 1));
     expect(calls, isEmpty);
+
+    // I tile nitidi partono solo a gesto fermo (vedi pdf_viewer_impl.dart).
+    final viewer = tester.widget<PdfViewer>(find.byType(PdfViewer));
+    expect(
+      viewer.params.behaviorControlParams.partialImageLoadingDelay,
+      const Duration(milliseconds: 100),
+    );
 
     SystemUiOverlayStyle viewerOverlay() => tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(

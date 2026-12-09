@@ -96,6 +96,12 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
           widget.file.path,
           controller: _controller,
           params: PdfViewerParams(
+            // Durante pan e zoom i tile nitidi non partono a ogni frame: la
+            // GPU trasla l'immagine già pronta e il tile arriva quando il
+            // gesto si ferma, evitando rasterizzazioni e upload continui.
+            behaviorControlParams: const PdfViewerBehaviorControlParams(
+              partialImageLoadingDelay: Duration(milliseconds: 100),
+            ),
             onViewerReady: (document, controller) {
               if (mounted) setState(() => _total = document.pages.length);
             },
