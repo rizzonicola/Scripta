@@ -6,11 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/constants/app_constants.dart';
 import '../core/l10n/app_localizations.dart';
+import '../core/l10n/attachment_strings.dart';
 import '../core/l10n/desktop_strings.dart';
 import '../features/external_open/services/external_open_processor.dart';
 import '../core/services/external_open_service.dart';
 import '../core/services/session_state_service.dart';
 import '../core/utils/responsive_breakpoints.dart';
+import '../features/attachments/providers/attachments_provider.dart';
 import '../features/editor/presentation/note_editor_pane.dart';
 import '../features/editor/providers/editor_provider.dart';
 import '../features/folders/models/external_open_destination.dart';
@@ -231,6 +233,7 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
             defaultFileFolderId: fromDragAndDrop
                 ? ref.read(folderProvider).selectedFolderId
                 : null,
+            attachments: ref.read(attachmentsProvider.notifier),
           );
         } catch (_) {
           outcome = ExternalOpenOutcome(failedPaths: request.paths);
@@ -287,6 +290,8 @@ class _AdaptiveAppShellState extends ConsumerState<AdaptiveAppShell>
       message = outcome.importedNotes == 0
           ? ds.openFolderEmpty
           : ds.openFolderDone(outcome.importedNotes, outcome.importedFolders);
+    } else if (outcome.attachedFiles > 0) {
+      message = AttachmentStrings.of(context).addedCount(outcome.attachedFiles);
     } else if (outcome.openedFiles > 1) {
       message = ds.openNotesDone(outcome.openedFiles);
     }

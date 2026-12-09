@@ -45,7 +45,10 @@ class AppDatabase {
   ///        Non entra nel DTO della riga FolderChangeDto né nel dirty push;
   ///        viene sincronizzato separatamente nel blob OrderingPush se
   ///        `syncOrdering` è attivo. `is_expanded` resta solo locale.
-  static const int _schemaVersion = 4;
+  ///   5 -> tabella `attachments` (allegati PDF/immagini come entità separata
+  ///        dalle note: metadati + `upload_state`; i byte vivono nello store
+  ///        su file system, mai nel database). Additiva e idempotente.
+  static const int _schemaVersion = 5;
   static final AppDatabase instance = AppDatabase._();
 
   Database? _db;
@@ -206,6 +209,7 @@ class AppDatabase {
         await db.execute('CREATE INDEX idx_notes_dirty ON notes(dirty)');
         await db.execute('CREATE INDEX idx_folders_dirty ON folders(dirty)');
         await _createTombstoneIndexes(db);
+        await _createAttachmentsTable(db);
 
         // Coppia chiave/valore per lo stato della sync (cursore
         // last_synced_at, ecc.). Le preferenze utente "generiche" restano su
@@ -282,6 +286,46 @@ class AppDatabase {
         'ALTER TABLE folders ADD COLUMN order_index INTEGER NOT NULL DEFAULT 0',
       );
     }
+
+    if (oldVersion < 5) {
+      await _createAttachmentsTable(db);
+    }
+  }
+
+  /// Tabella degli allegati (versione 5). Stesse convenzioni di `notes`:
+  /// timestamp in millisecondi, booleani 0/1, nessuna FOREIGN KEY (`notes`
+  /// non ne dichiara), `dirty` per la selezione del push. `upload_state`:
+  /// 0 = blob sul server, 1 = da caricare, 2 = rifiutato in modo permanente.
+  /// `IF NOT EXISTS` rende la funzione idempotente (creazione e migrazione
+  /// condividono lo stesso codice).
+  static Future<void> _createAttachmentsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS attachments (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        folder_id    TEXT,
+        kind         TEXT NOT NULL,
+        mime         TEXT NOT NULL,
+        size_bytes   INTEGER NOT NULL,
+        sha256       TEXT NOT NULL,
+        is_favorite  INTEGER NOT NULL DEFAULT 0,
+        is_pinned    INTEGER NOT NULL DEFAULT 0,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        deleted_at   INTEGER,
+        dirty        INTEGER NOT NULL DEFAULT 1,
+        upload_state INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_attachments_folder ON attachments(folder_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_attachments_dirty ON attachments(dirty)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_attachments_sha ON attachments(sha256)',
+    );
   }
 
   /// Indici parziali per `purgeCleanTombstones`

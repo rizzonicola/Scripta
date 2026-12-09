@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 import 'package:uuid/uuid.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/database/attachments_dao.dart';
 import '../../../core/database/folders_dao.dart';
 import '../../../core/database/notes_dao.dart';
 import '../../../core/database/sync_meta_dao.dart';
@@ -25,6 +26,7 @@ import '../../../core/services/secure_storage_service.dart';
 import '../../../core/services/session_state_service.dart';
 import '../../../features/sync/services/sync_api_service.dart';
 import '../../../core/utils/perf_marks.dart';
+import '../../attachments/providers/attachment_services_provider.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../../settings/providers/settings_provider.dart';
@@ -133,6 +135,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   final SecureStorageService _secureStorage;
   final FoldersDao _foldersDao;
   final NotesDao _notesDao;
+  final AttachmentsDao _attachmentsDao;
   final SyncMetaDao _syncMetaDao;
   SyncSettingsGatewayRegistry? _settingsGatewayRegistry;
   NoteMutationEvents? _noteMutationEvents;
@@ -141,6 +144,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Timer? _folderStructureDebounceTimer;
   Timer? _orderingDebounceTimer;
   Timer? _noteMutationDebounceTimer;
+  Timer? _attachmentsDebounceTimer;
+  AttachmentSyncBridge? _attachmentBridge;
   Timer? _connectivityTimer;
 
   /// Ultima versione del blob di posizionamento vista dal server e impronta
@@ -272,12 +277,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     this._secureStorage, {
     FoldersDao? foldersDao,
     NotesDao? notesDao,
+    AttachmentsDao? attachmentsDao,
     SyncMetaDao? syncMetaDao,
     Future<void> Function(Duration)? retryWait,
     Random? random,
     this.loginBudget = _defaultLoginBudget,
   }) : _foldersDao = foldersDao ?? FoldersDao(),
        _notesDao = notesDao ?? NotesDao(),
+       _attachmentsDao = attachmentsDao ?? AttachmentsDao(),
        _syncMetaDao = syncMetaDao ?? SyncMetaDao(),
        _retryWait = retryWait ?? Future<void>.delayed,
        _random = random ?? Random(),
@@ -288,6 +295,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final mutationEvents = _ref.read(noteMutationEventsProvider);
     mutationEvents.addListener(_onNoteMutationCommitted);
     _noteMutationEvents = mutationEvents;
+    // Hook verso il modulo allegati (vedi AttachmentSyncBridge): token e
+    // rinnovo sessione per i trasferimenti, pubblicazione dopo un upload.
+    final bridge = _ref.read(attachmentSyncBridgeProvider);
+    bridge.authorized = authorizedCall;
+    bridge.canTransfer = () => state.isAuthenticated && serverSupportsAttachments;
+    bridge.onUploaded = onAttachmentsChanged;
+    bridge.onQuotaExceeded = markQuotaExceededFromTransfer;
+    _attachmentBridge = bridge;
     initialized = _init();
   }
 
@@ -296,6 +311,40 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// questa sessione) o se il server non le annuncia (2.1.0 e precedenti):
   /// in entrambi i casi nessuna funzione opzionale va usata.
   ServerCaps? get serverCaps => _capsByUrl[_capsKey(state.serverUrl)];
+
+  /// Vero se il server corrente annuncia `caps.attachments` (contratto
+  /// attachments-v1). Falso finché non c'è una sync riuscita con questo URL.
+  bool get serverSupportsAttachments => serverCaps?.has('attachments') ?? false;
+
+  /// Richiesta autenticata per i trasferimenti dei blob: delega a
+  /// [_authorizedRequest] (stesso rinnovo del token su 401 della sync).
+  Future<T> authorizedCall<T>(
+    Future<T> Function(String baseUrl, String token) request,
+  ) {
+    final serverUrl = state.serverUrl;
+    return _authorizedRequest<T>((token) => request(serverUrl, token));
+  }
+
+  /// Un allegato è stato creato/modificato/eliminato o un upload è finito:
+  /// pianifica una sync (con debounce, come per le note).
+  void onAttachmentsChanged() {
+    if (!state.isAuthenticated) return;
+    _attachmentsDebounceTimer?.cancel();
+    _attachmentsDebounceTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted && state.isAuthenticated) unawaited(triggerSync());
+    });
+  }
+
+  /// Il server ha rifiutato un upload per quota esaurita: stesso stato
+  /// "quota esaurita" già usato dal ramo sync.
+  void markQuotaExceededFromTransfer() {
+    if (!mounted || state.quotaExceeded) return;
+    state = state.copyWith(
+      quotaExceeded: true,
+      quotaWarningTick: state.quotaWarningTick + 1,
+    );
+    unawaited(_persistQuotaExceeded(true));
+  }
 
   static String _capsKey(String url) =>
       url.trim().replaceAll(RegExp(r'/+$'), '');
@@ -559,6 +608,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   void dispose() {
     _settingsGatewayRegistry?.unregister(this);
     _noteMutationEvents?.removeListener(_onNoteMutationCommitted);
+    final bridge = _attachmentBridge;
+    if (bridge != null) {
+      bridge.authorized = null;
+      bridge.canTransfer = null;
+      bridge.onUploaded = null;
+      bridge.onQuotaExceeded = null;
+    }
+    _attachmentsDebounceTimer?.cancel();
     _inactivityTimer?.cancel();
     _noteSwitchDebounceTimer?.cancel();
     _folderStructureDebounceTimer?.cancel();
@@ -935,6 +992,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     _folderStructureDebounceTimer?.cancel();
     _noteMutationDebounceTimer?.cancel();
     _capsByUrl.clear();
+    _attachmentsDebounceTimer?.cancel();
+    // I trasferimenti in corso appartengono all'account precedente.
+    _ref.read(attachmentTransferServiceProvider).invalidate();
 
     // Attende anche le scritture di cartelle già accodate: una cascade o un
     // upsert partito prima del reset non deve scrivere dopo la cancellazione.
@@ -947,6 +1007,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     await _ref.read(notesProvider.notifier).clearOrdering();
     await _notesDao.hardDeleteAll();
     await _foldersDao.hardDeleteAll();
+    // Allegati: righe E file locali (privacy). Solo nel cambio account, non
+    // nel semplice logout (contratto §7.6).
+    try {
+      await _attachmentsDao.hardDeleteAll();
+      await _ref.read(attachmentStoreProvider).wipeAll();
+    } catch (e) {
+      // Un errore sugli allegati non deve bloccare il cambio account.
+      debugPrint('SyncNotifier: pulizia allegati non riuscita: $e');
+    }
     await _syncMetaDao.clearSyncState(accountIdentity: newIdentity);
     // La posizione salvata (nota/cartella aperta) appartiene all'account
     // precedente e non deve essere ripresa dal nuovo.
@@ -962,6 +1031,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     await _ref.read(folderProvider.notifier).refreshFromDb();
     await _ref.read(notesProvider.notifier).refreshFromDb();
+    _attachmentBridge?.notifyChanged();
 
     if (mounted) {
       state = state.copyWith(
@@ -1517,6 +1587,38 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     deletedAt: r.deletedAt,
   );
 
+  AttachmentChangeDto _toAttachmentDto(AttachmentRow r) => AttachmentChangeDto(
+    id: r.id,
+    name: r.name,
+    folderId: r.folderId,
+    kind: r.kind,
+    mime: r.mime,
+    sizeBytes: r.sizeBytes,
+    sha256: r.sha256,
+    isFavorite: r.isFavorite,
+    isPinned: r.isPinned,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    deletedAt: r.deletedAt,
+  );
+
+  /// Riga remota: il blob è già sul server, quindi `upload_state = 0`.
+  AttachmentRow _fromAttachmentDto(AttachmentChangeDto d) => AttachmentRow(
+    id: d.id,
+    name: d.name,
+    folderId: d.folderId,
+    kind: d.kind,
+    mime: d.mime,
+    sizeBytes: d.sizeBytes,
+    sha256: d.sha256,
+    isFavorite: d.isFavorite,
+    isPinned: d.isPinned,
+    createdAt: d.createdAt > 0 ? d.createdAt : d.updatedAt,
+    updatedAt: d.updatedAt,
+    deletedAt: d.deletedAt,
+    uploadState: 0,
+  );
+
   FolderRow _fromFolderDto(FolderChangeDto d) => FolderRow(
     id: d.id,
     name: d.name,
@@ -1670,6 +1772,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         final cursor = await _syncMetaDao.getSyncCursor();
         final dirtyFolders = await _foldersDao.listDirty();
         final dirtyNotes = await _notesDao.listDirty();
+        // Allegati: la chiave `attachments` si invia SEMPRE (opt-in, anche
+        // vuota), ma righe vere solo se il server ha già annunciato la
+        // capability (contratto §7.2).
+        final capsKnownBefore = serverSupportsAttachments;
+        final dirtyAttachments = capsKnownBefore
+            ? await _attachmentsDao.getDirtyForPush()
+            : <AttachmentRow>[];
         // Blob locale di posizionamento: si invia solo se diverso dall'ultimo
         // stato confermato dal server. Il confronto è fatto su JSON canonico,
         // così l'ordine delle chiavi non produce falsi "sporchi".
@@ -1705,6 +1814,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
                 folders: dirtyFolders.map(_toFolderDto).toList(),
                 notes: dirtyNotes.map(_toNoteDto).toList(),
                 ordering: orderingPush,
+                attachments: dirtyAttachments.map(_toAttachmentDto).toList(),
               ),
             ),
           );
@@ -1743,6 +1853,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           // Y-14: capability annunciate dal server in QUESTA risposta (assenti
           // = server senza caps: nessuna funzione opzionale).
           _rememberServerCaps(serverUrl, response.caps);
+          // Capability appena scoperta con righe già pronte: nel giro appena
+          // fatto non potevano partire, si pianifica un giro di recupero.
+          if (!capsKnownBefore &&
+              serverSupportsAttachments &&
+              (await _attachmentsDao.getDirtyForPush()).isNotEmpty) {
+            _resyncRequested = true;
+          }
 
           // 1) Righe inviate -> pulite (solo se identiche alla copia spedita,
           //    anche a parità di millisecondo). 2) Applica la risposta (che
@@ -1751,6 +1868,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           //    sostituisce le righe non ri-modificate.
           await _foldersDao.markSynced(dirtyFolders);
           await _notesDao.markSynced(dirtyNotes);
+          await _attachmentsDao.markSynced(dirtyAttachments);
 
           if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
             return false;
@@ -1762,6 +1880,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           await _notesDao.applyRemoteLWWBatch(
             response.notes.map(_fromNoteDto).toList(),
           );
+          // `null` = la risposta non conteneva la chiave (server senza la
+          // funzione): non si tocca nulla, nemmeno con full_resync.
+          final remoteAttachments = response.attachments;
+          if (remoteAttachments != null) {
+            await _attachmentsDao.applyRemoteLWWBatch(
+              remoteAttachments.map(_fromAttachmentDto).toList(),
+            );
+          }
 
           if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
             return false;
@@ -1833,12 +1959,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             await _notesDao.deleteCleanNotIn({
               for (final n in response.notes) n.id,
             });
+            if (remoteAttachments != null) {
+              await _attachmentsDao.deleteCleanNotIn({
+                for (final a in remoteAttachments) a.id,
+              });
+            }
           }
 
           // Tombstone locali ormai inutili (confermati dal server o ricevuti
           // da lui): eliminati fisicamente, non si accumulano nel DB locale.
           await _foldersDao.purgeCleanTombstones();
           await _notesDao.purgeCleanTombstones();
+          if (serverSupportsAttachments || remoteAttachments != null) {
+            await _attachmentsDao.purgeCleanTombstones();
+          }
 
           await _syncMetaDao.setSyncCursor(response.serverTime);
 
@@ -1865,6 +1999,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
                   .read(notesProvider.notifier)
                   .applyRemoteChanges(response.notes.map((n) => n.id));
             }
+          }
+
+          // Allegati: la lista si ricarica solo se il DB è cambiato.
+          if ((remoteAttachments?.isNotEmpty ?? false) ||
+              (remoteAttachments != null && response.fullResync) ||
+              repaired) {
+            _attachmentBridge?.notifyChanged();
           }
 
           final syncedAt = DateTime.now();
@@ -1904,6 +2045,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         });
         if (!applied) return false;
         _rememberOnline(true);
+        // Dopo ogni sync riuscita: upload in attesa e auto-download.
+        if (mounted && serverSupportsAttachments) {
+          unawaited(_ref.read(attachmentTransferServiceProvider).pump());
+        }
         return true;
       }
       return false; // irraggiungibile: il ciclo ritorna o lancia
@@ -2011,6 +2156,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         await _notesDao.replaceId(r.id, _uuid.v4());
       } else if (r.kind == 'folder') {
         await _foldersDao.replaceId(r.id, _uuid.v4(), now);
+      } else if (r.kind == 'attachment') {
+        await _attachmentsDao.replaceId(r.id, _uuid.v4());
       }
     }
 
@@ -2026,6 +2173,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         if (folder == null || folder.deletedAt != null) {
           await _notesDao.upsert(row.copyWith(folderId: null, updatedAt: now));
         }
+      } else if (r.kind == 'attachment') {
+        await _repairRejectedAttachment(r, now);
       } else if (r.kind == 'folder') {
         final row = await _foldersDao.getById(r.id);
         final parentId = row?.parentId;
@@ -2037,6 +2186,35 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           );
         }
       }
+    }
+  }
+
+  /// Ripara un allegato rifiutato dal server (contratto §7.4):
+  /// `blob_missing` ⇒ si ricarica il file se esiste ancora in locale, altrimenti
+  /// la riga resta in errore visibile; `invalid_folder_id` ⇒ radice; altri
+  /// motivi ⇒ rifiutato in modo permanente (non blocca più il batch).
+  Future<void> _repairRejectedAttachment(SyncRejectedItem r, int now) async {
+    final row = await _attachmentsDao.getById(r.id);
+    if (row == null) return;
+    switch (r.reason) {
+      case 'blob_missing':
+        final hasFile = await _ref
+            .read(attachmentStoreProvider)
+            .exists(row.sha256);
+        if (hasFile) {
+          await _attachmentsDao.markUploadPending(row.id);
+        } else {
+          await _attachmentsDao.markRejected(row.id);
+        }
+      case 'invalid_folder_id':
+        final folderId = row.folderId;
+        if (folderId == null) return;
+        final folder = await _foldersDao.getById(folderId);
+        if (folder == null || folder.deletedAt != null) {
+          await _attachmentsDao.moveToRoot(row.id, now);
+        }
+      default:
+        await _attachmentsDao.markRejected(row.id);
     }
   }
 

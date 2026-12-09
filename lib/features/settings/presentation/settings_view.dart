@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/l10n/attachment_strings.dart';
 import '../../../core/l10n/desktop_strings.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
@@ -10,6 +11,7 @@ import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/haptics_helper.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/shortcuts_help_dialog.dart';
+import '../../attachments/providers/attachment_prefs_provider.dart';
 import '../providers/settings_provider.dart';
 import 'about_credits_dialog.dart';
 import 'account_sync_section.dart';
@@ -444,6 +446,60 @@ class SettingsView extends ConsumerWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Allegati: preferenza SOLO locale (non sincronizzata col server).
+          SettingsSectionHeader(
+            AttachmentStrings.of(context).settingsSection.toUpperCase(),
+          ),
+          Card(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Text(
+                    AttachmentStrings.of(context).autoDownloadTitle,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                RadioGroup<AttachmentAutoDownload>(
+                  groupValue: ref.watch(attachmentPrefsProvider),
+                  onChanged: (value) {
+                    if (value != null) {
+                      ref.read(attachmentPrefsProvider.notifier).set(value);
+                    }
+                  },
+                  child: Column(
+                    children: [
+                      RadioListTile<AttachmentAutoDownload>(
+                        title: Text(AttachmentStrings.of(context).autoDownloadNever),
+                        value: AttachmentAutoDownload.never,
+                      ),
+                      RadioListTile<AttachmentAutoDownload>(
+                        title: Text(AttachmentStrings.of(context).autoDownloadSmall),
+                        value: AttachmentAutoDownload.small,
+                      ),
+                      RadioListTile<AttachmentAutoDownload>(
+                        title: Text(AttachmentStrings.of(context).autoDownloadAlways),
+                        value: AttachmentAutoDownload.always,
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    AttachmentStrings.of(context).autoDownloadHint,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).mutedTextColor,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
 

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../attachments/attachment_constants.dart';
+import '../../attachments/services/attachment_ingestor.dart';
 import '../../folders/models/external_open_destination.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../notes/providers/notes_provider.dart';
@@ -22,6 +24,9 @@ class ExternalOpenOutcome {
   final int importedNotes;
   final int importedFolders;
   final int openedFolders;
+
+  /// File PDF/immagine aggiunti come ALLEGATI (non come note).
+  final int attachedFiles;
   final List<String> ignoredPaths;
   final List<String> failedPaths;
 
@@ -30,6 +35,7 @@ class ExternalOpenOutcome {
     this.importedNotes = 0,
     this.importedFolders = 0,
     this.openedFolders = 0,
+    this.attachedFiles = 0,
     this.ignoredPaths = const <String>[],
     this.failedPaths = const <String>[],
   });
@@ -72,11 +78,14 @@ class ExternalOpenProcessor {
     ExternalOpenDestinationPicker? chooseFolderDestination,
     ExternalOpenDestinationPicker? chooseFileDestination,
     String? defaultFileFolderId,
+    // Senza di esso PDF e immagini restano "non supportati" come prima.
+    AttachmentIngestor? attachments,
   }) async {
     var openedFiles = 0;
     var importedNotes = 0;
     var importedFolders = 0;
     var openedFolders = 0;
+    var attachedFiles = 0;
     var totalBytes = 0;
     final ignored = <String>[];
     final failed = <String>[];
@@ -140,6 +149,30 @@ class ExternalOpenProcessor {
       }
 
       if (!hasImportableExtension(path)) {
+        // PDF e immagini diventano allegati (stessa cartella di destinazione
+        // dei file di testo: scelta dall'utente o cartella corrente).
+        if (attachments != null && mimeForFileName(path) != null) {
+          try {
+            var folderId = defaultFileFolderId;
+            if (chooseFileDestination != null) {
+              final chosen = await chooseFileDestination(p.basename(path));
+              if (chosen == null) continue;
+              folderId = chosen.folderId;
+            }
+            final added = await attachments.addFromPath(
+              path,
+              folderId: folderId,
+            );
+            if (added) {
+              attachedFiles++;
+            } else {
+              failed.add(path);
+            }
+          } catch (_) {
+            failed.add(path);
+          }
+          continue;
+        }
         ignored.add(path);
         continue;
       }
@@ -190,6 +223,7 @@ class ExternalOpenProcessor {
       importedNotes: importedNotes,
       importedFolders: importedFolders,
       openedFolders: openedFolders,
+      attachedFiles: attachedFiles,
       ignoredPaths: ignored,
       failedPaths: failed,
     );

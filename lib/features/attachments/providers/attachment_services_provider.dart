@@ -1,0 +1,99 @@
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/database/attachments_dao.dart';
+import '../../sync/services/sync_api_service.dart';
+import '../services/attachment_store.dart';
+import '../services/attachment_transfer_service.dart';
+import '../services/blob_api_service.dart';
+import 'attachment_prefs_provider.dart';
+
+/// Ponte fra la sync e il modulo allegati.
+///
+/// PERCHÉ esiste: `SyncNotifier` deve usare il trasferimento (pump dopo ogni
+/// sync, reset al cambio account) e il trasferimento deve usare
+/// `SyncNotifier` (token e rinnovo sessione). Un import reciproco fra i due
+/// provider sarebbe circolare: la sync scrive qui i propri hook all'avvio, il
+/// modulo allegati li legge in modo pigro. Non dipende da nessuno dei due.
+class AttachmentSyncBridge {
+  /// Richiesta autenticata (con rinnovo del token su 401): `SyncNotifier`.
+  AuthorizedCall? authorized;
+
+  /// Vero se c'è una sessione e il server annuncia `caps.attachments`.
+  bool Function()? canTransfer;
+
+  /// Un upload è finito: serve una sync per pubblicare la riga.
+  void Function()? onUploaded;
+
+  /// Il server ha risposto `quota_exceeded` durante un trasferimento.
+  void Function()? onQuotaExceeded;
+
+  /// Incrementato quando la tabella `attachments` o lo store cambiano senza
+  /// passare da `AttachmentsNotifier` (sync, cascata cartelle, download
+  /// completati): `AttachmentsNotifier` si ricarica dal DB.
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  bool _disposed = false;
+
+  /// No-op dopo la dispose: una sync che termina a container già chiuso non
+  /// deve toccare un `ValueNotifier` smaltito.
+  void notifyChanged() {
+    if (!_disposed) revision.value++;
+  }
+
+  void dispose() {
+    _disposed = true;
+    revision.dispose();
+  }
+}
+
+final attachmentSyncBridgeProvider = Provider<AttachmentSyncBridge>((ref) {
+  final bridge = AttachmentSyncBridge();
+  ref.onDispose(bridge.dispose);
+  return bridge;
+});
+
+final attachmentsDaoProvider = Provider<AttachmentsDao>(
+  (ref) => AttachmentsDao(),
+);
+
+final attachmentStoreProvider = Provider<AttachmentStore>(
+  (ref) => AttachmentStore.defaultRoot(),
+);
+
+final blobApiServiceProvider = Provider<BlobApiService>((ref) {
+  final service = BlobApiService();
+  ref.onDispose(service.close);
+  return service;
+});
+
+final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
+  ref,
+) {
+  final bridge = ref.read(attachmentSyncBridgeProvider);
+  final service = AttachmentTransferService(
+    dao: ref.read(attachmentsDaoProvider),
+    store: ref.read(attachmentStoreProvider),
+    api: ref.read(blobApiServiceProvider),
+    authorized: <T>(request) {
+      final call = bridge.authorized;
+      if (call == null) {
+        // Sync non ancora inizializzata: come una sessione assente.
+        throw const SyncApiException(
+          'Sessione non disponibile',
+          401,
+          [],
+          'invalid_token',
+        );
+      }
+      return call<T>(request);
+    },
+    canTransfer: () => bridge.canTransfer?.call() ?? false,
+    // Letta a ogni giro: un cambio di preferenza vale subito.
+    autoDownloadPolicy: () => ref.read(attachmentPrefsProvider),
+    onChanged: bridge.notifyChanged,
+    onUploaded: () => bridge.onUploaded?.call(),
+    onQuotaExceeded: () => bridge.onQuotaExceeded?.call(),
+  );
+  ref.onDispose(service.dispose);
+  return service;
+});

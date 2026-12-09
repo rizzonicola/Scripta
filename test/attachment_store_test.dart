@@ -1,0 +1,201 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:scripta/features/attachments/models/attachment_model.dart';
+import 'package:scripta/features/attachments/services/attachment_exceptions.dart';
+import 'package:scripta/features/attachments/services/attachment_store.dart';
+
+/// PNG 1x1 valido (firma + chunk minimi).
+final Uint8List _png = Uint8List.fromList(const [
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+]);
+
+Uint8List _pdf([int extra = 0]) => Uint8List.fromList([
+  ...'%PDF-1.4\n'.codeUnits,
+  ...List<int>.filled(extra, 0x20),
+  ...'%%EOF'.codeUnits,
+]);
+
+String _sha(List<int> bytes) => sha256.convert(bytes).toString();
+
+void main() {
+  late Directory tmp;
+  late AttachmentStore store;
+
+  setUp(() async {
+    tmp = await Directory.systemTemp.createTemp('scripta_store_');
+    store = AttachmentStore(rootProvider: () async => Directory(p.join(tmp.path, 'attachments')));
+  });
+
+  tearDown(() async {
+    if (await tmp.exists()) await tmp.delete(recursive: true);
+  });
+
+  test('validazione sha: solo 64 esadecimali minuscoli', () {
+    expect(isValidSha256('a' * 64), isTrue);
+    expect(isValidSha256('A' * 64), isFalse);
+    expect(isValidSha256('a' * 63), isFalse);
+    expect(isValidSha256('../${'a' * 61}'), isFalse);
+    expect(validSha('zz'), isNull);
+  });
+
+  test('il percorso deriva solo dallo sha', () async {
+    final sha = 'ab${'c' * 62}';
+    final f = await store.fileFor(sha);
+    expect(p.basename(f.path), sha);
+    expect(p.basename(f.parent.path), 'ab');
+    final part = await store.partFor(sha);
+    expect(p.basename(part.path), '$sha.part');
+    expect(() => store.fileFor('../etc/passwd'), throwsA(isA<AttachmentInvalidShaException>()));
+  });
+
+  test('ingest di un PNG: hash, dimensione, tipo', () async {
+    final r = await store.ingestStream(
+      source: Stream.value(_png),
+      fileName: 'foto.PNG',
+      maxBytes: 1024,
+    );
+    expect(r.sha256, _sha(_png));
+    expect(r.sizeBytes, _png.length);
+    expect(r.mime, 'image/png');
+    expect(r.kind, AttachmentKind.image);
+    expect(await store.exists(r.sha256), isTrue);
+    expect(await store.length(r.sha256), _png.length);
+  });
+
+  test('dedupe: due ingest dello stesso contenuto danno un solo file', () async {
+    final a = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'a.pdf', maxBytes: 1024);
+    final b = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'b.pdf', maxBytes: 1024);
+    expect(a.sha256, b.sha256);
+    final dir = Directory(p.join(tmp.path, 'attachments'));
+    final files = dir
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((f) => !f.path.contains('.ingest'))
+        .toList();
+    expect(files.length, 1);
+  });
+
+  test('troppo grande: eccezione e nessun residuo', () async {
+    await expectLater(
+      store.ingestStream(
+        source: Stream.fromIterable([_pdf(600), _pdf(600)]),
+        fileName: 'big.pdf',
+        maxBytes: 1000,
+      ),
+      throwsA(isA<AttachmentTooLargeException>()),
+    );
+    final ingest = Directory(p.join(tmp.path, 'attachments', '.ingest'));
+    expect(ingest.listSync(), isEmpty);
+  });
+
+  test('firma errata: formato non supportato', () async {
+    await expectLater(
+      store.ingestStream(
+        source: Stream.value(Uint8List.fromList('non sono un pdf'.codeUnits)),
+        fileName: 'finto.pdf',
+        maxBytes: 1024,
+      ),
+      throwsA(isA<AttachmentUnsupportedException>()),
+    );
+  });
+
+  test('estensione incoerente con il contenuto', () async {
+    await expectLater(
+      store.ingestStream(source: Stream.value(_png), fileName: 'foto.pdf', maxBytes: 1024),
+      throwsA(isA<AttachmentUnsupportedException>()),
+    );
+    await expectLater(
+      store.ingestStream(source: Stream.value(_pdf()), fileName: 'doc.docx', maxBytes: 1024),
+      throwsA(isA<AttachmentUnsupportedException>()),
+    );
+  });
+
+  test('sniffMime riconosce le firme del contratto', () {
+    expect(sniffMime(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0])), 'image/jpeg');
+    expect(sniffMime(Uint8List.fromList('GIF89a....'.codeUnits)), 'image/gif');
+    expect(sniffMime(Uint8List.fromList('GIF87a....'.codeUnits)), 'image/gif');
+    expect(sniffMime(Uint8List.fromList('RIFF\x00\x00\x00\x00WEBPVP8 '.codeUnits)), 'image/webp');
+    expect(sniffMime(Uint8List.fromList('RIFF\x00\x00\x00\x00WAVEfmt '.codeUnits)), isNull);
+    expect(sniffMime(Uint8List.fromList('<svg xmlns=""/>'.codeUnits)), isNull);
+  });
+
+  test('verifyFile: ok e corrotto', () async {
+    final r = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'a.pdf', maxBytes: 1024);
+    await store.verifyFile(r.sha256, r.sizeBytes); // non lancia
+    await expectLater(
+      store.verifyFile(r.sha256, r.sizeBytes + 1),
+      throwsA(isA<AttachmentCorruptedException>()),
+    );
+    expect(await store.exists(r.sha256), isFalse); // eliminato
+  });
+
+  test('verifyAndPromotePart promuove un .part corretto', () async {
+    final bytes = _pdf(50);
+    final sha = _sha(bytes);
+    final part = await store.partFor(sha);
+    await part.parent.create(recursive: true);
+    await part.writeAsBytes(bytes);
+    await store.verifyAndPromotePart(sha, bytes.length);
+    expect(await store.exists(sha), isTrue);
+    expect(await part.exists(), isFalse);
+  });
+
+  test('verifyAndPromotePart con hash errato elimina il .part', () async {
+    final bytes = _pdf(50);
+    final sha = _sha(bytes);
+    final part = await store.partFor(sha);
+    await part.parent.create(recursive: true);
+    await part.writeAsBytes(_pdf(51)); // contenuto diverso
+    await expectLater(
+      store.verifyAndPromotePart(sha, 51 + 14),
+      throwsA(isA<AttachmentCorruptedException>()),
+    );
+    expect(await part.exists(), isFalse);
+    expect(await store.exists(sha), isFalse);
+  });
+
+  test('gc elimina i file non in uso e i .part vecchi', () async {
+    final keep = await store.ingestStream(source: Stream.value(_pdf(1)), fileName: 'k.pdf', maxBytes: 1024);
+    final drop = await store.ingestStream(source: Stream.value(_pdf(2)), fileName: 'd.pdf', maxBytes: 1024);
+    final oldPartSha = 'e' * 64;
+    final oldPart = await store.partFor(oldPartSha);
+    await oldPart.parent.create(recursive: true);
+    await oldPart.writeAsBytes([1, 2, 3]);
+    await oldPart.setLastModified(DateTime.now().subtract(const Duration(hours: 30)));
+    final freshSha = 'f' * 64;
+    final freshPart = await store.partFor(freshSha);
+    await freshPart.parent.create(recursive: true);
+    await freshPart.writeAsBytes([1]);
+
+    await store.gc({keep.sha256}, minAge: Duration.zero);
+
+    expect(await store.exists(keep.sha256), isTrue);
+    expect(await store.exists(drop.sha256), isFalse);
+    expect(await oldPart.exists(), isFalse);
+    expect(await freshPart.exists(), isTrue);
+  });
+
+  test('gc non tocca i file appena importati (minAge)', () async {
+    final fresh = await store.ingestStream(source: Stream.value(_pdf(7)), fileName: 'n.pdf', maxBytes: 1024);
+    await store.gc(<String>{});
+    expect(await store.exists(fresh.sha256), isTrue);
+  });
+
+  test('wipeAll elimina tutto e lo store resta riutilizzabile', () async {
+    final r = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'a.pdf', maxBytes: 1024);
+    await store.wipeAll();
+    expect(Directory(p.join(tmp.path, 'attachments')).existsSync(), isFalse);
+    expect(await store.exists(r.sha256), isFalse);
+    final again = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'a.pdf', maxBytes: 1024);
+    expect(await store.exists(again.sha256), isTrue);
+  });
+}

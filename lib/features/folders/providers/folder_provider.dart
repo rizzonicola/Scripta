@@ -10,9 +10,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../core/database/attachments_dao.dart';
 import '../../../core/database/folders_dao.dart';
 import '../../../core/database/notes_dao.dart';
 import '../../../core/services/session_state_service.dart';
+import '../../attachments/providers/attachment_services_provider.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../../workspace/providers/folder_scope_provider.dart';
 import '../models/folder_node.dart';
@@ -101,6 +103,7 @@ class FolderNotifier extends StateNotifier<FolderState> {
   final Ref _ref;
   final FoldersDao _foldersDao;
   final NotesDao _notesDao;
+  final AttachmentsDao _attachmentsDao;
   final _uuid = const Uuid();
 
   /// Specchio in memoria di tutte le righe attive (non cancellate) della
@@ -254,11 +257,13 @@ class FolderNotifier extends StateNotifier<FolderState> {
     this._ref, {
     FoldersDao? foldersDao,
     NotesDao? notesDao,
+    AttachmentsDao? attachmentsDao,
     String? initialSelectedFolderId,
     this.writeRetryBase = const Duration(milliseconds: 250),
     this.maxWriteRetries = 3,
   }) : _foldersDao = foldersDao ?? FoldersDao(),
        _notesDao = notesDao ?? NotesDao(),
+       _attachmentsDao = attachmentsDao ?? AttachmentsDao(),
        super(FolderState(selectedFolderId: initialSelectedFolderId)) {
     _runInitialLoad();
     // Non si può notificare un altro provider durante il build di questo:
@@ -435,7 +440,12 @@ class FolderNotifier extends StateNotifier<FolderState> {
         id,
         now,
         deleteNotesInFolders: _notesDao.softDeleteByFoldersInTransaction,
+        // Anche gli allegati del sottoalbero diventano tombstone, nello
+        // stesso commit di note e cartelle.
+        deleteAttachmentsInFolders: _attachmentsDao.softDeleteInFoldersTxn,
       );
+      // La lista allegati si ricarica dal DB (ponte privo di import ciclici).
+      _ref.read(attachmentSyncBridgeProvider).notifyChanged();
       // Le note della cartella cancellata sono sparite anche dal DB locale:
       // la vista "Tutte le note"/per-cartella deve rifletterlo subito.
       await _ref.read(notesProvider.notifier).refreshFromDb();

@@ -42,6 +42,9 @@ class AppConstants {
   static const String prefCustomOrderByScope = 'scripta_custom_order_by_scope';
   static const String prefOnboardingCompleted = 'scripta_onboarding_completed';
   static const String prefHapticIntensity = 'scripta_haptic_intensity';
+  // Auto-download degli allegati: preferenza SOLO locale (non sincronizzata).
+  static const String prefAttachmentAutoDownload =
+      'scripta_attachment_auto_download';
 
   /// Valore sincronizzato per la lingua “Sistema” (locale locale `null`).
   static const String remoteLanguageSystem = 'system';

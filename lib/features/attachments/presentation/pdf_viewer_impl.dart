@@ -1,0 +1,138 @@
+// UNICO file del progetto che importa `pdfrx` (PDFium nativo). Per una
+// variante senza binari precompilati (es. F-Droid) basta sostituire QUESTO
+// file con uno stub che mostra "PDF non supportato" e togliere la dipendenza
+// dal pubspec: nessun altro file cambia.
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+import '../../../core/l10n/attachment_strings.dart';
+
+/// Visualizzatore PDF (unica classe esposta del file). VERIFY (API di pdfrx non compilabili qui): costruttore
+/// `PdfViewer.file`, `PdfViewerParams.onViewerReady/onPageChanged`,
+/// `PdfViewerController.goToPage(pageNumber:)`.
+class PdfDocumentView extends StatefulWidget {
+  const PdfDocumentView({super.key, required this.file, this.onSaveCopy});
+
+  final File file;
+
+  /// "Salva una copia" mostrato quando il PDF non si apre.
+  final VoidCallback? onSaveCopy;
+
+  @override
+  State<PdfDocumentView> createState() => _PdfDocumentViewState();
+}
+
+class _PdfDocumentViewState extends State<PdfDocumentView> {
+  final PdfViewerController _controller = PdfViewerController();
+  int _page = 1;
+  int _total = 0;
+
+  Future<void> _goToPage(AttachmentStrings strings) async {
+    final input = TextEditingController(text: '$_page');
+    final value = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.goToPage),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(hintText: strings.pageNumberHint),
+          onSubmitted: (v) => Navigator.of(ctx).pop(int.tryParse(v.trim())),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(int.tryParse(input.text.trim())),
+            child: Text(strings.open),
+          ),
+        ],
+      ),
+    );
+    // Nessun dispose() qui: il dialog è ancora in animazione di chiusura e
+    // userebbe il controller; senza listener non trattiene risorse native.
+    if (value == null || _total == 0) return;
+    await _controller.goToPage(pageNumber: value.clamp(1, _total));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AttachmentStrings.of(context);
+    final theme = Theme.of(context);
+    return Stack(
+      children: [
+        PdfViewer.file(
+          widget.file.path,
+          controller: _controller,
+          params: PdfViewerParams(
+            onViewerReady: (document, controller) {
+              if (mounted) setState(() => _total = document.pages.length);
+            },
+            onPageChanged: (page) {
+              if (page != null && mounted) setState(() => _page = page);
+            },
+            errorBannerBuilder: (context, error, stackTrace, documentRef) =>
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          strings.cannotOpenPdf,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                        if (widget.onSaveCopy != null) ...[
+                          const SizedBox(height: 12),
+                          FilledButton.tonal(
+                            onPressed: widget.onSaveCopy,
+                            child: Text(strings.saveCopy),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+          ),
+        ),
+        if (_total > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 12,
+            child: SafeArea(
+              child: Center(
+                child: Material(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.92,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => _goToPage(strings),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      child: Text(
+                        strings.pageOf(_page, _total),
+                        style: theme.textTheme.labelLarge,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

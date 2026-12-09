@@ -105,6 +105,76 @@ class NoteChangeDto {
   }
 }
 
+/// Speculare a `AttachmentDTO` del contratto `attachments-v1` (§3.2). Viaggiano
+/// SOLO i metadati: i byte del file non entrano MAI nel JSON di sync, vanno
+/// sulle rotte `/api/v1/blobs/*`.
+class AttachmentChangeDto {
+  final String id;
+  final String name;
+  final String? folderId;
+  final String kind; // "pdf" | "image"
+  final String mime;
+  final int sizeBytes;
+  final String sha256;
+  final bool isFavorite;
+  final bool isPinned;
+  final int createdAt; // unix millis UTC
+  final int updatedAt; // unix millis UTC
+  final int? deletedAt; // unix millis UTC, null = attivo
+
+  const AttachmentChangeDto({
+    required this.id,
+    required this.name,
+    required this.folderId,
+    required this.kind,
+    required this.mime,
+    required this.sizeBytes,
+    required this.sha256,
+    required this.isFavorite,
+    required this.isPinned,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.deletedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'folder_id': folderId,
+    'kind': kind,
+    'mime': mime,
+    'size_bytes': sizeBytes,
+    'sha256': sha256,
+    'is_favorite': isFavorite,
+    'is_pinned': isPinned,
+    'created_at': createdAt,
+    'updated_at': updatedAt,
+    'deleted_at': deletedAt,
+  };
+
+  /// Parsing tollerante (contratto §9: campi sconosciuti ignorati).
+  factory AttachmentChangeDto.fromJson(Map<String, dynamic> json) {
+    final updatedAt = (json['updated_at'] as num?)?.toInt() ?? 0;
+    final rawCreatedAt = (json['created_at'] as num?)?.toInt();
+    return AttachmentChangeDto(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      folderId: json['folder_id'] as String?,
+      kind: json['kind'] as String? ?? '',
+      mime: json['mime'] as String? ?? '',
+      sizeBytes: (json['size_bytes'] as num?)?.toInt() ?? 0,
+      sha256: json['sha256'] as String? ?? '',
+      isFavorite: json['is_favorite'] as bool? ?? false,
+      isPinned: json['is_pinned'] as bool? ?? false,
+      createdAt: (rawCreatedAt == null || rawCreatedAt <= 0)
+          ? updatedAt
+          : rawCreatedAt,
+      updatedAt: updatedAt,
+      deletedAt: (json['deleted_at'] as num?)?.toInt(),
+    );
+  }
+}
+
 /// Request body per POST /api/v1/sync — speculare a `models.SyncRequest`.
 ///
 /// [lastSyncedAt] è il cursore restituito dal server nella risposta della
@@ -122,11 +192,17 @@ class SyncRequest {
   /// inviare. Assente = non toccare lo stato del server.
   final OrderingPush? ordering;
 
+  /// Opt-in agli allegati (contratto §3.1): se NON nullo la chiave
+  /// `attachments` viene sempre serializzata, anche vuota (`[]`). Null = la
+  /// chiave non esiste e il comportamento è identico a prima.
+  final List<AttachmentChangeDto>? attachments;
+
   const SyncRequest({
     required this.lastSyncedAt,
     required this.folders,
     required this.notes,
     this.ordering,
+    this.attachments,
   });
 
   Map<String, dynamic> toJson() => {
@@ -134,6 +210,8 @@ class SyncRequest {
     'folders': folders.map((f) => f.toJson()).toList(),
     'notes': notes.map((n) => n.toJson()).toList(),
     if (ordering != null) 'ordering': ordering!.toJson(),
+    if (attachments != null)
+      'attachments': attachments!.map((a) => a.toJson()).toList(),
   };
 }
 
@@ -308,6 +386,12 @@ class SyncResponse {
   /// Occupazione/quota dell'account; null con i server precedenti.
   final StorageInfo? storage;
 
+  /// Allegati ricevuti; `null` se la chiave `attachments` MANCA nella
+  /// risposta (server senza la funzione): "assente" NON equivale a lista
+  /// vuota, perché con `full_resync` una lista vuota significherebbe
+  /// "il server non ha allegati" e cancellerebbe quelli locali puliti.
+  final List<AttachmentChangeDto>? attachments;
+
   const SyncResponse({
     required this.serverTime,
     this.fullResync = false,
@@ -316,6 +400,7 @@ class SyncResponse {
     this.caps,
     this.ordering,
     this.storage,
+    this.attachments,
   });
 
   factory SyncResponse.fromJson(Map<String, dynamic> json) {
@@ -349,6 +434,12 @@ class SyncResponse {
           : null,
       storage: json['storage'] is Map<String, dynamic>
           ? StorageInfo.fromJson(json['storage'] as Map<String, dynamic>)
+          : null,
+      attachments: json['attachments'] is List
+          ? (json['attachments'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map(AttachmentChangeDto.fromJson)
+                .toList()
           : null,
     );
   }

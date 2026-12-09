@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/l10n/attachment_strings.dart';
 import '../../../core/l10n/desktop_strings.dart';
 import '../../../features/export/services/export_service.dart';
 import '../../../features/import/services/import_service.dart';
@@ -9,6 +10,7 @@ import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../../core/widgets/shortcuts_help_dialog.dart';
+import '../../attachments/providers/attachments_provider.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../models/folder_node.dart';
 import '../providers/folder_provider.dart';
@@ -99,6 +101,13 @@ List<ContextMenuEntry> folderMenuEntries(
         ref.read(folderProvider.notifier).selectFolder(node.id);
         ref.read(notesProvider.notifier).createNote(folderId: node.id);
       },
+    ),
+    ContextMenuEntry(
+      label: AttachmentStrings.of(context).addFile,
+      icon: Icons.attach_file_rounded,
+      onSelected: () => ref
+          .read(attachmentsProvider.notifier)
+          .pickAndAdd(context, folderId: node.id),
     ),
     ContextMenuEntry(
       label: l10n.newSubfolder,

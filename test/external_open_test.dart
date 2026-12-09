@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
+import 'package:scripta/features/attachments/services/attachment_ingestor.dart';
 import 'package:scripta/features/external_open/services/external_open_processor.dart';
 import 'package:scripta/core/services/external_open_service.dart';
 import 'package:scripta/features/folders/models/external_open_destination.dart';
@@ -16,6 +17,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 // Si usano i veri notifier con DAO in memoria, come per l'import: il test
 // verifica ciò che finisce nel database (titolo, corpo, cartelle, nota attiva),
 // non solo il valore di ritorno del parser.
+
+class _FakeIngestor implements AttachmentIngestor {
+  _FakeIngestor({this.result = true});
+  final bool result;
+  final List<(String, String?)> calls = [];
+
+  @override
+  Future<bool> addFromPath(String path, {String? folderId}) async {
+    calls.add((path, folderId));
+    return result;
+  }
+}
 
 class _MemoryNotesDao implements NotesDao {
   final Map<String, NoteRow> rows = {};
@@ -180,6 +193,7 @@ void main() {
       ExternalOpenDestinationPicker? chooseFolderDestination,
       ExternalOpenDestinationPicker? chooseFileDestination,
       String? defaultFileFolderId,
+      AttachmentIngestor? attachments,
     }) async {
       final outcome = await ExternalOpenProcessor.openPaths(
         paths,
@@ -188,6 +202,7 @@ void main() {
         chooseFolderDestination: chooseFolderDestination,
         chooseFileDestination: chooseFileDestination,
         defaultFileFolderId: defaultFileFolderId,
+        attachments: attachments,
       );
       await _settle();
       return outcome;
@@ -406,14 +421,52 @@ void main() {
     });
 
     test('un formato non supportato viene ignorato', () async {
+      final doc = File(p.join(tempDir.path, 'Documento.docx'));
+      await doc.writeAsBytes([0x50, 0x4B, 0x03, 0x04]);
+
+      final outcome = await open([doc.path]);
+
+      expect(outcome.ignoredPaths, [doc.path]);
+      expect(outcome.openedFiles, 0);
+      expect(notesDao.rows, isEmpty);
+    });
+
+    test('senza ingestor un PDF resta ignorato (comportamento precedente)', () async {
       final pdf = File(p.join(tempDir.path, 'Documento.pdf'));
       await pdf.writeAsBytes([0x25, 0x50, 0x44, 0x46]);
 
       final outcome = await open([pdf.path]);
 
       expect(outcome.ignoredPaths, [pdf.path]);
-      expect(outcome.openedFiles, 0);
-      expect(notesDao.rows, isEmpty);
+      expect(outcome.attachedFiles, 0);
+    });
+
+    test('un PDF trascinato diventa un allegato nella cartella corrente', () async {
+      final pdf = File(p.join(tempDir.path, 'Documento.pdf'));
+      await pdf.writeAsBytes([0x25, 0x50, 0x44, 0x46]);
+      final fake = _FakeIngestor();
+
+      final outcome = await open(
+        [pdf.path],
+        attachments: fake,
+        defaultFileFolderId: 'cartella-1',
+      );
+
+      expect(outcome.attachedFiles, 1);
+      expect(outcome.ignoredPaths, isEmpty);
+      expect(fake.calls, [(pdf.path, 'cartella-1')]);
+      expect(notesDao.rows, isEmpty); // nessuna nota creata
+    });
+
+    test('un allegato rifiutato dall\'ingestor è un errore, non un ignorato', () async {
+      final img = File(p.join(tempDir.path, 'foto.png'));
+      await img.writeAsBytes([1, 2, 3]);
+      final fake = _FakeIngestor(result: false);
+
+      final outcome = await open([img.path], attachments: fake);
+
+      expect(outcome.attachedFiles, 0);
+      expect(outcome.failedPaths, [img.path]);
     });
 
     test('un percorso inesistente viene segnalato come errore', () async {

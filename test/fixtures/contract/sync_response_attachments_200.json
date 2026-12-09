@@ -1,0 +1,16 @@
+{
+  "server_time": 1756900001000,
+  "full_resync": false,
+  "folders": [],
+  "notes": [],
+  "caps": { "proto": 2, "attachments": true },
+  "attachments": [
+    {
+      "id": "a-9", "name": "Foto.webp", "folder_id": null, "kind": "image",
+      "mime": "image/webp", "size_bytes": 1024,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "is_favorite": false, "is_pinned": false,
+      "created_at": 1756800000000, "updated_at": 1756900000500, "deleted_at": null
+    }
+  ]
+}

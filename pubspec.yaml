@@ -70,6 +70,15 @@ dependencies:
   http: ^1.6.0
   # Drag & drop di file/cartelle sulle finestre desktop (Linux/macOS/Windows).
   desktop_drop: ^0.8.0
+  # Visualizzatore PDF degli allegati (PDFium nativo). Confinato in UN solo
+  # file (lib/features/attachments/presentation/pdf_viewer_impl.dart) così da
+  # poter essere sostituito da uno stub in una variante senza binari
+  # precompilati (es. F-Droid). Richiede compilatore C; su Windows la
+  # Modalità Sviluppatore per i symlink.
+  pdfrx: ^3.2.0
+  # SHA-256 dei file allegati (identità del contenuto, verifica dei
+  # download, dedupe nello store locale). Calcolato in un isolate.
+  crypto: ^3.0.7
 
 dev_dependencies:
   flutter_test:

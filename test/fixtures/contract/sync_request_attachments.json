@@ -1,0 +1,21 @@
+{
+  "last_synced_at": 0,
+  "folders": [],
+  "notes": [],
+  "attachments": [
+    {
+      "id": "a-1", "name": "Contratto.pdf", "folder_id": "f-1", "kind": "pdf",
+      "mime": "application/pdf", "size_bytes": 2345678,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "is_favorite": false, "is_pinned": true,
+      "created_at": 1756800000000, "updated_at": 1756900000000, "deleted_at": null
+    },
+    {
+      "id": "a-2", "name": "", "folder_id": null, "kind": "image",
+      "mime": "image/png", "size_bytes": 68,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "is_favorite": true, "is_pinned": false,
+      "created_at": 1756800000001, "updated_at": 1756900000002, "deleted_at": 1756900000002
+    }
+  ]
+}

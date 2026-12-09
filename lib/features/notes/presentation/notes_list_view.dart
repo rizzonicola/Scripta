@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/l10n/attachment_strings.dart';
 import '../../../core/utils/app_commands.dart';
 import '../../../core/utils/focus_requests.dart';
 import '../../../core/utils/platform_utils.dart';
@@ -13,10 +14,12 @@ import '../../folders/presentation/folder_dialogs.dart'
     show showAddFolderDialog;
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
+import '../../attachments/presentation/attachment_card.dart';
+import '../../attachments/providers/attachments_provider.dart';
 import '../../editor/providers/note_search_provider.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../sync/providers/sync_provider.dart';
-import '../../workspace/providers/filtered_notes_provider.dart';
+import '../../workspace/providers/workspace_items_provider.dart';
 import '../models/note_model.dart';
 import '../providers/notes_provider.dart';
 import 'note_card.dart';
@@ -320,7 +323,13 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
     });
 
     // Fine-grained Riverpod selectors
-    final noteIds = ref.watch(filteredNoteIdsProvider).ids;
+    // Lista unificata (note + allegati). `noteIds` resta l'elenco delle sole
+    // note: il riordino manuale e il contatore lavorano su quelle.
+    final itemRefs = ref.watch(workspaceItemRefsProvider).refs;
+    final noteIds = [
+      for (final r in itemRefs)
+        if (!r.isAttachment) r.id,
+    ];
     final sortOrder = ref.watch(notesProvider.select((s) => s.sortOrder));
     final activeNoteId = ref.watch(notesProvider.select((s) => s.activeNoteId));
     final selectedFolderId = ref.watch(
@@ -330,8 +339,16 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
       notesProvider.select((s) => s.searchQuery.trim().isEmpty),
     );
 
+    // Con soli allegati (nessuna nota) il riordino non ha senso: lista normale.
     final isCustomReorderActive =
-        sortOrder == NoteSortOrder.custom && searchQueryEmpty;
+        sortOrder == NoteSortOrder.custom &&
+        searchQueryEmpty &&
+        noteIds.isNotEmpty;
+
+    final attachmentCount = itemRefs.length - noteIds.length;
+    final countLabel =
+        '${noteIds.length} ${noteIds.length == 1 ? "nota" : "note"}'
+        '${attachmentCount > 0 ? " · ${AttachmentStrings.of(context).filesCount(attachmentCount)}" : ""}';
 
     return Container(
       decoration: BoxDecoration(
@@ -387,16 +404,34 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
               padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
               child: Row(
                 children: [
-                  Text(
-                    '${noteIds.length} ${noteIds.length == 1 ? "nota" : "note"}',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.mutedTextColor,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      countLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.mutedTextColor,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
                   _buildSortMenu(l10n, theme, sortOrder),
                   const Spacer(),
+                  // Solo icona: non toglie spazio al pulsante "Nuova nota".
+                  IconButton.filledTonal(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 44,
+                      height: 36,
+                    ),
+                    icon: const Icon(Icons.attach_file_rounded, size: 18),
+                    tooltip: AttachmentStrings.of(context).addFile,
+                    onPressed: () => ref
+                        .read(attachmentsProvider.notifier)
+                        .pickAndAdd(context, folderId: selectedFolderId),
+                  ),
+                  const SizedBox(width: 6),
                   FilledButton.tonalIcon(
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -428,7 +463,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
               behavior: HitTestBehavior.opaque,
               entriesBuilder: (ctx) =>
                   _listMenuEntries(ctx, l10n, sortOrder, selectedFolderId),
-              child: noteIds.isEmpty
+              child: itemRefs.isEmpty
                   ? _buildEmptyState(context, l10n, theme)
                   : isCustomReorderActive
                   ? Listener(
@@ -481,15 +516,20 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                           );
                         },
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        itemCount: noteIds.length,
+                        itemCount: itemRefs.length,
                         onReorderItem: (oldIndex, newIndex) {
                           // onReorderItem fornisce newIndex già corretto per
                           // la rimozione dell'elemento; reorderNotes usa la
                           // semantica classica di onReorder (la correzione
                           // avviene al suo interno), quindi la si ripristina.
-                          final legacyNewIndex = newIndex > oldIndex
+                          var legacyNewIndex = newIndex > oldIndex
                               ? newIndex + 1
                               : newIndex;
+                          // Gli allegati stanno in coda e non si riordinano:
+                          // un rilascio oltre l'ultima nota vale "in fondo".
+                          if (legacyNewIndex > noteIds.length) {
+                            legacyNewIndex = noteIds.length;
+                          }
                           // Gli indici si riferiscono alla lista MOSTRATA
                           // (filtrata per cartella): si passano anche gli id
                           // visibili, così il provider sposta la nota giusta.
@@ -503,7 +543,18 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                           ref.read(syncProvider.notifier).onOrderingChanged();
                         },
                         itemBuilder: (context, index) {
-                          final noteId = noteIds[index];
+                          final itemRef = itemRefs[index];
+                          if (itemRef.isAttachment) {
+                            return ReorderableDelayedDragStartListener(
+                              key: ValueKey('att:${itemRef.id}'),
+                              index: index,
+                              enabled: false,
+                              child: AttachmentListItem(
+                                attachmentId: itemRef.id,
+                              ),
+                            );
+                          }
+                          final noteId = itemRef.id;
 
                           // Long-press (touch) e long-click (mouse) sull'intera
                           // card: il tap breve resta all'InkWell della nota.
@@ -521,9 +572,16 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                     )
                   : ListView.builder(
                       padding: const EdgeInsets.symmetric(vertical: 8),
-                      itemCount: noteIds.length,
+                      itemCount: itemRefs.length,
                       itemBuilder: (context, index) {
-                        final noteId = noteIds[index];
+                        final itemRef = itemRefs[index];
+                        if (itemRef.isAttachment) {
+                          return AttachmentListItem(
+                            key: ValueKey('att:${itemRef.id}'),
+                            attachmentId: itemRef.id,
+                          );
+                        }
+                        final noteId = itemRef.id;
 
                         return _NoteListItem(
                           key: ValueKey(noteId),
@@ -571,6 +629,13 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
               .createNote(folderId: selectedFolderId);
           widget.onNoteSelected?.call(newNote);
         },
+      ),
+      ContextMenuEntry(
+        label: AttachmentStrings.of(context).addFile,
+        icon: Icons.attach_file_rounded,
+        onSelected: () => ref
+            .read(attachmentsProvider.notifier)
+            .pickAndAdd(context, folderId: selectedFolderId),
       ),
       ContextMenuEntry(
         // Con una cartella selezionata la nuova cartella nasce al suo

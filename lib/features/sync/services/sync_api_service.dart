@@ -546,6 +546,9 @@ class SyncApiService {
     required List<FolderChangeDto> folders,
     required List<NoteChangeDto> notes,
     OrderingPush? ordering,
+    // Opt-in allegati (contratto attachments-v1 §3.1): null = nessun cambio
+    // di comportamento; lista (anche vuota) = chiave `attachments` inviata.
+    List<AttachmentChangeDto>? attachments,
   }) async {
     final clean = _cleanUrl(baseUrl);
     final uri = Uri.parse('$clean/api/v1/sync');
@@ -555,6 +558,7 @@ class SyncApiService {
       folders: folders,
       notes: notes,
       ordering: ordering,
+      attachments: attachments,
     );
     final requestBody = await _encodeSyncBody(payload);
 
