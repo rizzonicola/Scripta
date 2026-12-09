@@ -7,6 +7,11 @@ import '../../../core/constants/app_constants.dart';
 ///
 /// Nessun metodo lancia eccezioni: se le preferenze non sono leggibili si
 /// riparte dalla prima pagina, senza impedire l'apertura del documento.
+///
+/// Limite noto: la posizione di un allegato rimosso da un ALTRO dispositivo
+/// (tombstone remoto o full-resync) resta finché non si cambia account. È un
+/// intero locale, mai letto e non sincronizzato. Pulizia completa: prune
+/// contro gli id attivi in `AttachmentsNotifier._refreshOnce`.
 class PdfPositionStore {
   const PdfPositionStore._();
 
