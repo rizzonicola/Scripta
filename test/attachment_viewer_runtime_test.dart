@@ -224,14 +224,33 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(calls, isEmpty);
 
+    SystemUiOverlayStyle viewerOverlay() => tester
+        .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+          find
+              .descendant(
+                of: find.byType(AttachmentViewerPage),
+                matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+              )
+              .first,
+        )
+        .value;
+    final scaffoldColor = Theme.of(
+      tester.element(find.byType(AttachmentViewerPage)),
+    ).scaffoldBackgroundColor;
+    expect(viewerOverlay().statusBarColor, scaffoldColor);
+
     // Tocco 1: nasconde. Tocco 2: ripristina. Il tap di pdfrx arriva dopo
     // la finestra del doppio tocco (~300 ms).
     await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
     await tester.pump(const Duration(milliseconds: 300));
     expect(calls, [true]);
+    // Niente striscia colorata al posto delle barre nascoste.
+    expect(viewerOverlay().statusBarColor, Colors.transparent);
+    expect(viewerOverlay().systemNavigationBarColor, Colors.transparent);
     await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
     await tester.pump(const Duration(milliseconds: 300));
     expect(calls, [true, false]);
+    expect(viewerOverlay().statusBarColor, scaffoldColor);
 
     // Chiusura del viewer mentre è a schermo intero: barre ripristinate.
     await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));

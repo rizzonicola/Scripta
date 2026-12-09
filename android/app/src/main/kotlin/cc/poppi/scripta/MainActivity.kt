@@ -24,10 +24,15 @@ class MainActivity : FlutterActivity() {
             }
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             if (call.arguments == true) {
+                // Anche su Android < 15 il viewer deve occupare l'area delle
+                // barre: altrimenti, nascosta la barra di stato, resta la
+                // striscia colorata della finestra. Su 15+ è già edge-to-edge.
+                WindowCompat.setDecorFitsSystemWindows(window, false)
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
+                WindowCompat.setDecorFitsSystemWindows(window, true)
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
             result.success(null)

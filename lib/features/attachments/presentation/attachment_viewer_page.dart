@@ -102,12 +102,17 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
     );
     final content = ref.watch(attachmentContentProvider(widget.attachmentId));
 
-    // Stessa resa delle barre di sistema della shell: nessuna "striscia".
+    // Con la chrome visibile le barre hanno lo stesso colore della shell; con
+    // la chrome nascosta diventano trasparenti, altrimenti su alcuni Android
+    // resta una striscia colorata al posto della barra di stato.
+    final barsColor = _barVisible
+        ? theme.scaffoldBackgroundColor
+        : Colors.transparent;
     final overlay = SystemUiOverlayStyle(
-      statusBarColor: theme.scaffoldBackgroundColor,
+      statusBarColor: barsColor,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: theme.scaffoldBackgroundColor,
+      systemNavigationBarColor: barsColor,
       systemNavigationBarIconBrightness: isDark
           ? Brightness.light
           : Brightness.dark,
@@ -129,8 +134,15 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
             body: Stack(
               children: [
                 Positioned.fill(
-                  child: SafeArea(
-                    child: _body(context, strings, model, content),
+                  // A chrome nascosta il contenuto deve arrivare davvero al
+                  // bordo superiore: alcuni Android non aggiornano subito gli
+                  // inset dopo il hide e lascerebbero una striscia di sfondo.
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: !_barVisible,
+                    child: SafeArea(
+                      child: _body(context, strings, model, content),
+                    ),
                   ),
                 ),
                 Positioned(
