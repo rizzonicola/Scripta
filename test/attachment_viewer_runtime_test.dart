@@ -51,6 +51,25 @@ Future<void> _pumpFramesUntil(
   }
 }
 
+/// Allegato PDF minimo per i test del viewer: un solo punto da aggiornare se
+/// il modello guadagna un campo.
+AttachmentModel _pdfModel(String id, File file, String shaChar) =>
+    AttachmentModel(
+      id: id,
+      name: p.basename(file.path),
+      folderId: null,
+      kind: AttachmentKind.pdf,
+      mime: 'application/pdf',
+      sizeBytes: file.lengthSync(),
+      sha256: shaChar * 64,
+      isFavorite: false,
+      isPinned: false,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      deletedAt: null,
+      uploadState: AttachmentUploadState.synced,
+    );
+
 void main() {
   late Directory cacheDir;
 
@@ -103,21 +122,7 @@ void main() {
     final file = File(
       p.join('test', 'fixtures', 'attachments', 'two_pages.pdf'),
     );
-    final model = AttachmentModel(
-      id: 'a4',
-      name: 'two_pages.pdf',
-      folderId: null,
-      kind: AttachmentKind.pdf,
-      mime: 'application/pdf',
-      sizeBytes: file.lengthSync(),
-      sha256: 'd' * 64,
-      isFavorite: false,
-      isPinned: false,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      deletedAt: null,
-      uploadState: AttachmentUploadState.synced,
-    );
+    final model = _pdfModel('a4', file, 'd');
 
     await tester.pumpWidget(
       ProviderScope(
@@ -158,21 +163,7 @@ void main() {
     tester,
   ) async {
     final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
-    final model = AttachmentModel(
-      id: 'a1',
-      name: 'sample.pdf',
-      folderId: null,
-      kind: AttachmentKind.pdf,
-      mime: 'application/pdf',
-      sizeBytes: file.lengthSync(),
-      sha256: 'a' * 64,
-      isFavorite: false,
-      isPinned: false,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      deletedAt: null,
-      uploadState: AttachmentUploadState.synced,
-    );
+    final model = _pdfModel('a1', file, 'a');
 
     await tester.pumpWidget(
       ProviderScope(
@@ -224,21 +215,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
-    final model = AttachmentModel(
-      id: 'a3',
-      name: 'sample.pdf',
-      folderId: null,
-      kind: AttachmentKind.pdf,
-      mime: 'application/pdf',
-      sizeBytes: file.lengthSync(),
-      sha256: 'c' * 64,
-      isFavorite: false,
-      isPinned: false,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      deletedAt: null,
-      uploadState: AttachmentUploadState.synced,
-    );
+    final model = _pdfModel('a3', file, 'c');
     final calls = <Object?>[];
     const channel = MethodChannel('io.github.scripta/system_ui');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -314,21 +291,7 @@ void main() {
     final file = File(
       p.join('test', 'fixtures', 'attachments', 'two_pages.pdf'),
     );
-    final model = AttachmentModel(
-      id: 'a2',
-      name: 'two_pages.pdf',
-      folderId: null,
-      kind: AttachmentKind.pdf,
-      mime: 'application/pdf',
-      sizeBytes: file.lengthSync(),
-      sha256: 'b' * 64,
-      isFavorite: false,
-      isPinned: false,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      deletedAt: null,
-      uploadState: AttachmentUploadState.synced,
-    );
+    final model = _pdfModel('a2', file, 'b');
 
     await tester.pumpWidget(
       ProviderScope(

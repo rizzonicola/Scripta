@@ -302,10 +302,12 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
                           AttachmentActions.saveCopy(context, ref, model),
                       showPageIndicator: _chipVisible,
                       onTap: _toggleChrome,
-                      onPageTurn: _onPageTurn,
-                      onPageChanged: (page) => unawaited(
-                        PdfPositionStore.write(widget.attachmentId, page),
-                      ),
+                      onPageChanged: (page) {
+                        _onPageTurn();
+                        unawaited(
+                          PdfPositionStore.write(widget.attachmentId, page),
+                        );
+                      },
                     )
             : ImageViewerView(
                 key: ValueKey(model.sha256),

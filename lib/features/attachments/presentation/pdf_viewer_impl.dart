@@ -19,7 +19,6 @@ class PdfDocumentView extends StatefulWidget {
     this.onSaveCopy,
     this.showPageIndicator = true,
     this.onTap,
-    this.onPageTurn,
     this.onPageChanged,
   });
 
@@ -37,10 +36,7 @@ class PdfDocumentView extends StatefulWidget {
   /// Tocco semplice sul documento (non sul chip): mostra/nasconde la barra.
   final VoidCallback? onTap;
 
-  /// Chiamato a ogni cambio pagina, per far ricomparire il chip.
-  final VoidCallback? onPageTurn;
-
-  /// Chiamato a ogni cambio pagina, per salvare la posizione di lettura.
+  /// Chiamato a ogni cambio pagina: il chiamante aggiorna chip e posizione.
   final ValueChanged<int>? onPageChanged;
 
   @override
@@ -117,7 +113,6 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
             onPageChanged: (page) {
               if (page != null && mounted) {
                 setState(() => _page = page);
-                widget.onPageTurn?.call();
                 widget.onPageChanged?.call(page);
               }
             },
