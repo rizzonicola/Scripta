@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,20 +27,18 @@ class AttachmentViewerPage extends ConsumerStatefulWidget {
 }
 
 class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
-  static const _chromeAutoHide = Duration(seconds: 3);
   static const _pageChipAutoHide = Duration(seconds: 2);
-  static const _fadeDuration = Duration(milliseconds: 180);
+  static const _enterDuration = Duration(milliseconds: 200);
+  static const _exitDuration = Duration(milliseconds: 140);
 
   bool _barVisible = true;
   bool _chipVisible = true;
-  Timer? _barTimer;
+  bool _systemBarsHidden = false;
   Timer? _chipTimer;
 
   @override
   void initState() {
     super.initState();
-    _scheduleBarHide(_chromeAutoHide);
-    _scheduleChipHide(_chromeAutoHide);
     // Il download parte appena la pagina si apre, ignorando la policy di
     // auto-download (azione esplicita dell'utente). Se il file c'è già, il
     // servizio esce subito.
@@ -57,49 +57,39 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
 
   @override
   void dispose() {
-    _barTimer?.cancel();
     _chipTimer?.cancel();
+    // Le barre di sistema sono globali per la finestra: se il viewer viene
+    // chiuso mentre è a schermo intero vanno ripristinate per le altre pagine.
+    if (_systemBarsHidden) unawaited(_SystemBars.show());
     super.dispose();
   }
 
-  void _scheduleBarHide(Duration delay) {
-    _barTimer?.cancel();
-    _barTimer = Timer(delay, () {
-      if (mounted && _barVisible) setState(() => _barVisible = false);
-    });
+  void _setSystemBarsHidden(bool hidden) {
+    if (_systemBarsHidden == hidden) return;
+    _systemBarsHidden = hidden;
+    unawaited(hidden ? _SystemBars.hide() : _SystemBars.show());
   }
 
-  void _scheduleChipHide(Duration delay) {
-    _chipTimer?.cancel();
-    _chipTimer = Timer(delay, () {
-      if (mounted && _chipVisible) setState(() => _chipVisible = false);
-    });
-  }
-
-  /// Tocco semplice: mostra o nasconde subito barra e chip.
+  /// Tocco semplice: mostra o nasconde subito barra, chip e barre di sistema.
   void _toggleChrome() {
-    _barTimer?.cancel();
+    final visible = !_barVisible;
     _chipTimer?.cancel();
-    if (_barVisible) {
-      setState(() {
-        _barVisible = false;
-        _chipVisible = false;
-      });
-      return;
-    }
     setState(() {
-      _barVisible = true;
-      _chipVisible = true;
+      _barVisible = visible;
+      _chipVisible = visible;
     });
-    _scheduleBarHide(_chromeAutoHide);
-    _scheduleChipHide(_chromeAutoHide);
+    _setSystemBarsHidden(!visible);
   }
 
-  /// Cambio pagina: ricompare solo il chip, per un paio di secondi.
+  /// Cambio pagina: con la barra nascosta ricompare solo il chip per due
+  /// secondi; con la barra visibile il chip fa parte della chrome e resta.
   void _onPageTurn() {
-    if (!mounted) return;
+    if (!mounted || _barVisible) return;
+    _chipTimer?.cancel();
     setState(() => _chipVisible = true);
-    _scheduleChipHide(_pageChipAutoHide);
+    _chipTimer = Timer(_pageChipAutoHide, () {
+      if (mounted) setState(() => _chipVisible = false);
+    });
   }
 
   @override
@@ -147,17 +137,42 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(
-                    ignoring: !_barVisible,
-                    child: AnimatedSwitcher(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : _fadeDuration,
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeOutCubic,
-                      child: _barVisible
-                          ? _buildBar(context, strings, model)
-                          : const SizedBox.shrink(),
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: IgnorePointer(
+                        ignoring: !_barVisible,
+                        child: ExcludeSemantics(
+                          excluding: !_barVisible,
+                          child: AnimatedSlide(
+                            offset: _barVisible
+                                ? Offset.zero
+                                : const Offset(0, -0.25),
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : (_barVisible
+                                      ? _enterDuration
+                                      : _exitDuration),
+                            curve: _barVisible
+                                ? Curves.easeOutCubic
+                                : Curves.easeInCubic,
+                            child: AnimatedOpacity(
+                              key: const ValueKey('viewerTopBar'),
+                              opacity: _barVisible ? 1 : 0,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : (_barVisible
+                                        ? _enterDuration
+                                        : _exitDuration),
+                              curve: _barVisible
+                                  ? Curves.easeOutCubic
+                                  : Curves.easeInCubic,
+                              child: _buildBar(context, strings, model),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -174,41 +189,70 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
     AttachmentStrings strings,
     AttachmentModel? model,
   ) {
-    return AppBar(
-      title: Text(
-        model?.name ?? '',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: colors.surfaceContainerHigh.withValues(alpha: 0.94),
+      surfaceTintColor: Colors.transparent,
+      elevation: 2,
+      shadowColor: colors.shadow,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.5)),
       ),
-      actions: [
-        if (model != null) ...[
-          IconButton(
-            icon: const Icon(Icons.file_download_outlined),
-            tooltip: strings.saveCopy,
-            onPressed: () => AttachmentActions.saveCopy(context, ref, model),
-          ),
-          PopupMenuButton<String>(
-            tooltip: MaterialLocalizations.of(context).showMenuTooltip,
-            onSelected: (value) {
-              if (value == 'rename') {
-                AttachmentActions.rename(context, ref, model);
-              } else if (value == 'info') {
-                AttachmentActions.showInfo(context, model);
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem<String>(
-                value: 'rename',
-                child: Text(strings.rename),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+            const SizedBox(width: 2),
+            Expanded(
+              child: Text(
+                model?.name ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              PopupMenuItem<String>(
-                value: 'info',
-                child: Text(strings.info),
+            ),
+            if (model != null) ...[
+              IconButton(
+                icon: const Icon(Icons.file_download_outlined),
+                tooltip: strings.saveCopy,
+                onPressed: () =>
+                    AttachmentActions.saveCopy(context, ref, model),
+              ),
+              PopupMenuButton<String>(
+                tooltip: MaterialLocalizations.of(context).showMenuTooltip,
+                icon: const Icon(Icons.more_vert_rounded),
+                onSelected: (value) {
+                  if (value == 'rename') {
+                    AttachmentActions.rename(context, ref, model);
+                  } else if (value == 'info') {
+                    AttachmentActions.showInfo(context, model);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem<String>(
+                    value: 'rename',
+                    child: Text(strings.rename),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'info',
+                    child: Text(strings.info),
+                  ),
+                ],
               ),
             ],
-          ),
-        ],
-      ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -219,7 +263,10 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
     AttachmentContentState content,
   ) {
     if (model == null) {
-      return _Message(icon: Icons.error_outline_rounded, text: strings.fileMissing);
+      return _Message(
+        icon: Icons.error_outline_rounded,
+        text: strings.fileMissing,
+      );
     }
     return switch (content) {
       ContentReady(:final file) =>
@@ -251,7 +298,11 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
         },
       ),
       ContentMissingOffline() => _retry(strings, model, strings.offline),
-      ContentMissingOnServer() => _retry(strings, model, strings.missingOnServer),
+      ContentMissingOnServer() => _retry(
+        strings,
+        model,
+        strings.missingOnServer,
+      ),
       ContentCorrupted() => _retry(strings, model, strings.corrupted),
       ContentError() => _retry(strings, model, strings.genericError),
       ContentNotAvailableYet() => _Message(
@@ -301,7 +352,9 @@ class _Downloading extends StatelessWidget {
               LinearProgressIndicator(value: value),
               const SizedBox(height: 8),
               if (total > 0)
-                Text('${strings.formatSize(done)} / ${strings.formatSize(total)}'),
+                Text(
+                  '${strings.formatSize(done)} / ${strings.formatSize(total)}',
+                ),
               const SizedBox(height: 16),
               TextButton(onPressed: onCancel, child: Text(strings.cancel)),
             ],
@@ -339,11 +392,44 @@ class _Message extends StatelessWidget {
             Text(text, textAlign: TextAlign.center),
             if (actionLabel != null) ...[
               const SizedBox(height: 16),
-              FilledButton.tonal(onPressed: onAction, child: Text(actionLabel!)),
+              FilledButton.tonal(
+                onPressed: onAction,
+                child: Text(actionLabel!),
+              ),
             ],
           ],
         ),
       ),
     );
+  }
+}
+
+/// Barre di sistema del viewer. Su Android i flag legacy usati da
+/// `SystemChrome` sono ignorati con targetSdk 36+, quindi si passa da
+/// `WindowInsetsControllerCompat` nel runner; su iOS basta `SystemChrome`.
+/// Su desktop non si tocca nulla.
+class _SystemBars {
+  static const _channel = OptionalMethodChannel('io.github.scripta/system_ui');
+
+  static Future<void> hide() async {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        await _channel.invokeMethod<void>('setImmersive', true);
+      case TargetPlatform.iOS:
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      case _:
+        break;
+    }
+  }
+
+  static Future<void> show() async {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        await _channel.invokeMethod<void>('setImmersive', false);
+      case TargetPlatform.iOS:
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      case _:
+        break;
+    }
   }
 }

@@ -2,6 +2,8 @@
 // pdfrx carica un PDF vero con PDFium, ImageViewerView decodifica un PNG vero.
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -103,7 +105,7 @@ void main() {
     expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
   });
 
-  testWidgets('PDF: la barra si nasconde da sola e il tocco la riporta', (
+  testWidgets('PDF: la barra resta finché non tocchi; il tocco la nasconde', (
     tester,
   ) async {
     final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
@@ -137,38 +139,111 @@ void main() {
       ),
     );
     await _pumpUntil(tester, find.text('Page 1 of 1'));
-    expect(find.byType(AppBar), findsOneWidget);
+    final topBar = find.byKey(const ValueKey('viewerTopBar'));
     final chipFade = find.ancestor(
       of: find.text('Page 1 of 1'),
       matching: find.byType(AnimatedOpacity),
     );
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 1);
     expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
 
-    // Dopo 3 secondi barra e chip spariscono da soli.
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byType(AppBar), findsNothing);
+    // La chrome non si nasconde da sola: resta finché l'utente non tocca.
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 1);
+    expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
+
+    // Un tocco semplice sul documento nasconde barra e chip.
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 0);
     expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 0);
 
-    // Un tocco semplice sul documento la fa ricomparire.
+    // Un secondo tocco li riporta subito.
     await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byType(AppBar), findsOneWidget);
-
-    // Un secondo tocco la nasconde subito.
-    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byType(AppBar), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 1);
+    expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));
   });
 
-  testWidgets('PDF: al cambio pagina ricompare il chip', (
+  testWidgets('Android: il toggle nasconde e ripristina le barre di sistema', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
+    final model = AttachmentModel(
+      id: 'a3',
+      name: 'sample.pdf',
+      folderId: null,
+      kind: AttachmentKind.pdf,
+      mime: 'application/pdf',
+      sizeBytes: file.lengthSync(),
+      sha256: 'c' * 64,
+      isFavorite: false,
+      isPinned: false,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      deletedAt: null,
+      uploadState: AttachmentUploadState.synced,
+    );
+    final calls = <Object?>[];
+    const channel = MethodChannel('io.github.scripta/system_ui');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.arguments);
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          attachmentsByIdProvider.overrideWithValue({'a3': model}),
+          attachmentContentProvider.overrideWith(
+            (ref, id) => ContentReady(file),
+          ),
+        ],
+        child: const MaterialApp(
+          home: AttachmentViewerPage(attachmentId: 'a3'),
+        ),
+      ),
+    );
+    await _pumpUntil(tester, find.text('Page 1 of 1'));
+    // Lascia assestare i timer di pdfrx: un tap troppo presto viene ignorato.
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, isEmpty);
+
+    // Tocco 1: nasconde. Tocco 2: ripristina. Il tap di pdfrx arriva dopo
+    // la finestra del doppio tocco (~300 ms).
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(calls, [true]);
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(calls, [true, false]);
+
+    // Chiusura del viewer mentre è a schermo intero: barre ripristinate.
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(calls, [true, false, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(calls, [true, false, true, false]);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('PDF: al cambio pagina ricompare il chip', (tester) async {
     final file = File(
       p.join('test', 'fixtures', 'attachments', 'two_pages.pdf'),
     );
@@ -210,15 +285,34 @@ void main() {
     await tester.tap(find.text('Open'));
     await _pumpFramesUntil(tester, find.text('Page 2 of 2'));
 
+    final topBar = find.byKey(const ValueKey('viewerTopBar'));
     final chipFade = find.ancestor(
       of: find.text('Page 2 of 2'),
       matching: find.byType(AnimatedOpacity),
     );
     expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
 
-    // Il chip si nasconde da solo dopo ~2 secondi.
+    // Con la barra visibile il chip resta: fa parte della chrome permanente.
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 1);
+    expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
+
+    // Con la barra nascosta un cambio pagina fa ricomparire solo il chip.
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 0);
+    expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 0);
+
+    tester.widget<PdfDocumentView>(find.byType(PdfDocumentView)).onPageTurn!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<AnimatedOpacity>(topBar).opacity, 0);
+    expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 1);
+
+    // Il chip torna a nascondersi dopo ~2 secondi.
     await tester.pump(const Duration(seconds: 2));
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(tester.widget<AnimatedOpacity>(chipFade).opacity, 0);
 
     await tester.pumpWidget(const SizedBox.shrink());

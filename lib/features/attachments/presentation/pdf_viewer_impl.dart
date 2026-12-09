@@ -80,6 +80,16 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
   Widget build(BuildContext context) {
     final strings = AttachmentStrings.of(context);
     final theme = Theme.of(context);
+    // Ingresso 200 ms / uscita 140 ms: l'uscita più rapida non lascia il
+    // contenuto "in attesa" e resta coerente con la barra del viewer.
+    const enter = Duration(milliseconds: 200);
+    const exit = Duration(milliseconds: 140);
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : (widget.showPageIndicator ? enter : exit);
+    final curve = widget.showPageIndicator
+        ? Curves.easeOutCubic
+        : Curves.easeInCubic;
     return Stack(
       children: [
         PdfViewer.file(
@@ -138,28 +148,47 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
                 ignoring: !widget.showPageIndicator,
                 child: ExcludeSemantics(
                   excluding: !widget.showPageIndicator,
-                  child: AnimatedOpacity(
-                    opacity: widget.showPageIndicator ? 1 : 0,
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: Center(
-                      child: Material(
-                        color: theme.colorScheme.surfaceContainerHighest
-                            .withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(20),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () => _goToPage(strings),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
+                  child: AnimatedSlide(
+                    offset: widget.showPageIndicator
+                        ? Offset.zero
+                        : const Offset(0, 0.35),
+                    duration: duration,
+                    curve: curve,
+                    child: AnimatedOpacity(
+                      opacity: widget.showPageIndicator ? 1 : 0,
+                      duration: duration,
+                      curve: curve,
+                      child: Center(
+                        child: Material(
+                          color: theme.colorScheme.surfaceContainerHigh
+                              .withValues(alpha: 0.94),
+                          surfaceTintColor: Colors.transparent,
+                          elevation: 1,
+                          shadowColor: theme.colorScheme.shadow,
+                          clipBehavior: Clip.antiAlias,
+                          shape: StadiumBorder(
+                            side: BorderSide(
+                              color: theme.colorScheme.outlineVariant
+                                  .withValues(alpha: 0.5),
                             ),
-                            child: Text(
-                              strings.pageOf(_page, _total),
-                              style: theme.textTheme.labelLarge,
+                          ),
+                          child: InkWell(
+                            customBorder: const StadiumBorder(),
+                            onTap: () => _goToPage(strings),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                              child: Text(
+                                strings.pageOf(_page, _total),
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
