@@ -12,12 +12,28 @@ import '../../../core/l10n/attachment_strings.dart';
 /// Visualizzatore PDF (unica classe esposta del file). pdfrx inizializza
 /// PDFium da solo al primo `PdfViewer`: nessun passo in `main()`.
 class PdfDocumentView extends StatefulWidget {
-  const PdfDocumentView({super.key, required this.file, this.onSaveCopy});
+  const PdfDocumentView({
+    super.key,
+    required this.file,
+    this.onSaveCopy,
+    this.showPageIndicator = true,
+    this.onTap,
+    this.onPageTurn,
+  });
 
   final File file;
 
   /// "Salva una copia" mostrato quando il PDF non si apre.
   final VoidCallback? onSaveCopy;
+
+  /// Visibilità del chip "Pagina X di Y" (gestita dal viewer a scomparsa).
+  final bool showPageIndicator;
+
+  /// Tocco semplice sul documento (non sul chip): mostra/nasconde la barra.
+  final VoidCallback? onTap;
+
+  /// Chiamato a ogni cambio pagina, per far ricomparire il chip.
+  final VoidCallback? onPageTurn;
 
   @override
   State<PdfDocumentView> createState() => _PdfDocumentViewState();
@@ -74,7 +90,18 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
               if (mounted) setState(() => _total = document.pages.length);
             },
             onPageChanged: (page) {
-              if (page != null && mounted) setState(() => _page = page);
+              if (page != null && mounted) {
+                setState(() => _page = page);
+                widget.onPageTurn?.call();
+              }
+            },
+            // Solo il tocco semplice: long-press e doppio tocco restano a
+            // pdfrx (selezione testo e zoom). `false` lascia passare il tap.
+            onGeneralTap: (context, controller, details) {
+              if (details.type == PdfViewerGeneralTapType.tap) {
+                widget.onTap?.call();
+              }
+              return false;
             },
             errorBannerBuilder: (context, error, stackTrace, documentRef) =>
                 Center(
@@ -107,23 +134,35 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
             right: 0,
             bottom: 12,
             child: SafeArea(
-              child: Center(
-                child: Material(
-                  color: theme.colorScheme.surfaceContainerHighest.withValues(
-                    alpha: 0.92,
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(20),
-                    onTap: () => _goToPage(strings),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      child: Text(
-                        strings.pageOf(_page, _total),
-                        style: theme.textTheme.labelLarge,
+              child: IgnorePointer(
+                ignoring: !widget.showPageIndicator,
+                child: ExcludeSemantics(
+                  excluding: !widget.showPageIndicator,
+                  child: AnimatedOpacity(
+                    opacity: widget.showPageIndicator ? 1 : 0,
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Center(
+                      child: Material(
+                        color: theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(20),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(20),
+                          onTap: () => _goToPage(strings),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: Text(
+                              strings.pageOf(_page, _total),
+                              style: theme.textTheme.labelLarge,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),

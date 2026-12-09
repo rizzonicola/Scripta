@@ -79,8 +79,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Registry]
 ; "Apri con Scripta": si registra un ProgID e lo si aggiunge come scelta per
-; .md, .markdown e .txt, SENZA rubare l'associazione predefinita a Notepad o
-; ad altri editor. L'utente può selezionare Scripta dal menu "Apri con".
+; file di testo, PDF e immagini, SENZA rubare l'associazione predefinita a
+; Notepad, al lettore PDF o al visualizzatore foto. L'utente può selezionare
+; Scripta dal menu "Apri con".
 ;
 ; OpenWithProgids vuole valori REG_NONE; Inno Setup non li sa creare, ma un
 ; valore BINARY a lunghezza zero (ValueType binary senza ValueData) è accettato
@@ -89,6 +90,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: binary; ValueName: "Scripta.Document"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\Scripta.Document"; ValueType: string; ValueData: "Scripta Document"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Scripta.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\Scripta.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""

@@ -49,6 +49,7 @@ class ImageViewerView extends StatefulWidget {
     required this.file,
     this.isGif = false,
     this.onSaveCopy,
+    this.onTap,
   });
 
   final File file;
@@ -56,6 +57,9 @@ class ImageViewerView extends StatefulWidget {
 
   /// "Salva una copia" mostrato nello stato di errore di decodifica.
   final VoidCallback? onSaveCopy;
+
+  /// Tocco semplice: mostra/nasconde la barra del viewer.
+  final VoidCallback? onTap;
 
   @override
   State<ImageViewerView> createState() => _ImageViewerViewState();
@@ -164,6 +168,7 @@ class _ImageViewerViewState extends State<ImageViewerView> {
     }
 
     return GestureDetector(
+      onTap: widget.onTap,
       onDoubleTapDown: (d) => _doubleTapPosition = d.localPosition,
       onDoubleTap: _toggleZoom,
       child: InteractiveViewer(

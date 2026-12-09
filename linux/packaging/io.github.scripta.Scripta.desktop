@@ -7,6 +7,6 @@ Exec=scripta %U
 Icon=io.github.scripta.Scripta
 Terminal=false
 Categories=Office;TextEditor;Utility;
-MimeType=text/markdown;text/x-markdown;text/plain;inode/directory;
+MimeType=text/markdown;text/x-markdown;text/plain;inode/directory;application/pdf;image/jpeg;image/png;image/webp;image/gif;
 StartupNotify=true
 StartupWMClass=scripta

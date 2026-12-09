@@ -25,9 +25,20 @@ class AttachmentViewerPage extends ConsumerStatefulWidget {
 }
 
 class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
+  static const _chromeAutoHide = Duration(seconds: 3);
+  static const _pageChipAutoHide = Duration(seconds: 2);
+  static const _fadeDuration = Duration(milliseconds: 180);
+
+  bool _barVisible = true;
+  bool _chipVisible = true;
+  Timer? _barTimer;
+  Timer? _chipTimer;
+
   @override
   void initState() {
     super.initState();
+    _scheduleBarHide(_chromeAutoHide);
+    _scheduleChipHide(_chromeAutoHide);
     // Il download parte appena la pagina si apre, ignorando la policy di
     // auto-download (azione esplicita dell'utente). Se il file c'è già, il
     // servizio esce subito.
@@ -42,6 +53,53 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
         );
       }
     });
+  }
+
+  @override
+  void dispose() {
+    _barTimer?.cancel();
+    _chipTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleBarHide(Duration delay) {
+    _barTimer?.cancel();
+    _barTimer = Timer(delay, () {
+      if (mounted && _barVisible) setState(() => _barVisible = false);
+    });
+  }
+
+  void _scheduleChipHide(Duration delay) {
+    _chipTimer?.cancel();
+    _chipTimer = Timer(delay, () {
+      if (mounted && _chipVisible) setState(() => _chipVisible = false);
+    });
+  }
+
+  /// Tocco semplice: mostra o nasconde subito barra e chip.
+  void _toggleChrome() {
+    _barTimer?.cancel();
+    _chipTimer?.cancel();
+    if (_barVisible) {
+      setState(() {
+        _barVisible = false;
+        _chipVisible = false;
+      });
+      return;
+    }
+    setState(() {
+      _barVisible = true;
+      _chipVisible = true;
+    });
+    _scheduleBarHide(_chromeAutoHide);
+    _scheduleChipHide(_chromeAutoHide);
+  }
+
+  /// Cambio pagina: ricompare solo il chip, per un paio di secondi.
+  void _onPageTurn() {
+    if (!mounted) return;
+    setState(() => _chipVisible = true);
+    _scheduleChipHide(_pageChipAutoHide);
   }
 
   @override
@@ -78,47 +136,79 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
           autofocus: true,
           child: Scaffold(
             backgroundColor: theme.scaffoldBackgroundColor,
-            appBar: AppBar(
-              title: Text(
-                model?.name ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              actions: [
-                if (model != null) ...[
-                  IconButton(
-                    icon: const Icon(Icons.file_download_outlined),
-                    tooltip: strings.saveCopy,
-                    onPressed: () =>
-                        AttachmentActions.saveCopy(context, ref, model),
+            body: Stack(
+              children: [
+                Positioned.fill(
+                  child: SafeArea(
+                    child: _body(context, strings, model, content),
                   ),
-                  PopupMenuButton<String>(
-                    tooltip: MaterialLocalizations.of(context).showMenuTooltip,
-                    onSelected: (value) {
-                      if (value == 'rename') {
-                        AttachmentActions.rename(context, ref, model);
-                      } else if (value == 'info') {
-                        AttachmentActions.showInfo(context, model);
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem<String>(
-                        value: 'rename',
-                        child: Text(strings.rename),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'info',
-                        child: Text(strings.info),
-                      ),
-                    ],
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    ignoring: !_barVisible,
+                    child: AnimatedSwitcher(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : _fadeDuration,
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeOutCubic,
+                      child: _barVisible
+                          ? _buildBar(context, strings, model)
+                          : const SizedBox.shrink(),
+                    ),
                   ),
-                ],
+                ),
               ],
             ),
-            body: SafeArea(child: _body(context, strings, model, content)),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildBar(
+    BuildContext context,
+    AttachmentStrings strings,
+    AttachmentModel? model,
+  ) {
+    return AppBar(
+      title: Text(
+        model?.name ?? '',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      actions: [
+        if (model != null) ...[
+          IconButton(
+            icon: const Icon(Icons.file_download_outlined),
+            tooltip: strings.saveCopy,
+            onPressed: () => AttachmentActions.saveCopy(context, ref, model),
+          ),
+          PopupMenuButton<String>(
+            tooltip: MaterialLocalizations.of(context).showMenuTooltip,
+            onSelected: (value) {
+              if (value == 'rename') {
+                AttachmentActions.rename(context, ref, model);
+              } else if (value == 'info') {
+                AttachmentActions.showInfo(context, model);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem<String>(
+                value: 'rename',
+                child: Text(strings.rename),
+              ),
+              PopupMenuItem<String>(
+                value: 'info',
+                child: Text(strings.info),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
@@ -139,6 +229,9 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
                 file: file,
                 onSaveCopy: () =>
                     AttachmentActions.saveCopy(context, ref, model),
+                showPageIndicator: _chipVisible,
+                onTap: _toggleChrome,
+                onPageTurn: _onPageTurn,
               )
             : ImageViewerView(
                 key: ValueKey(model.sha256),
@@ -146,6 +239,7 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
                 isGif: model.mime == 'image/gif',
                 onSaveCopy: () =>
                     AttachmentActions.saveCopy(context, ref, model),
+                onTap: _toggleChrome,
               ),
       ContentDownloading(:final done, :final total) => _Downloading(
         done: done,
