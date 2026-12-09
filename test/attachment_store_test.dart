@@ -47,13 +47,20 @@ void main() {
     expect(validSha('zz'), isNull);
   });
 
-  test('il percorso deriva solo dallo sha', () async {
-    final sha = 'ab${'c' * 62}';
-    final f = await store.fileFor(sha);
-    expect(p.basename(f.path), sha);
-    expect(p.basename(f.parent.path), 'ab');
-    final part = await store.partFor(sha);
-    expect(p.basename(part.path), '$sha.part');
+  test('il percorso deriva solo dallo sha e resta nella root', () async {
+    final sha1 = 'ab${'c' * 62}';
+    final sha2 = 'cd${'e' * 62}';
+    final root = Directory(p.join(tmp.path, 'attachments'));
+    final f1 = await store.fileFor(sha1);
+    final f2 = await store.fileFor(sha2);
+    final part = await store.partFor(sha1);
+    expect(p.isWithin(root.path, f1.path), isTrue);
+    expect(p.isWithin(root.path, part.path), isTrue);
+    // Sha diversi non possono condividere il file finale, e il file di
+    // lavoro non è mai il file finale (altrimenti la promozione lo
+    // sovrascriverebbe).
+    expect(f1.path, isNot(f2.path));
+    expect(part.path, isNot(f1.path));
     expect(() => store.fileFor('../etc/passwd'), throwsA(isA<AttachmentInvalidShaException>()));
   });
 
@@ -76,12 +83,13 @@ void main() {
     final b = await store.ingestStream(source: Stream.value(_pdf()), fileName: 'b.pdf', maxBytes: 1024);
     expect(a.sha256, b.sha256);
     final dir = Directory(p.join(tmp.path, 'attachments'));
-    final files = dir
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((f) => !f.path.contains('.ingest'))
-        .toList();
-    expect(files.length, 1);
+    final files = dir.listSync(recursive: true).whereType<File>().toList();
+    // Un solo file, ed è quello finale dello sha: nessun residuo temporaneo.
+    expect(files, hasLength(1));
+    expect(
+      p.normalize(files.single.path),
+      p.normalize((await store.fileFor(a.sha256)).path),
+    );
   });
 
   test('troppo grande: eccezione e nessun residuo', () async {
@@ -93,8 +101,10 @@ void main() {
       ),
       throwsA(isA<AttachmentTooLargeException>()),
     );
-    final ingest = Directory(p.join(tmp.path, 'attachments', '.ingest'));
-    expect(ingest.listSync(), isEmpty);
+    final files = Directory(p.join(tmp.path, 'attachments'))
+        .listSync(recursive: true)
+        .whereType<File>();
+    expect(files, isEmpty);
   });
 
   test('firma errata: formato non supportato', () async {
@@ -151,12 +161,13 @@ void main() {
 
   test('verifyAndPromotePart con hash errato elimina il .part', () async {
     final bytes = _pdf(50);
+    final bad = _pdf(51); // contenuto diverso
     final sha = _sha(bytes);
     final part = await store.partFor(sha);
     await part.parent.create(recursive: true);
-    await part.writeAsBytes(_pdf(51)); // contenuto diverso
+    await part.writeAsBytes(bad);
     await expectLater(
-      store.verifyAndPromotePart(sha, 51 + 14),
+      store.verifyAndPromotePart(sha, bad.length),
       throwsA(isA<AttachmentCorruptedException>()),
     );
     expect(await part.exists(), isFalse);

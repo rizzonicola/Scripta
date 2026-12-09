@@ -341,6 +341,9 @@ class AttachmentTransferService {
     size = math.min(size, cfg.chunkBytes);
     size = math.max(size, cfg.minChunkBytes);
     size = math.min(size, cfg.maxChunkBytes);
+    // Contratto §4.3: il client non supera mai 4 MiB, nemmeno se il server
+    // suggerisce un minimo più alto.
+    size = math.min(size, kAttachmentChunkBytesDefault);
     return size > 0 ? size : kAttachmentChunkBytesDefault;
   }
 
@@ -668,8 +671,19 @@ class AttachmentTransferService {
           _emit(row.id, written, size, TransferDirection.download);
           await for (final chunk in download.stream) {
             _check(job);
-            sink.add(chunk);
             written += chunk.length;
+            // Un server ostile può ignorare `size_bytes` e continuare a
+            // inviare byte: fermarsi prima di riempire il disco.
+            if (written > size) {
+              try {
+                await sink.close();
+              } catch (_) {}
+              try {
+                await part.delete();
+              } catch (_) {}
+              throw const _GiveUp(TransferError.corrupted);
+            }
+            sink.add(chunk);
             _emit(row.id, written, size, TransferDirection.download);
           }
           await sink.flush();

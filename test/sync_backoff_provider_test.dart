@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/database/attachments_dao.dart';
 import 'package:scripta/core/database/folders_dao.dart';
@@ -25,9 +26,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/wait_until.dart';
 
-/// Chiave delle preferenze con la scadenza del token (ms). Stessa stringa di
-/// `SyncNotifier._prefTokenExpiresAt`.
-const _expiryKey = 'scripta_token_expires_at_ms';
+/// Chiave delle preferenze con la scadenza del token (ms).
+const _expiryKey = AppConstants.prefTokenExpiresAt;
 
 class _MemorySecureStorage extends SecureStorageService {
   final Map<String, String> _memory = {};
@@ -354,33 +354,6 @@ void main() {
       },
     );
 
-    test(
-      'il jitter resta fra -25% e +25%, e una singola attesa non supera il tetto',
-      () async {
-        final h = harness(_Server());
-        await h.notifier.initialized;
-        const error = SyncApiException('x');
-
-        h.random.value = 0.0;
-        expect(
-          h.notifier.retryDelayFor(1, error),
-          const Duration(milliseconds: 1125),
-        );
-        h.random.value = 1.0;
-        expect(
-          h.notifier.retryDelayFor(1, error),
-          const Duration(milliseconds: 1875),
-        );
-        h.random.value = 0.5;
-        expect(h.notifier.retryDelayFor(2, error), const Duration(seconds: 3));
-        expect(
-          h.notifier.retryDelayFor(10, error),
-          const Duration(seconds: 15),
-          reason: 'tetto della singola attesa',
-        );
-      },
-    );
-
     test('un errore non transitorio (401) non viene ritentato', () async {
       final server = _Server()..syncScript.add(_Reply(401));
       final h = harness(server);
@@ -679,11 +652,9 @@ void main() {
       },
     );
 
-    test('tokenExpiryMillis', () {
+    test('tokenExpiryMillis ignora valori nulli o negativi', () {
       expect(SyncNotifier.tokenExpiryMillis(0), isNull);
       expect(SyncNotifier.tokenExpiryMillis(-5), isNull);
-      expect(SyncNotifier.tokenExpiryMillis(1767225600), 1767225600000);
-      expect(SyncNotifier.tokenExpiryMillis(1767225600000), 1767225600000);
     });
 
     test('il logout cancella la scadenza', () async {

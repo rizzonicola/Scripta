@@ -158,13 +158,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    Finder buttonFor(IconData icon) => find
-        .ancestor(of: find.byIcon(icon), matching: find.byType(FilledButton))
-        .first;
-    final attach = buttonFor(Icons.attach_file_rounded);
-    final newNote = buttonFor(Icons.add_rounded);
+    final attach = find.byKey(const ValueKey('attachFileButton'));
+    final newNote = find.byKey(const ValueKey('newNoteButton'));
 
-    // Altezza del riquadro colorato, non del tap target invisibile.
+    // Altezza del riquadro colorato, non del tap target invisibile attorno.
     double visualHeight(Finder button) => tester
         .getSize(
           find.descendant(of: button, matching: find.byType(Material)).first,

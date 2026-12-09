@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -29,6 +30,12 @@ class _FakeApi extends BlobApiService {
   int? expectedSize;
   int patchCalls = 0;
   int failNextPatches = 0;
+  int headCalls = 0;
+  int failPatchAfterAccept = -1;
+  bool _failedAfterAccept = false;
+  final List<int> patchOffsets = [];
+  Completer<void>? patchEntered;
+  Completer<void>? patchGate;
   bool existsAlready = false;
   Object? createError;
   Object? patchError;
@@ -36,10 +43,14 @@ class _FakeApi extends BlobApiService {
   int downloadCalls = 0;
   Duration downloadDelay = Duration.zero;
   final List<int> rangeStarts = [];
+  final List<int> patchSizes = [];
+  int extraDownloadBytes = 0;
+  BlobConfig? config;
+  int createdChunkBytes = 100;
 
   @override
   Future<BlobConfig> getConfig({required String baseUrl, required String token}) async =>
-      BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
+      config ?? BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
 
   @override
   Future<BlobUploadSession> createUpload({
@@ -57,13 +68,15 @@ class _FakeApi extends BlobApiService {
       status: received.isEmpty ? BlobUploadStatus.created : BlobUploadStatus.resumed,
       uploadId: 'up1',
       offset: received.length,
-      chunkBytes: chunk,
+      chunkBytes: createdChunkBytes,
     );
   }
 
   @override
-  Future<int> headUpload({required String baseUrl, required String token, required String uploadId}) async =>
-      received.length;
+  Future<int> headUpload({required String baseUrl, required String token, required String uploadId}) async {
+    headCalls++;
+    return received.length;
+  }
 
   @override
   Future<BlobPatchResult> patchChunk({
@@ -74,6 +87,10 @@ class _FakeApi extends BlobApiService {
     required List<int> bytes,
   }) async {
     patchCalls++;
+    patchOffsets.add(offset);
+    patchSizes.add(bytes.length);
+    patchEntered?.complete();
+    await patchGate?.future;
     if (patchError != null) throw patchError!;
     if (failNextPatches > 0) {
       failNextPatches--;
@@ -81,6 +98,12 @@ class _FakeApi extends BlobApiService {
     }
     if (offset != received.length) throw BlobOffsetMismatch(received.length);
     received.addAll(bytes);
+    if (!_failedAfterAccept &&
+        failPatchAfterAccept >= 0 &&
+        received.length >= failPatchAfterAccept) {
+      _failedAfterAccept = true;
+      throw const SocketException('rete caduta dopo l\'accettazione');
+    }
     if (received.length >= expectedSize!) {
       blobs[expectedSha!] = List<int>.of(received);
       return BlobPatchResult(complete: true, newOffset: received.length);
@@ -101,6 +124,9 @@ class _FakeApi extends BlobApiService {
     final data = blobs[sha256];
     if (data == null) throw BlobApiException('x', 404, code: 'blob_not_found');
     var slice = data.sublist(rangeStart);
+    if (extraDownloadBytes > 0) {
+      slice = [...slice, ...List<int>.filled(extraDownloadBytes, 0x41)];
+    }
     if (corruptDownloads) {
       slice = List<int>.of(slice);
       slice[slice.length ~/ 2] ^= 0xFF;
@@ -195,12 +221,29 @@ void main() {
     expect((await dao.getDirtyForPush()).map((r) => r.id), ['a']);
   });
 
-  test('interruzione di rete: HEAD, backoff e ripresa dallo stesso offset', () async {
+  test('il blocco non supera mai 4 MiB anche con min_chunk_bytes alto', () async {
+    api.config = const BlobConfig(
+      chunkBytes: 4 * 1024 * 1024,
+      minChunkBytes: 8 * 1024 * 1024,
+      maxChunkBytes: 16 * 1024 * 1024,
+    );
+    api.createdChunkBytes = 8 * 1024 * 1024;
+    final bytes = _pdf(5 * 1024 * 1024);
+    await addLocal('a', bytes);
+    await svc.pump();
+    expect(api.patchSizes, isNotEmpty);
+    expect(api.patchSizes.every((n) => n <= 4 * 1024 * 1024), isTrue);
+  });
+
+  test('interruzione a metà: HEAD e ripresa dall\'offset accettato', () async {
     final bytes = _pdf(450);
     await addLocal('a', bytes);
-    api.failNextPatches = 2;
+    api.failPatchAfterAccept = 150;
     await svc.pump();
     expect(api.blobs[_sha(bytes)], bytes);
+    expect(api.headCalls, greaterThan(0));
+    expect(api.patchOffsets.where((o) => o == 0).length, 1);
+    expect(api.patchOffsets, contains(200));
     expect((await dao.getById('a'))!.uploadState, 0);
   });
 
@@ -307,6 +350,18 @@ void main() {
     expect(svc.progress.value['d']?.error, TransferError.corrupted);
   });
 
+  test('download oltre la size dichiarata: interrotto e .part eliminato', () async {
+    final bytes = _pdf(300);
+    final sha = _sha(bytes);
+    await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
+    api.blobs[sha] = bytes;
+    api.extraDownloadBytes = 5000;
+    await svc.enqueueDownload('d', userInitiated: true);
+    expect(svc.progress.value['d']?.error, TransferError.corrupted);
+    expect(await store.exists(sha), isFalse);
+    expect(await (await store.partFor(sha)).exists(), isFalse);
+  });
+
   test('blob_not_found: stato "mancante sul server"', () async {
     final bytes = _pdf(100);
     await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
@@ -336,14 +391,19 @@ void main() {
     expect(await store.exists(_sha(big)), isFalse);
   });
 
-  test('invalidate() durante un trasferimento: nessuna scrittura sul DB', () async {
+  test('invalidate() durante un PATCH: nessuna scrittura sul DB', () async {
     final bytes = _pdf(450);
     await addLocal('a', bytes);
+    final entered = Completer<void>();
+    api.patchEntered = entered;
+    api.patchGate = Completer<void>();
     final f = svc.pump();
+    await entered.future;
     svc.invalidate();
+    api.patchGate!.complete();
     await f;
     // L'upload è stato annullato: lo stato non è passato a 0 per il vecchio account.
     expect((await dao.getById('a'))!.uploadState, 1);
-    expect(api.patchCalls, 0);
+    expect(api.patchCalls, 1);
   });
 }

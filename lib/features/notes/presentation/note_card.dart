@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/l10n/desktop_strings.dart';
 import '../../../core/utils/app_commands.dart';
+import '../../../core/utils/date_format.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../../features/export/services/export_service.dart';
@@ -30,19 +30,6 @@ class NoteCard extends ConsumerWidget {
     required this.isSelected,
     required this.onTap,
   });
-
-  String _formatDate(DateTime dt, String locale) {
-    final now = DateTime.now();
-    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-      return DateFormat.Hm(locale).format(dt);
-    }
-    // Anno esplicito per le note di anni precedenti: "12 mar" da solo è
-    // ambiguo quando si ordina per data di creazione.
-    if (dt.year != now.year) {
-      return DateFormat.yMMMd(locale).format(dt);
-    }
-    return DateFormat.MMMd(locale).format(dt);
-  }
 
   /// Dialog "Sposta in cartella": pubblico perché usato anche dal menu
   /// contestuale e dalla scorciatoia Ctrl+Shift+M.
@@ -219,7 +206,7 @@ class NoteCard extends ConsumerWidget {
         sortOrder == NoteSortOrder.createdAsc;
     final dateLabel =
         '${isCreatedSort ? ds.noteCreatedLabel : ds.noteUpdatedLabel} '
-        '${_formatDate(isCreatedSort ? note.createdAt : note.updatedAt, Localizations.localeOf(context).toString())}';
+        '${formatListDate(isCreatedSort ? note.createdAt : note.updatedAt, Localizations.localeOf(context).toString())}';
 
     final surface = theme.colorScheme.surface;
     final cardColor = isSelected

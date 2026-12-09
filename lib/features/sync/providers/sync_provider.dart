@@ -1008,16 +1008,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     await _notesDao.hardDeleteAll();
     await _foldersDao.hardDeleteAll();
     // Allegati: righe E file locali (privacy). Solo nel cambio account, non
-    // nel semplice logout (contratto §7.6).
-    try {
-      await _attachmentsDao.hardDeleteAll();
-      await _ref.read(attachmentStoreProvider).wipeAll();
-    } catch (e) {
-      // Un errore sugli allegati non deve bloccare il cambio account.
-      debugPrint(
-        'SyncNotifier: pulizia allegati non riuscita (${e.runtimeType})',
-      );
-    }
+    // nel semplice logout (contratto §7.6). Le righe NON sono best-effort:
+    // se restassero, sarebbero mostrate e pushate sul nuovo account. I file
+    // sono best-effort (wipeAll inghiotte i propri errori): senza righe non
+    // vengono né mostrati né sincronizzati.
+    await _attachmentsDao.hardDeleteAll();
+    await _ref.read(attachmentStoreProvider).wipeAll();
     await _syncMetaDao.clearSyncState(accountIdentity: newIdentity);
     // La posizione salvata (nota/cartella aperta) appartiene all'account
     // precedente e non deve essere ripresa dal nuovo.

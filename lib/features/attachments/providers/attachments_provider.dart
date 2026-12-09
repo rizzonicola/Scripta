@@ -238,7 +238,6 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
     final AttachmentAddResult result;
     try {
       // Unica API del selettore verificata nel repo (vedi ImportService).
-      // Il tipo del risultato non si nomina: lo inferisce il compilatore.
       final picked = await FilePicker.pickFile(
         dialogTitle: strings.addFile,
         type: FileType.custom,

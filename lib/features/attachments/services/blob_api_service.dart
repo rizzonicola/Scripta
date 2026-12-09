@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../../../core/utils/server_url.dart';
 import '../../sync/services/sync_api_service.dart';
 import '../attachment_constants.dart';
 
@@ -143,27 +144,16 @@ class BlobApiService {
   // ---- utilità ----------------------------------------------------------
 
   static String _cleanUrl(String baseUrl) {
-    var url = baseUrl.trim();
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
+    try {
+      return cleanServerUrl(baseUrl);
+    } on ServerUrlException catch (e) {
+      throw BlobApiException(
+        e.problem == ServerUrlProblem.insecure
+            ? 'Connessione non sicura non consentita'
+            : 'URL del server non valido',
+        400,
+      );
     }
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment) {
-      throw BlobApiException('URL del server non valido', 400);
-    }
-    // Stessa regola della sync (`SyncApiService._cleanUrl`): il token non
-    // viaggia mai su http in chiaro, salvo verso il loopback.
-    final host = uri.host.toLowerCase();
-    final loopback = host == 'localhost' || host == '127.0.0.1' || host == '::1';
-    if (uri.scheme == 'http' && !loopback) {
-      throw BlobApiException('Connessione non sicura non consentita', 400);
-    }
-    return url;
   }
 
   static Map<String, String> _headers(String token, {String? contentType}) {
@@ -215,7 +205,8 @@ class BlobApiService {
       final decoded = jsonDecode(SyncApiService.bodyText(response));
       if (decoded is Map<String, dynamic>) return decoded;
     } catch (_) {
-      // Vedi sotto.
+      // Corpo non JSON (es. pagina HTML di un proxy): si lancia l'errore
+      // generico qui sotto.
     }
     throw BlobApiException('Risposta del server non valida', response.statusCode);
   }

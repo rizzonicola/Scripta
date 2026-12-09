@@ -128,22 +128,20 @@ class AttachmentModel {
       sha256: row.sha256,
       isFavorite: row.isFavorite,
       isPinned: row.isPinned,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        row.createdAt,
-        isUtc: true,
-      ).toLocal(),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(
-        row.updatedAt,
-        isUtc: true,
-      ).toLocal(),
-      deletedAt: row.deletedAt == null
-          ? null
-          : DateTime.fromMillisecondsSinceEpoch(
-              row.deletedAt!,
-              isUtc: true,
-            ).toLocal(),
+      createdAt: _dateFromMillis(row.createdAt),
+      updatedAt: _dateFromMillis(row.updatedAt),
+      deletedAt: row.deletedAt == null ? null : _dateFromMillis(row.deletedAt!),
       uploadState: AttachmentUploadState.fromValue(row.uploadState),
     );
+  }
+
+  /// Oltre ~275.760 anni `DateTime.fromMillisecondsSinceEpoch` lancia: una
+  /// riga fuori scala (server ostile o DB di una versione precedente) non
+  /// deve impedire il caricamento della lista.
+  static DateTime _dateFromMillis(int ms) {
+    const maxMillis = 8640000000000000;
+    final clamped = ms < 0 ? 0 : (ms > maxMillis ? maxMillis : ms);
+    return DateTime.fromMillisecondsSinceEpoch(clamped, isUtc: true).toLocal();
   }
 
   AttachmentRow toRow() {

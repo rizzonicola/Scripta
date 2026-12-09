@@ -46,42 +46,55 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final ring = find.descendant(
-        of: find.byType(NoteSearchBar),
-        matching: find.byType(AnimatedContainer),
-      );
-      expect(ring, findsOneWidget);
-      final decoration =
-          tester.widget<AnimatedContainer>(ring).decoration! as BoxDecoration;
-      expect(
-        (decoration.border! as Border).top.color,
-        theme.colorScheme.primary,
-      );
-      // Il riquadro chiaro contiene il campo, mentre lente e chiusura restano
-      // fuori (layout storico, non la barra unica).
-      expect(
-        find.descendant(of: ring, matching: find.byType(TextField)),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: ring, matching: find.byIcon(Icons.search_rounded)),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: ring, matching: find.byIcon(Icons.close_rounded)),
-        findsNothing,
-      );
+      // Il riquadro del campo si evidenzia quando ha il focus. Si cerca il
+      // bordo colorato, non un tipo di widget: il rifattorizzazione della
+      // chrome non deve rompere il test.
+      Color? ringBorderColor() {
+        for (final box in tester.widgetList<DecoratedBox>(
+          find.descendant(
+            of: find.byType(NoteSearchBar),
+            matching: find.byType(DecoratedBox),
+          ),
+        )) {
+          final decoration = box.decoration;
+          if (decoration is BoxDecoration && decoration.border is Border) {
+            final border = decoration.border! as Border;
+            final sides = [
+              border.top,
+              border.right,
+              border.bottom,
+              border.left,
+            ];
+            // Il riquadro del campo ha il bordo su tutti i lati; il bordo
+            // inferiore della barra ne ha uno solo.
+            if (sides.every((s) => s.width > 0)) {
+              return border.top.color;
+            }
+          }
+        }
+        return null;
+      }
 
-      final field = tester.widget<TextField>(find.byType(TextField));
-      expect(field.decoration!.focusedBorder, InputBorder.none);
-      expect(field.textAlignVertical, TextAlignVertical.center);
+      expect(ringBorderColor(), theme.colorScheme.primary);
 
+      // Il testo suggerimento è centrato verticalmente nel campo.
       final hint = find.text('Cerca nella nota...');
       expect(hint, findsOneWidget);
       expect(
         tester.getRect(hint).center.dy,
-        moreOrLessEquals(tester.getRect(ring).center.dy, epsilon: 1.5),
+        moreOrLessEquals(
+          tester.getRect(find.byType(TextField)).center.dy,
+          epsilon: 1.5,
+        ),
       );
+
+      // Focus perso: il bordo si spegne; focus riacquisito: torna primario.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(ringBorderColor(), Colors.transparent);
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(ringBorderColor(), theme.colorScheme.primary);
 
       // Il contatore ha una colonna riservata: comparendo non sposta le frecce.
       final next = find.byIcon(Icons.keyboard_arrow_down_rounded);

@@ -73,6 +73,28 @@ void main() {
     if (skip == false) api.close();
   });
 
+  /// Carica il PDF condiviso se non è già presente. I test di sola lettura
+  /// (Range, isolamento) non devono dipendere dall'ordine con il test di
+  /// upload: con `--name` devono passare da soli.
+  Future<void> ensureUploaded() async {
+    final sha = _sha(pdfBytes);
+    final session = await api.createUpload(
+      baseUrl: baseUrl!,
+      token: token,
+      sha256: sha,
+      size: pdfBytes.length,
+      mime: 'application/pdf',
+    );
+    if (session.status == BlobUploadStatus.exists) return;
+    await api.patchChunk(
+      baseUrl: baseUrl,
+      token: token,
+      uploadId: session.uploadId!,
+      offset: session.offset,
+      bytes: pdfBytes.sublist(session.offset),
+    );
+  }
+
   test('config: motore allegati attivo e MIME ammessi', () async {
     final config = await api.getConfig(baseUrl: baseUrl!, token: token);
     expect(config.enabled, isTrue);
@@ -172,6 +194,7 @@ void main() {
   }, skip: skip);
 
   test('download Range: 206 dal byte richiesto', () async {
+    await ensureUploaded();
     final sha = _sha(pdfBytes);
     final part = await api.download(
       baseUrl: baseUrl!,
@@ -196,6 +219,7 @@ void main() {
     );
 
     // Alice ha appena pubblicato il PDF: Bob non deve riuscire a leggerlo.
+    await ensureUploaded();
     await expectLater(
       api.download(baseUrl: baseUrl, token: token2, sha256: _sha(pdfBytes)),
       throwsA(

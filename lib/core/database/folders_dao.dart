@@ -449,16 +449,14 @@ class FoldersDao {
     int now, {
     required DeleteNotesInFolders deleteNotesInFolders,
     // Allegati del sottoalbero: stessa firma del callback delle note e STESSA
-    // transazione (opzionale per non rompere i chiamanti esistenti).
-    DeleteNotesInFolders? deleteAttachmentsInFolders,
+    // transazione. Obbligatorio: dimenticarlo lascerebbe allegati orfani.
+    required DeleteNotesInFolders deleteAttachmentsInFolders,
   }) async {
     final db = await _db;
     await db.transaction((txn) async {
       final subtree = await _collectActiveSubtreeIds(txn, rootFolderId);
       await deleteNotesInFolders(txn, subtree, now);
-      if (deleteAttachmentsInFolders != null) {
-        await deleteAttachmentsInFolders(txn, subtree, now);
-      }
+      await deleteAttachmentsInFolders(txn, subtree, now);
 
       for (final ids in chunked(subtree)) {
         await txn.rawUpdate(

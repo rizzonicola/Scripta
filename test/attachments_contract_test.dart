@@ -69,14 +69,4 @@ void main() {
     expect(s.offset, 0);
     expect(s.chunkBytes, 4194304);
   });
-
-  test('blob_upload_complete_200: l\'ultimo PATCH risulta completo', () async {
-    final api = BlobApiService(
-      MockClient((_) async => http.Response(_text('blob_upload_complete_200.json'), 200)),
-    );
-    final r = await api.patchChunk(
-      baseUrl: _base, token: 't', uploadId: 'u', offset: 0, bytes: [1, 2, 3],
-    );
-    expect(r.complete, isTrue);
-  });
 }

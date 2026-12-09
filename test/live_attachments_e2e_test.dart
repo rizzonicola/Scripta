@@ -3,7 +3,7 @@
 // LIVE_BACKEND_URL + LIVE_USER + LIVE_PASS, es.
 //   LIVE_BACKEND_URL=http://127.0.0.1:18090 LIVE_USER=alice \
 //   LIVE_PASS='Passw0rd_alice!' flutter test test/live_attachments_e2e_test.dart
-// LIVE_PDF è opzionale (default: /tmp/opencode/e2e/sample.pdf).
+// LIVE_PDF è opzionale (default: test/fixtures/attachments/sample.pdf).
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -21,10 +21,10 @@ void main() {
   final baseUrl = env['LIVE_BACKEND_URL'];
   final user = env['LIVE_USER'];
   final pass = env['LIVE_PASS'];
-  final pdfPath = env['LIVE_PDF'] ?? '/tmp/opencode/e2e/sample.pdf';
+  final pdfPath = env['LIVE_PDF'] ?? 'test/fixtures/attachments/sample.pdf';
   final skip = baseUrl == null || user == null || pass == null
       ? 'server reale non configurato (LIVE_BACKEND_URL/LIVE_USER/LIVE_PASS)'
-      : (File(pdfPath).existsSync() ? false : 'PDF di prova assente: $pdfPath');
+      : false;
 
   TestWidgetsFlutterBinding.ensureInitialized();
 

@@ -22,6 +22,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/database/notes_dao.dart';
 import '../../../core/events/note_mutation_events.dart';
 import '../../../core/services/session_state_service.dart';
+import '../../../core/utils/natural_compare.dart';
 import '../../../core/utils/perf_marks.dart';
 import '../../workspace/providers/folder_scope_provider.dart';
 import '../models/note_model.dart';
@@ -865,56 +866,6 @@ class NotesNotifier extends StateNotifier<NotesState> {
     return pa == null ? -1 : 1;
   }
 
-  /// Confronto alfabetico "naturale": le sequenze di cifre sono confrontate
-  /// come numeri, quindi "Nota 2" precede "Nota 10". Le stringhe arrivano già
-  /// minuscole da [_sort].
-  static int _compareNaturalTitles(String a, String b) {
-    var i = 0;
-    var j = 0;
-    while (i < a.length && j < b.length) {
-      final aCode = a.codeUnitAt(i);
-      final bCode = b.codeUnitAt(j);
-      final aIsDigit = _isAsciiDigit(aCode);
-      final bIsDigit = _isAsciiDigit(bCode);
-
-      if (aIsDigit && bIsDigit) {
-        final aStart = i;
-        final bStart = j;
-        while (i < a.length && _isAsciiDigit(a.codeUnitAt(i))) {
-          i++;
-        }
-        while (j < b.length && _isAsciiDigit(b.codeUnitAt(j))) {
-          j++;
-        }
-        // Gli zeri iniziali non cambiano il valore ("01" == "1").
-        var aSignificant = aStart;
-        while (aSignificant < i - 1 && a.codeUnitAt(aSignificant) == 0x30) {
-          aSignificant++;
-        }
-        var bSignificant = bStart;
-        while (bSignificant < j - 1 && b.codeUnitAt(bSignificant) == 0x30) {
-          bSignificant++;
-        }
-        final aLength = i - aSignificant;
-        final bLength = j - bSignificant;
-        if (aLength != bLength) return aLength < bLength ? -1 : 1;
-        final numeric = a
-            .substring(aSignificant, i)
-            .compareTo(b.substring(bSignificant, j));
-        if (numeric != 0) return numeric;
-        continue;
-      }
-
-      if (aCode != bCode) return aCode < bCode ? -1 : 1;
-      i++;
-      j++;
-    }
-    return (a.length - i).compareTo(b.length - j);
-  }
-
-  static bool _isAsciiDigit(int codeUnit) =>
-      codeUnit >= 0x30 && codeUnit <= 0x39;
-
   List<NoteModel> _sort(List<NoteModel> list, NoteSortOrder order) {
     final sorted = List<NoteModel>.from(list);
     // Posizioni dell'ordine manuale della cartella corrente (null per "Tutte
@@ -941,11 +892,11 @@ class NotesNotifier extends StateNotifier<NotesState> {
         NoteSortOrder.updatedAsc => a.updatedAt.compareTo(b.updatedAt),
         NoteSortOrder.createdDesc => b.createdAt.compareTo(a.createdAt),
         NoteSortOrder.createdAsc => a.createdAt.compareTo(b.createdAt),
-        NoteSortOrder.titleAsc => _compareNaturalTitles(
+        NoteSortOrder.titleAsc => compareNaturalTitles(
           titleKeys[a.id]!,
           titleKeys[b.id]!,
         ),
-        NoteSortOrder.titleDesc => _compareNaturalTitles(
+        NoteSortOrder.titleDesc => compareNaturalTitles(
           titleKeys[b.id]!,
           titleKeys[a.id]!,
         ),

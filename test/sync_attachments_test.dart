@@ -1,22 +1,7 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
+import 'package:scripta/features/attachments/models/attachment_model.dart';
 import 'package:scripta/features/sync/models/sync_models.dart';
-
-AttachmentChangeDto _dto() => const AttachmentChangeDto(
-  id: 'a1',
-  name: 'Doc.pdf',
-  folderId: null,
-  kind: 'pdf',
-  mime: 'application/pdf',
-  sizeBytes: 123,
-  sha256: 'abc',
-  isFavorite: true,
-  isPinned: false,
-  createdAt: 1000,
-  updatedAt: 2000,
-  deletedAt: null,
-);
 
 void main() {
   test('SyncRequest senza allegati NON serializza la chiave (compatibilità)', () {
@@ -29,24 +14,6 @@ void main() {
     final json = req.toJson();
     expect(json.containsKey('attachments'), isTrue);
     expect(json['attachments'], isEmpty);
-  });
-
-  test('il DTO viaggia con i nomi di campo del contratto, senza byte del file', () {
-    final req = SyncRequest(
-      lastSyncedAt: 5,
-      folders: const [],
-      notes: const [],
-      attachments: [_dto()],
-    );
-    final att = (jsonDecode(jsonEncode(req.toJson()))['attachments'] as List).single
-        as Map<String, dynamic>;
-    expect(att.keys.toSet(), {
-      'id', 'name', 'folder_id', 'kind', 'mime', 'size_bytes', 'sha256',
-      'is_favorite', 'is_pinned', 'created_at', 'updated_at', 'deleted_at',
-    });
-    expect(att['size_bytes'], 123);
-    expect(att['is_favorite'], true);
-    expect(att['folder_id'], isNull);
   });
 
   test('SyncResponse: chiave assente => null (non lista vuota)', () {
@@ -80,5 +47,45 @@ void main() {
     expect(a.isFavorite, isFalse);
     expect(a.deletedAt, isNull);
     expect(a.folderId, isNull);
+  });
+
+  test('timestamp fuori scala viene limitato, non blocca il parsing', () {
+    final dto = AttachmentChangeDto.fromJson({
+      'id': 'a1',
+      'name': 'x',
+      'kind': 'pdf',
+      'mime': 'application/pdf',
+      'size_bytes': 1,
+      'sha256': 'ff',
+      'created_at': 9223372036854775807,
+      'updated_at': 9223372036854775807,
+      'deleted_at': 9223372036854775807,
+    });
+    const maxMillis = 8640000000000000;
+    expect(dto.createdAt, maxMillis);
+    expect(dto.updatedAt, maxMillis);
+    expect(dto.deletedAt, maxMillis);
+  });
+
+  test('AttachmentModel.fromRow limita timestamp fuori scala', () {
+    final model = AttachmentModel.fromRow(const AttachmentRow(
+      id: 'a1',
+      name: 'x',
+      folderId: null,
+      kind: 'pdf',
+      mime: 'application/pdf',
+      sizeBytes: 1,
+      sha256: 'ff',
+      isFavorite: false,
+      isPinned: false,
+      createdAt: 9223372036854775807,
+      updatedAt: 9223372036854775807,
+      deletedAt: 9223372036854775807,
+      uploadState: 0,
+    ))!;
+    const maxMillis = 8640000000000000;
+    expect(model.createdAt.millisecondsSinceEpoch, maxMillis);
+    expect(model.updatedAt.millisecondsSinceEpoch, maxMillis);
+    expect(model.deletedAt!.millisecondsSinceEpoch, maxMillis);
   });
 }

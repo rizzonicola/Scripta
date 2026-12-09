@@ -154,8 +154,8 @@ class AttachmentChangeDto {
 
   /// Parsing tollerante (contratto §9: campi sconosciuti ignorati).
   factory AttachmentChangeDto.fromJson(Map<String, dynamic> json) {
-    final updatedAt = (json['updated_at'] as num?)?.toInt() ?? 0;
-    final rawCreatedAt = (json['created_at'] as num?)?.toInt();
+    final updatedAt = _clampMillis((json['updated_at'] as num?)?.toInt());
+    final rawCreatedAt = _clampMillis((json['created_at'] as num?)?.toInt());
     return AttachmentChangeDto(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
@@ -166,12 +166,20 @@ class AttachmentChangeDto {
       sha256: json['sha256'] as String? ?? '',
       isFavorite: json['is_favorite'] as bool? ?? false,
       isPinned: json['is_pinned'] as bool? ?? false,
-      createdAt: (rawCreatedAt == null || rawCreatedAt <= 0)
-          ? updatedAt
-          : rawCreatedAt,
+      createdAt: rawCreatedAt <= 0 ? updatedAt : rawCreatedAt,
       updatedAt: updatedAt,
-      deletedAt: (json['deleted_at'] as num?)?.toInt(),
+      deletedAt: json['deleted_at'] == null
+          ? null
+          : _clampMillis((json['deleted_at'] as num?)?.toInt()),
     );
+  }
+
+  /// `DateTime.fromMillisecondsSinceEpoch` lancia oltre ~275.760 anni:
+  /// un timestamp remoto fuori scala non deve bloccare il caricamento.
+  static int _clampMillis(int? value) {
+    const maxMillis = 8640000000000000;
+    if (value == null || value < 0) return 0;
+    return value > maxMillis ? maxMillis : value;
   }
 }
 

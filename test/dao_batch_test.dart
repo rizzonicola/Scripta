@@ -316,6 +316,7 @@ void main() {
           'root',
           5000,
           deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
+          deleteAttachmentsInFolders: (txn, folderIds, now) async {},
         );
 
         expect((await folders.getActive()).map((f) => f.id).toSet(), {
@@ -385,6 +386,7 @@ void main() {
             'root',
             6000,
             deleteNotesInFolders: deleteNotesThenRecord,
+            deleteAttachmentsInFolders: (txn, folderIds, now) async {},
           ),
           throwsA(isA<Exception>()),
         );
@@ -433,6 +435,7 @@ void main() {
         'root',
         7000,
         deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
+        deleteAttachmentsInFolders: (txn, folderIds, now) async {},
       );
 
       expect(await folders.getActive(), isEmpty);
@@ -452,6 +455,7 @@ void main() {
           'a',
           7000,
           deleteNotesInFolders: (txn, folderIds, now) async {},
+          deleteAttachmentsInFolders: (txn, folderIds, now) async {},
         );
 
         expect((await folders.getById('a'))!.deletedAt, 7000);
@@ -470,6 +474,7 @@ void main() {
         'root',
         5000,
         deleteNotesInFolders: (txn, folderIds, now) async {},
+        deleteAttachmentsInFolders: (txn, folderIds, now) async {},
       );
 
       expect((await folders.listDirty()).map((f) => f.id).toSet(), {'root'});

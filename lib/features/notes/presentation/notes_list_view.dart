@@ -426,6 +426,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                   Tooltip(
                     message: AttachmentStrings.of(context).addFile,
                     child: FilledButton.tonal(
+                      key: const ValueKey('attachFileButton'),
                       style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -438,6 +439,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                   ),
                   const SizedBox(width: 6),
                   FilledButton.tonalIcon(
+                    key: const ValueKey('newNoteButton'),
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 12),

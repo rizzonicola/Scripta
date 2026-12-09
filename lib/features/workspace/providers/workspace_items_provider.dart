@@ -7,6 +7,7 @@ import '../../folders/models/folder_node.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../notes/models/note_model.dart';
 import '../../notes/providers/notes_provider.dart';
+import '../../../core/utils/natural_compare.dart';
 import 'filtered_notes_provider.dart';
 
 /// Riferimento a un elemento della lista unificata (nota o allegato).
@@ -73,9 +74,8 @@ final filteredAttachmentsProvider = Provider<List<AttachmentModel>>((ref) {
 });
 
 /// Confronto fra due elementi per i criteri AUTOMATICI. Restituisce < 0 se
-/// [a] deve precedere [b]. I titoli si confrontano in minuscolo con
-/// `compareTo` (il confronto "naturale" delle note è privato di
-/// `NotesNotifier`: fra note e allegati si usa quello semplice).
+/// [a] deve precedere [b]. I titoli si confrontano in minuscolo con lo stesso
+/// confronto "naturale" delle note ("Nota 2" prima di "Nota 10").
 int _compareKeys(
   _SortKey a,
   _SortKey b,
@@ -87,8 +87,8 @@ int _compareKeys(
     NoteSortOrder.updatedAsc => a.updatedAt.compareTo(b.updatedAt),
     NoteSortOrder.createdDesc => b.createdAt.compareTo(a.createdAt),
     NoteSortOrder.createdAsc => a.createdAt.compareTo(b.createdAt),
-    NoteSortOrder.titleAsc => a.titleLower.compareTo(b.titleLower),
-    NoteSortOrder.titleDesc => b.titleLower.compareTo(a.titleLower),
+    NoteSortOrder.titleAsc => compareNaturalTitles(a.titleLower, b.titleLower),
+    NoteSortOrder.titleDesc => compareNaturalTitles(b.titleLower, a.titleLower),
     NoteSortOrder.custom => 0,
   };
 }

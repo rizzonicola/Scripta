@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import '../models/sync_models.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/utils/server_url.dart';
 
 class SyncApiException implements Exception {
   final int? statusCode;
@@ -251,32 +252,18 @@ class SyncApiService {
   }
 
   String _cleanUrl(String baseUrl) {
-    var url = baseUrl.trim();
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
+    try {
+      return cleanServerUrl(baseUrl);
+    } on ServerUrlException catch (e) {
+      throw SyncApiException(
+        switch (e.problem) {
+          ServerUrlProblem.scheme => _l10n.syncErrorUrlScheme,
+          ServerUrlProblem.components => _l10n.syncErrorUrlComponents,
+          ServerUrlProblem.insecure => _l10n.syncErrorUrlInsecure,
+        },
+        400,
+      );
     }
-    // Solo http/https: nessun altro schema (file:, ftp:, ...) è un server valido.
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty) {
-      throw SyncApiException(_l10n.syncErrorUrlScheme, 400);
-    }
-    if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
-      throw SyncApiException(_l10n.syncErrorUrlComponents, 400);
-    }
-    // Il token viaggia nell'header Authorization: su http in chiaro può essere
-    // letto da chiunque sulla rete. Consentiamo http solo verso il loopback
-    // (server di sviluppo in locale/emulatore).
-    if (uri.scheme == 'http' && !_isLoopbackHost(uri.host)) {
-      throw SyncApiException(_l10n.syncErrorUrlInsecure, 400);
-    }
-    return url;
-  }
-
-  static bool _isLoopbackHost(String host) {
-    final h = host.toLowerCase();
-    return h == 'localhost' || h == '127.0.0.1' || h == '::1';
   }
 
   /// Pings the server health endpoint

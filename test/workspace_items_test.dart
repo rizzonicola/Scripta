@@ -65,6 +65,13 @@ void main() {
     expect(_ids(out), ['a:aa', 'n:nb', 'a:ac']);
   });
 
+  test('titleAsc usa il confronto naturale anche fra note e allegati', () {
+    final notes = [_note('n2', 1, title: 'Nota 2')];
+    final atts = [_att('a10', 1, name: 'Nota 10')];
+    final out = mergeWorkspaceItems(notes: notes, attachments: atts, order: NoteSortOrder.titleAsc);
+    expect(_ids(out), ['n:n2', 'a:a10']);
+  });
+
   test('ordine personalizzato: note nell\'ordine dato, poi blocco allegati', () {
     final notes = [_note('n1', 1), _note('n2', 2)];
     final atts = [_att('a1', 100), _att('a2', 200), _att('ap', 5, pinned: true)];

@@ -54,7 +54,8 @@ class _MemoryNotesDao implements NotesDao {
   }
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
 
 class _MemoryFoldersDao implements FoldersDao {
@@ -68,7 +69,11 @@ class _MemoryFoldersDao implements FoldersDao {
   Future<void> upsert(FolderRow row) async => rows[row.id] = row;
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+  Future<void> repairCycles(int now) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
 
 final Provider<Ref> _refProvider = Provider<Ref>((ref) => ref);

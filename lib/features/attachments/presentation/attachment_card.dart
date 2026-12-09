@@ -1,13 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/l10n/attachment_strings.dart';
 import '../../../core/l10n/desktop_strings.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
+import '../../../core/utils/date_format.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/context_menu.dart';
 import '../../notes/models/note_model.dart';
@@ -21,16 +21,6 @@ import 'attachment_open.dart';
 
 /// Legge solo l'allegato che questa card rappresenta (come `_NoteListItem`):
 /// la lista osserva i riferimenti, la card si ricostruisce da sola.
-/// Stessa logica di `NoteCard._formatDate` (copiata: quella è privata).
-String _formatDate(DateTime dt, String locale) {
-  final now = DateTime.now();
-  if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-    return DateFormat.Hm(locale).format(dt);
-  }
-  if (dt.year != now.year) return DateFormat.yMMMd(locale).format(dt);
-  return DateFormat.MMMd(locale).format(dt);
-}
-
 class AttachmentListItem extends ConsumerWidget {
   const AttachmentListItem({super.key, required this.attachmentId});
 
@@ -140,7 +130,7 @@ class AttachmentCard extends ConsumerWidget {
         sortOrder == NoteSortOrder.createdAsc;
     final dateLabel =
         '${isCreatedSort ? ds.noteCreatedLabel : ds.noteUpdatedLabel} '
-        '${_formatDate(isCreatedSort ? a.createdAt : a.updatedAt, Localizations.localeOf(context).toString())}';
+        '${formatListDate(isCreatedSort ? a.createdAt : a.updatedAt, Localizations.localeOf(context).toString())}';
     // Miniatura solo se il file è davvero nello store (insieme di sha dal
     // provider: nessun `File.existsSync` nel build).
     final File? thumbFile = (!isPdf && available)
