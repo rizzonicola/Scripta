@@ -220,6 +220,11 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
     ];
   }
 
+  void _applySortOrder(NoteSortOrder order) {
+    ref.read(notesProvider.notifier).setSortOrder(order);
+    ref.read(syncProvider.notifier).onOrderingChanged();
+  }
+
   IconData _sortIcon(NoteSortOrder order) {
     switch (order) {
       case NoteSortOrder.updatedDesc:
@@ -256,10 +261,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
         icon: icon,
         description: description,
         isChecked: activeSort == order,
-        onSelected: () {
-          ref.read(notesProvider.notifier).setSortOrder(order);
-          ref.read(syncProvider.notifier).onOrderingChanged();
-        },
+        onSelected: () => _applySortOrder(order),
       );
     }
 
@@ -355,8 +357,6 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
         '${noteIds.length} ${noteIds.length == 1 ? "nota" : "note"}'
         '${attachmentCount > 0 ? " · ${AttachmentStrings.of(context).filesCount(attachmentCount)}" : ""}';
 
-    // Stile condiviso: i due pulsanti devono mantenere la stessa altezza
-    // anche quando il testo di sistema viene ingrandito.
     final actionButtonStyle = FilledButton.styleFrom(
       visualDensity: VisualDensity.compact,
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -454,8 +454,6 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       // Solo icona: non toglie spazio al pulsante "Nuova nota".
-                      // Lo stile condiviso mantiene le due altezze identiche
-                      // anche con il testo ingrandito dal sistema.
                       Tooltip(
                         message: AttachmentStrings.of(context).addFile,
                         child: FilledButton.tonal(
@@ -465,9 +463,8 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                             Icons.attach_file_rounded,
                             size: 18,
                           ),
-                          onPressed: () => ref
-                              .read(attachmentsProvider.notifier)
-                              .pickAndAdd(context, folderId: selectedFolderId),
+                          onPressed: () =>
+                              _pickAttachment(context, selectedFolderId),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -476,12 +473,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                         style: actionButtonStyle,
                         icon: const Icon(Icons.add_rounded, size: 18),
                         label: Text(l10n.newNote),
-                        onPressed: () {
-                          final newNote = ref
-                              .read(notesProvider.notifier)
-                              .createNote(folderId: selectedFolderId);
-                          widget.onNoteSelected?.call(newNote);
-                        },
+                        onPressed: () => _createNote(selectedFolderId),
                       ),
                     ],
                   ),
@@ -637,6 +629,19 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
     );
   }
 
+  void _createNote(String? folderId) {
+    final newNote = ref
+        .read(notesProvider.notifier)
+        .createNote(folderId: folderId);
+    widget.onNoteSelected?.call(newNote);
+  }
+
+  void _pickAttachment(BuildContext context, String? folderId) {
+    ref
+        .read(attachmentsProvider.notifier)
+        .pickAndAdd(context, folderId: folderId);
+  }
+
   /// Menu contestuale dello spazio vuoto della lista note.
   List<ContextMenuEntry> _listMenuEntries(
     BuildContext context,
@@ -648,10 +653,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
       return ContextMenuEntry(
         label: label,
         isChecked: activeSort == order,
-        onSelected: () {
-          ref.read(notesProvider.notifier).setSortOrder(order);
-          ref.read(syncProvider.notifier).onOrderingChanged();
-        },
+        onSelected: () => _applySortOrder(order),
       );
     }
 
@@ -662,19 +664,12 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
         label: l10n.newNote,
         icon: Icons.note_add_outlined,
         shortcut: commandShortcutLabel(AppCommand.newNote),
-        onSelected: () {
-          final newNote = ref
-              .read(notesProvider.notifier)
-              .createNote(folderId: selectedFolderId);
-          widget.onNoteSelected?.call(newNote);
-        },
+        onSelected: () => _createNote(selectedFolderId),
       ),
       ContextMenuEntry(
         label: AttachmentStrings.of(context).addFile,
         icon: Icons.attach_file_rounded,
-        onSelected: () => ref
-            .read(attachmentsProvider.notifier)
-            .pickAndAdd(context, folderId: selectedFolderId),
+        onSelected: () => _pickAttachment(context, selectedFolderId),
       ),
       ContextMenuEntry(
         // Con una cartella selezionata la nuova cartella nasce al suo

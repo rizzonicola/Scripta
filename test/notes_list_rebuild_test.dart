@@ -162,9 +162,6 @@ void main() {
     final attach = find.byKey(const ValueKey('attachFileButton'));
     final newNote = find.byKey(const ValueKey('newNoteButton'));
 
-    // Il bordo destro dei pulsanti di azione deve coincidere con quello della
-    // ricerca: senza questo, il Flexible del contatore lasciava uno spazio
-    // variabile dopo i pulsanti sui telefoni larghi.
     expect(
       tester.getRect(newNote).right,
       moreOrLessEquals(tester.getRect(search).right, epsilon: 0.01),
