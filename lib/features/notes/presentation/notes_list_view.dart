@@ -294,7 +294,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                 l10n.sortCustom,
                 Icons.drag_indicator_rounded,
                 NoteSortOrder.custom,
-                description: 'Tieni premuto e trascina per riordinare',
+                description: AttachmentStrings.of(context).reorderHint,
               ),
             ],
           );
@@ -307,6 +307,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
+    final strings = AttachmentStrings.of(context);
 
     // Il provider è la fonte di verità: se la query viene cambiata altrove
     // (es. "cancella ricerca" da un'altra vista), il campo visibile resta
@@ -354,8 +355,8 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
 
     final attachmentCount = itemRefs.length - noteIds.length;
     final countLabel =
-        '${noteIds.length} ${noteIds.length == 1 ? "nota" : "note"}'
-        '${attachmentCount > 0 ? " · ${AttachmentStrings.of(context).filesCount(attachmentCount)}" : ""}';
+        '${strings.notesCount(noteIds.length)}'
+        '${attachmentCount > 0 ? " · ${strings.filesCount(attachmentCount)}" : ""}';
 
     final actionButtonStyle = FilledButton.styleFrom(
       visualDensity: VisualDensity.compact,
@@ -455,7 +456,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                     children: [
                       // Solo icona: non toglie spazio al pulsante "Nuova nota".
                       Tooltip(
-                        message: AttachmentStrings.of(context).addFile,
+                        message: strings.addFile,
                         child: FilledButton.tonal(
                           key: const ValueKey('attachFileButton'),
                           style: actionButtonStyle,

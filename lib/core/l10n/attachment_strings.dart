@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-/// Stringhe (it/en/fr) del modulo allegati. Come [DesktopStrings], sono
+/// Stringhe (it/en/fr) di allegati e lista note. Come [DesktopStrings], sono
 /// scritte a mano e non negli .arb per non richiedere `flutter gen-l10n`;
 /// le lingue non presenti ripiegano sull'inglese.
 class AttachmentStrings {
@@ -81,6 +81,11 @@ class AttachmentStrings {
 
   String filesCount(int n) =>
       _t(n == 1 ? 'filesCountOne' : 'filesCountMany').replaceAll('{n}', '$n');
+
+  String notesCount(int n) =>
+      _t(n == 1 ? 'notesCountOne' : 'notesCountMany').replaceAll('{n}', '$n');
+
+  String get reorderHint => _t('reorderHint');
 
   String pageOf(int page, int total) => _t(
     'pageOf',
@@ -173,6 +178,9 @@ class AttachmentStrings {
           'Se non vengono scaricati in automatico, i file si scaricano al primo tocco.',
       'filesCountOne': '{n} file',
       'filesCountMany': '{n} file',
+      'notesCountOne': '{n} nota',
+      'notesCountMany': '{n} note',
+      'reorderHint': 'Tieni premuto e trascina per riordinare',
       'pageOf': 'Pagina {page} di {total}',
       'goToPage': 'Vai alla pagina',
       'pageNumberHint': 'Numero di pagina',
@@ -242,6 +250,9 @@ class AttachmentStrings {
           'Files that are not downloaded automatically are downloaded on first tap.',
       'filesCountOne': '{n} file',
       'filesCountMany': '{n} files',
+      'notesCountOne': '{n} note',
+      'notesCountMany': '{n} notes',
+      'reorderHint': 'Press and hold, then drag to reorder',
       'pageOf': 'Page {page} of {total}',
       'goToPage': 'Go to page',
       'pageNumberHint': 'Page number',
@@ -314,6 +325,9 @@ class AttachmentStrings {
           'Les fichiers non téléchargés automatiquement le sont au premier appui.',
       'filesCountOne': '{n} fichier',
       'filesCountMany': '{n} fichiers',
+      'notesCountOne': '{n} note',
+      'notesCountMany': '{n} notes',
+      'reorderHint': 'Maintenir enfoncé, puis faire glisser pour réordonner',
       'pageOf': 'Page {page} sur {total}',
       'goToPage': 'Aller à la page',
       'pageNumberHint': 'Numéro de page',

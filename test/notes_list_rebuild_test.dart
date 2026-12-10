@@ -124,7 +124,7 @@ void main() {
     await tester.runAsync(notes.flushPendingSaves);
   });
 
-  testWidgets('allega e nuova nota sono allineati alla ricerca', (
+  testWidgets('nuova nota allineata alla ricerca; pulsanti di pari altezza', (
     tester,
   ) async {
     final container = ProviderContainer();
