@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:pdfrx/pdfrx.dart' show PdfViewer;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/features/attachments/models/attachment_model.dart';
@@ -204,6 +205,59 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(topBar, findsOneWidget);
     expect(chip, findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('PDF: con una selezione attiva il tap non mostra la barra', (
+    tester,
+  ) async {
+    final file = File(
+      p.join('test', 'fixtures', 'attachments', 'two_pages.pdf'),
+    );
+    final model = _pdfModel('a5', file, 'e');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          attachmentsByIdProvider.overrideWithValue({'a5': model}),
+          attachmentContentProvider.overrideWith(
+            (ref, id) => ContentReady(file),
+          ),
+        ],
+        child: const MaterialApp(
+          home: AttachmentViewerPage(attachmentId: 'a5'),
+        ),
+      ),
+    );
+    await _pumpUntil(tester, find.text('Page 1 of 2'));
+
+    final controller = tester
+        .widget<PdfViewer>(find.byType(PdfViewer))
+        .controller!;
+    await tester.runAsync(
+      () => controller.textSelectionDelegate.selectAllText(),
+    );
+    await tester.pump();
+    expect(controller.textSelectionDelegate.hasSelectedText, isTrue);
+
+    final topBar = find.byKey(const ValueKey('viewerTopBar')).hitTestable();
+    final chip = find.text('Page 1 of 2').hitTestable();
+    expect(topBar, findsOneWidget);
+
+    // Tocco 1: cancella la selezione, la barra resta.
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.textSelectionDelegate.hasSelectedText, isFalse);
+    expect(topBar, findsOneWidget);
+    expect(chip, findsOneWidget);
+
+    // Tocco 2: senza selezione torna il comportamento normale.
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(topBar, findsNothing);
+    expect(chip, findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));

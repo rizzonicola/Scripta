@@ -117,9 +117,12 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
               }
             },
             // Solo il tocco semplice: long-press e doppio tocco restano a
-            // pdfrx (selezione testo e zoom). `false` lascia passare il tap.
+            // pdfrx (selezione testo e zoom). Con una selezione attiva il tap
+            // serve a cancellarla e non deve mostrare la barra. `false` lascia
+            // passare il tap, così è pdfrx a rimuovere la selezione.
             onGeneralTap: (context, controller, details) {
-              if (details.type == PdfViewerGeneralTapType.tap) {
+              if (details.type == PdfViewerGeneralTapType.tap &&
+                  !controller.textSelectionDelegate.hasSelectedText) {
                 widget.onTap?.call();
               }
               return false;
