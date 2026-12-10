@@ -71,6 +71,25 @@ AttachmentModel _pdfModel(String id, File file, String shaChar) =>
       uploadState: AttachmentUploadState.synced,
     );
 
+/// Monta il viewer su un allegato già risolto e attende la pagina indicata.
+Future<void> _pumpViewer(
+  WidgetTester tester,
+  AttachmentModel model,
+  File file,
+  String pageLabel,
+) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        attachmentsByIdProvider.overrideWithValue({model.id: model}),
+        attachmentContentProvider.overrideWith((ref, id) => ContentReady(file)),
+      ],
+      child: MaterialApp(home: AttachmentViewerPage(attachmentId: model.id)),
+    ),
+  );
+  await _pumpUntil(tester, find.text(pageLabel));
+}
+
 void main() {
   late Directory cacheDir;
 
@@ -125,20 +144,7 @@ void main() {
     );
     final model = _pdfModel('a4', file, 'd');
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          attachmentsByIdProvider.overrideWithValue({'a4': model}),
-          attachmentContentProvider.overrideWith(
-            (ref, id) => ContentReady(file),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AttachmentViewerPage(attachmentId: 'a4'),
-        ),
-      ),
-    );
-    await _pumpUntil(tester, find.text('Page 2 of 2'));
+    await _pumpViewer(tester, model, file, 'Page 2 of 2');
     expect(find.text('Page 2 of 2'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -166,20 +172,7 @@ void main() {
     final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
     final model = _pdfModel('a1', file, 'a');
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          attachmentsByIdProvider.overrideWithValue({'a1': model}),
-          attachmentContentProvider.overrideWith(
-            (ref, id) => ContentReady(file),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AttachmentViewerPage(attachmentId: 'a1'),
-        ),
-      ),
-    );
-    await _pumpUntil(tester, find.text('Page 1 of 1'));
+    await _pumpViewer(tester, model, file, 'Page 1 of 1');
     // La chrome è "visibile" quando l'utente può toccarla: l'opacity interna
     // è un dettaglio dell'animazione.
     final topBar = find.byKey(const ValueKey('viewerTopBar')).hitTestable();
@@ -218,20 +211,7 @@ void main() {
     );
     final model = _pdfModel('a5', file, 'e');
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          attachmentsByIdProvider.overrideWithValue({'a5': model}),
-          attachmentContentProvider.overrideWith(
-            (ref, id) => ContentReady(file),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AttachmentViewerPage(attachmentId: 'a5'),
-        ),
-      ),
-    );
-    await _pumpUntil(tester, find.text('Page 1 of 2'));
+    await _pumpViewer(tester, model, file, 'Page 1 of 2');
 
     final controller = tester
         .widget<PdfViewer>(find.byType(PdfViewer))
@@ -259,6 +239,22 @@ void main() {
     expect(topBar, findsNothing);
     expect(chip, findsNothing);
 
+    // Con la barra già nascosta la selezione non la fa ricomparire.
+    await tester.runAsync(
+      () => controller.textSelectionDelegate.selectAllText(),
+    );
+    await tester.pump();
+    expect(controller.textSelectionDelegate.hasSelectedText, isTrue);
+
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.textSelectionDelegate.hasSelectedText, isFalse);
+    expect(topBar, findsNothing);
+
+    await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(topBar, findsOneWidget);
+
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));
   });
@@ -285,20 +281,7 @@ void main() {
       ),
     );
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          attachmentsByIdProvider.overrideWithValue({'a3': model}),
-          attachmentContentProvider.overrideWith(
-            (ref, id) => ContentReady(file),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AttachmentViewerPage(attachmentId: 'a3'),
-        ),
-      ),
-    );
-    await _pumpUntil(tester, find.text('Page 1 of 1'));
+    await _pumpViewer(tester, model, file, 'Page 1 of 1');
     // Lascia assestare i timer di pdfrx: un tap troppo presto viene ignorato.
     await tester.pump(const Duration(seconds: 1));
     expect(calls, isEmpty);
@@ -347,20 +330,7 @@ void main() {
     );
     final model = _pdfModel('a2', file, 'b');
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          attachmentsByIdProvider.overrideWithValue({'a2': model}),
-          attachmentContentProvider.overrideWith(
-            (ref, id) => ContentReady(file),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AttachmentViewerPage(attachmentId: 'a2'),
-        ),
-      ),
-    );
-    await _pumpUntil(tester, find.text('Page 1 of 2'));
+    await _pumpViewer(tester, model, file, 'Page 1 of 2');
 
     // Vai a pagina 2 dal chip (visibile all'apertura).
     await tester.tap(find.text('Page 1 of 2'));

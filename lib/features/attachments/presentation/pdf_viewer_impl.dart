@@ -1,7 +1,7 @@
-// UNICO file del progetto che importa `pdfrx` (PDFium nativo). Per una
-// variante senza binari precompilati (es. F-Droid) basta sostituire QUESTO
-// file con uno stub che mostra "PDF non supportato" e togliere la dipendenza
-// dal pubspec: nessun altro file cambia.
+// UNICO file di `lib/` che importa `pdfrx` (PDFium nativo). Per una variante
+// senza binari precompilati (es. F-Droid) basta sostituire QUESTO file con uno
+// stub che mostra "PDF non supportato" e togliere la dipendenza dal pubspec:
+// nessun altro file dell'app cambia.
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -33,7 +33,8 @@ class PdfDocumentView extends StatefulWidget {
   /// Visibilità del chip "Pagina X di Y" (gestita dal viewer a scomparsa).
   final bool showPageIndicator;
 
-  /// Tocco semplice sul documento (non sul chip): mostra/nasconde la barra.
+  /// Tocco semplice sul documento (non sul chip) senza selezione attiva:
+  /// mostra/nasconde la barra. Con una selezione attiva il tocco la cancella.
   final VoidCallback? onTap;
 
   /// Chiamato a ogni cambio pagina: il chiamante aggiorna chip e posizione.
@@ -118,8 +119,9 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
             },
             // Solo il tocco semplice: long-press e doppio tocco restano a
             // pdfrx (selezione testo e zoom). Con una selezione attiva il tap
-            // serve a cancellarla e non deve mostrare la barra. `false` lascia
-            // passare il tap, così è pdfrx a rimuovere la selezione.
+            // serve a cancellarla e non deve mostrare la barra; pdfrx invoca
+            // questo callback prima di rimuoverla. `false` lascia passare il
+            // tap, così è pdfrx a cancellare la selezione.
             onGeneralTap: (context, controller, details) {
               if (details.type == PdfViewerGeneralTapType.tap &&
                   !controller.textSelectionDelegate.hasSelectedText) {
