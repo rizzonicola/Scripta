@@ -404,54 +404,72 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
               child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  // Contatore e ordinamento a sinistra; il Flexible esterno
+                  // lascia al testo lo spazio residuo e lo fa ellissizzare sui
+                  // pannelli stretti senza spostare i pulsanti dal bordo.
                   Flexible(
-                    child: Text(
-                      countLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.mutedTextColor,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            countLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: theme.mutedTextColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        _buildSortMenu(l10n, theme, sortOrder),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  _buildSortMenu(l10n, theme, sortOrder),
-                  const Spacer(),
-                  // Solo icona: non toglie spazio al pulsante "Nuova nota".
-                  // Stessa famiglia e stesso stile verticale del pulsante
-                  // accanto, così le due altezze restano identiche anche con
-                  // il testo ingrandito dal sistema.
-                  Tooltip(
-                    message: AttachmentStrings.of(context).addFile,
-                    child: FilledButton.tonal(
-                      key: const ValueKey('attachFileButton'),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Solo icona: non toglie spazio al pulsante "Nuova nota".
+                      // Stessa famiglia e stesso stile verticale del pulsante
+                      // accanto, così le due altezze restano identiche anche con
+                      // il testo ingrandito dal sistema.
+                      Tooltip(
+                        message: AttachmentStrings.of(context).addFile,
+                        child: FilledButton.tonal(
+                          key: const ValueKey('attachFileButton'),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Icon(
+                            Icons.attach_file_rounded,
+                            size: 18,
+                          ),
+                          onPressed: () => ref
+                              .read(attachmentsProvider.notifier)
+                              .pickAndAdd(context, folderId: selectedFolderId),
+                        ),
                       ),
-                      child: const Icon(Icons.attach_file_rounded, size: 18),
-                      onPressed: () => ref
-                          .read(attachmentsProvider.notifier)
-                          .pickAndAdd(context, folderId: selectedFolderId),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('newNoteButton'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                    ),
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: Text(l10n.newNote),
-                    onPressed: () {
-                      final newNote = ref
-                          .read(notesProvider.notifier)
-                          .createNote(folderId: selectedFolderId);
-                      widget.onNoteSelected?.call(newNote);
-                    },
+                      const SizedBox(width: 6),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('newNoteButton'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: Text(l10n.newNote),
+                        onPressed: () {
+                          final newNote = ref
+                              .read(notesProvider.notifier)
+                              .createNote(folderId: selectedFolderId);
+                          widget.onNoteSelected?.call(newNote);
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),

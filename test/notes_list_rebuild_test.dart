@@ -124,7 +124,7 @@ void main() {
     await tester.runAsync(notes.flushPendingSaves);
   });
 
-  testWidgets('allega e nuova nota hanno la stessa altezza verticale', (
+  testWidgets('allega e nuova nota sono allineati alla ricerca', (
     tester,
   ) async {
     final container = ProviderContainer();
@@ -150,7 +150,7 @@ void main() {
           localizationsDelegates: kAppLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: const Scaffold(
-            body: SizedBox(width: 380, child: NotesListView()),
+            body: SizedBox(width: 465, child: NotesListView()),
           ),
         ),
       ),
@@ -158,8 +158,17 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
+    final search = find.byType(TextField);
     final attach = find.byKey(const ValueKey('attachFileButton'));
     final newNote = find.byKey(const ValueKey('newNoteButton'));
+
+    // Il bordo destro dei pulsanti di azione deve coincidere con quello della
+    // ricerca: senza questo, il Flexible del contatore lasciava uno spazio
+    // variabile dopo i pulsanti sui telefoni larghi.
+    expect(
+      tester.getRect(newNote).right,
+      moreOrLessEquals(tester.getRect(search).right, epsilon: 0.01),
+    );
 
     // Altezza del riquadro colorato, non del tap target invisibile attorno.
     double visualHeight(Finder button) => tester
