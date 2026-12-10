@@ -25,6 +25,10 @@ import '../models/note_model.dart';
 import '../providers/notes_provider.dart';
 import 'note_card.dart';
 
+/// Inset orizzontale condiviso da ricerca e barra azioni: il bordo destro dei
+/// pulsanti deve restare allineato a quello del campo di ricerca.
+const double _listHorizontalInset = 12;
+
 class NotesListView extends ConsumerStatefulWidget {
   final void Function(NoteModel note)? onNoteSelected;
 
@@ -351,6 +355,13 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
         '${noteIds.length} ${noteIds.length == 1 ? "nota" : "note"}'
         '${attachmentCount > 0 ? " · ${AttachmentStrings.of(context).filesCount(attachmentCount)}" : ""}';
 
+    // Stile condiviso: i due pulsanti devono mantenere la stessa altezza
+    // anche quando il testo di sistema viene ingrandito.
+    final actionButtonStyle = FilledButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+    );
+
     return Container(
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
@@ -363,7 +374,12 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
         children: [
           // Search Bar
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            padding: const EdgeInsets.fromLTRB(
+              _listHorizontalInset,
+              12,
+              _listHorizontalInset,
+              8,
+            ),
             child: TextField(
               controller: _searchController,
               focusNode: _searchFocusNode,
@@ -402,7 +418,12 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
             entriesBuilder: (ctx) =>
                 _listMenuEntries(ctx, l10n, sortOrder, selectedFolderId),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
+              padding: const EdgeInsets.fromLTRB(
+                16,
+                4,
+                _listHorizontalInset,
+                8,
+              ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -433,17 +454,13 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       // Solo icona: non toglie spazio al pulsante "Nuova nota".
-                      // Stessa famiglia e stesso stile verticale del pulsante
-                      // accanto, così le due altezze restano identiche anche con
-                      // il testo ingrandito dal sistema.
+                      // Lo stile condiviso mantiene le due altezze identiche
+                      // anche con il testo ingrandito dal sistema.
                       Tooltip(
                         message: AttachmentStrings.of(context).addFile,
                         child: FilledButton.tonal(
                           key: const ValueKey('attachFileButton'),
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          ),
+                          style: actionButtonStyle,
                           child: const Icon(
                             Icons.attach_file_rounded,
                             size: 18,
@@ -456,10 +473,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                       const SizedBox(width: 6),
                       FilledButton.tonalIcon(
                         key: const ValueKey('newNoteButton'),
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                        ),
+                        style: actionButtonStyle,
                         icon: const Icon(Icons.add_rounded, size: 18),
                         label: Text(l10n.newNote),
                         onPressed: () {
