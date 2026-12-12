@@ -18,9 +18,9 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            # The pinned nixpkgs revision predates Flutter 3.50.1. Keep the
+            # The pinned nixpkgs revision predates Flutter 3.50.3. Keep the
             # last known-good derivation until a refreshed, pinned nixpkgs
-            # revision and its exact Flutter 3.50.1 attribute are verified.
+            # revision and its exact Flutter 3.50.3 attribute are verified.
             flutter344
             git
             curl
@@ -40,7 +40,7 @@
           ];
 
           shellHook = ''
-            echo "Scripta dev shell (legacy Flutter 3.44; CI target is 3.50.1)"
+            echo "Scripta dev shell (legacy Flutter 3.44; CI target is 3.50.3)"
             echo "Run: flutter pub get && flutter analyze && flutter test"
           '';
         };
