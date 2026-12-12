@@ -52,6 +52,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # L'immagine windows-2025 non include più unzip nel PATH; flutter-action
+      # lo usa per scompattare l'SDK quando la cache è vuota
+      # (subosito/flutter-action#408).
+      - name: Installa unzip (x64)
+        if: matrix.name == 'x64'
+        shell: pwsh
+        run: choco install unzip --no-progress -y
+
       # x64: azione standard.
       - name: Setup Flutter (x64)
         if: matrix.name == 'x64'
