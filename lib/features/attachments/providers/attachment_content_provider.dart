@@ -94,8 +94,8 @@ final attachmentContentProvider = Provider.autoDispose
       if (model.uploadState != AttachmentUploadState.synced) {
         return const ContentNotAvailableYet();
       }
-      // Nessuna attività registrata: la richiesta di download è appena
-      // partita (openAttachment); se non può partire il servizio segnala
-      // subito "nessuna connessione".
+      // Nessuna attività registrata: la pagina avvia il download al primo
+      // frame; se non può partire il servizio segnala subito "nessuna
+      // connessione".
       return ContentDownloading(0, model.sizeBytes);
     });

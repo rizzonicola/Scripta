@@ -34,7 +34,6 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
 
   bool _barVisible = true;
   bool _chipVisible = true;
-  bool _systemBarsHidden = false;
   int? _initialPage;
   Timer? _chipTimer;
 
@@ -48,9 +47,9 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
         if (mounted) setState(() => _initialPage = page);
       }),
     );
-    // Il download parte appena la pagina si apre, ignorando la policy di
-    // auto-download (azione esplicita dell'utente). Se il file c'è già, il
-    // servizio esce subito.
+    // L'apertura del viewer è un'azione esplicita: avvia il download se il
+    // file non è ancora nello store, ignorando la policy di auto-download.
+    // Se il file c'è già, il servizio esce subito.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final content = ref.read(attachmentContentProvider(widget.attachmentId));
@@ -69,14 +68,8 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
     _chipTimer?.cancel();
     // Le barre di sistema sono globali per la finestra: se il viewer viene
     // chiuso mentre è a schermo intero vanno ripristinate per le altre pagine.
-    if (_systemBarsHidden) unawaited(_SystemBars.show());
+    if (!_barVisible) unawaited(_SystemBars.setHidden(false));
     super.dispose();
-  }
-
-  void _setSystemBarsHidden(bool hidden) {
-    if (_systemBarsHidden == hidden) return;
-    _systemBarsHidden = hidden;
-    unawaited(hidden ? _SystemBars.hide() : _SystemBars.show());
   }
 
   /// Tocco semplice: mostra o nasconde subito barra, chip e barre di sistema.
@@ -87,7 +80,7 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
       _barVisible = visible;
       _chipVisible = visible;
     });
-    _setSystemBarsHidden(!visible);
+    unawaited(_SystemBars.setHidden(!visible));
   }
 
   /// Cambio pagina: con la barra nascosta ricompare solo il chip per due
@@ -128,6 +121,10 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
       systemStatusBarContrastEnforced: false,
       systemNavigationBarContrastEnforced: false,
     );
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : (_barVisible ? _enterDuration : _exitDuration);
+    final curve = _barVisible ? Curves.easeOutCubic : Curves.easeInCubic;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlay,
@@ -143,16 +140,11 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
             body: Stack(
               children: [
                 Positioned.fill(
-                  // A chrome nascosta il contenuto deve arrivare davvero al
-                  // bordo superiore: alcuni Android non aggiornano subito gli
-                  // inset dopo il hide e lascerebbero una striscia di sfondo.
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop: !_barVisible,
-                    child: SafeArea(
-                      child: _body(context, strings, model, content),
-                    ),
-                  ),
+                  // Il contenuto resta sempre a schermo intero: barra e chip
+                  // sono overlay e non devono cambiare gli inset del documento.
+                  // Se il corpo seguisse i padding di sistema, al toggle il PDF
+                  // si ridimensionerebbe e si sposterebbe sotto la chrome.
+                  child: _body(context, strings, model, content),
                 ),
                 Positioned(
                   top: 0,
@@ -170,25 +162,13 @@ class _AttachmentViewerPageState extends ConsumerState<AttachmentViewerPage> {
                             offset: _barVisible
                                 ? Offset.zero
                                 : const Offset(0, -0.25),
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : (_barVisible
-                                      ? _enterDuration
-                                      : _exitDuration),
-                            curve: _barVisible
-                                ? Curves.easeOutCubic
-                                : Curves.easeInCubic,
+                            duration: duration,
+                            curve: curve,
                             child: AnimatedOpacity(
                               key: const ValueKey('viewerTopBar'),
                               opacity: _barVisible ? 1 : 0,
-                              duration: MediaQuery.disableAnimationsOf(context)
-                                  ? Duration.zero
-                                  : (_barVisible
-                                        ? _enterDuration
-                                        : _exitDuration),
-                              curve: _barVisible
-                                  ? Curves.easeOutCubic
-                                  : Curves.easeInCubic,
+                              duration: duration,
+                              curve: curve,
                               child: _buildBar(context, strings, model),
                             ),
                           ),
@@ -440,23 +420,14 @@ class _Message extends StatelessWidget {
 class _SystemBars {
   static const _channel = OptionalMethodChannel('io.github.scripta/system_ui');
 
-  static Future<void> hide() async {
+  static Future<void> setHidden(bool hidden) async {
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
-        await _channel.invokeMethod<void>('setImmersive', true);
+        await _channel.invokeMethod<void>('setImmersive', hidden);
       case TargetPlatform.iOS:
-        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      case _:
-        break;
-    }
-  }
-
-  static Future<void> show() async {
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        await _channel.invokeMethod<void>('setImmersive', false);
-      case TargetPlatform.iOS:
-        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+        await SystemChrome.setEnabledSystemUIMode(
+          hidden ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        );
       case _:
         break;
     }

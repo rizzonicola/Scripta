@@ -76,18 +76,34 @@ Future<void> _pumpViewer(
   WidgetTester tester,
   AttachmentModel model,
   File file,
-  String pageLabel,
-) async {
+  String pageLabel, {
+  EdgeInsets? padding,
+}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         attachmentsByIdProvider.overrideWithValue({model.id: model}),
         attachmentContentProvider.overrideWith((ref, id) => ContentReady(file)),
       ],
-      child: MaterialApp(home: AttachmentViewerPage(attachmentId: model.id)),
+      child: MaterialApp(
+        locale: const Locale('en'),
+        builder: padding == null
+            ? null
+            : (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(padding: padding),
+                child: child!,
+              ),
+        home: AttachmentViewerPage(attachmentId: model.id),
+      ),
     ),
   );
   await _pumpUntil(tester, find.text(pageLabel));
+}
+
+/// Smonta il viewer e lascia scadere il timer di caricamento di pdfrx.
+Future<void> _unmountViewer(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 2));
 }
 
 void main() {
@@ -118,17 +134,14 @@ void main() {
     expect(file.existsSync(), isTrue);
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('en'),
         home: Scaffold(body: PdfDocumentView(file: file)),
       ),
     );
     await _pumpUntil(tester, find.text('Page 1 of 1'));
     expect(find.text('Page 1 of 1'), findsOneWidget);
 
-    // pdfrx pianifica un timer di 100 ms per il caricamento in background:
-    // smontare il viewer e far scadere i timer evita il falso errore
-    // "Timer is still pending" a fine test.
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
+    await _unmountViewer(tester);
   });
 
   testWidgets('PDF: riapre dalla pagina salvata in locale', (tester) async {
@@ -147,8 +160,7 @@ void main() {
     await _pumpViewer(tester, model, file, 'Page 2 of 2');
     expect(find.text('Page 2 of 2'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
+    await _unmountViewer(tester);
   });
 
   testWidgets('immagine reale: decodifica limitata e nessun errore', (
@@ -199,8 +211,43 @@ void main() {
     expect(topBar, findsOneWidget);
     expect(chip, findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
+    await _unmountViewer(tester);
+  });
+
+  testWidgets('PDF: il toggle della chrome non sposta il documento', (
+    tester,
+  ) async {
+    final file = File(p.join('test', 'fixtures', 'attachments', 'sample.pdf'));
+    final model = _pdfModel('a7', file, 'f');
+
+    // Padding artificiale: simula status bar e barra di navigazione. Senza
+    // il fix il corpo seguiva gli inset e il PDF cambiava riquadro al toggle.
+    await _pumpViewer(
+      tester,
+      model,
+      file,
+      'Page 1 of 1',
+      padding: const EdgeInsets.fromLTRB(12, 40, 12, 24),
+    );
+    await tester.pump(const Duration(seconds: 1));
+
+    final viewer = find.byType(PdfDocumentView);
+    final visibleRect = tester.getRect(viewer);
+    expect(visibleRect.top, 0);
+    expect(visibleRect.left, 0);
+
+    for (final barVisible in [false, true]) {
+      await tester.tapAt(tester.getCenter(viewer));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.byKey(const ValueKey('viewerTopBar')).hitTestable(),
+        barVisible ? findsOneWidget : findsNothing,
+      );
+      expect(tester.getRect(viewer), visibleRect);
+    }
+
+    await _unmountViewer(tester);
   });
 
   testWidgets('PDF: con una selezione attiva il tap non mostra la barra', (
@@ -255,8 +302,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(topBar, findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
+    await _unmountViewer(tester);
   });
 
   testWidgets('Android: il toggle nasconde e ripristina le barre di sistema', (
@@ -318,10 +364,8 @@ void main() {
     await tester.tapAt(tester.getCenter(find.byType(PdfDocumentView)));
     await tester.pump(const Duration(milliseconds: 300));
     expect(calls, [true, false, true]);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
+    await _unmountViewer(tester);
     expect(calls, [true, false, true, false]);
-    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('PDF: al cambio pagina ricompare il chip', (tester) async {
@@ -372,7 +416,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Page 1 of 2').hitTestable(), findsNothing);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
+    await _unmountViewer(tester);
   });
 }

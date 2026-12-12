@@ -160,6 +160,11 @@ class _PdfDocumentViewState extends State<PdfDocumentView> {
             right: 0,
             bottom: 12,
             child: SafeArea(
+              // Il chip è ancorato in basso: deve evitare solo la barra di
+              // navigazione, non aggiungere spazio sopra o ai lati.
+              top: false,
+              left: false,
+              right: false,
               child: IgnorePointer(
                 ignoring: !widget.showPageIndicator,
                 child: ExcludeSemantics(

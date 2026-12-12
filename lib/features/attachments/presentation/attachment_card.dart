@@ -53,7 +53,7 @@ class AttachmentCard extends ConsumerWidget {
       ContextMenuEntry(
         label: s.open,
         icon: Icons.open_in_new_rounded,
-        onSelected: () => openAttachment(context, ref, a.id),
+        onSelected: () => openAttachment(context, a.id),
       ),
       ContextMenuEntry(
         label: s.saveCopy,
@@ -148,7 +148,7 @@ class AttachmentCard extends ConsumerWidget {
           borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: () => openAttachment(context, ref, a.id),
+            onTap: () => openAttachment(context, a.id),
             borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
             focusColor: theme.colorScheme.primary.withValues(alpha: 0.12),
             hoverColor: theme.colorScheme.primary.withValues(alpha: 0.05),
