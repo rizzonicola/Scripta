@@ -1,0 +1,6 @@
+Version 1.3.3.
+
+- PDF viewer: showing or hiding the top bar no longer resizes or shifts the
+  document; the bar now overlays the page.
+- More reliable opening of attachments that still need to be downloaded.
+- Updated the Flutter toolchain to 3.50.3.
