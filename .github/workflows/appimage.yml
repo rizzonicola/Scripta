@@ -107,6 +107,11 @@ jobs:
             https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
 
+          # The desktop file uses Icon=io.github.scripta.Scripta. Give the
+          # PNG that exact basename so linuxdeploy can associate it correctly.
+          ICON_FILE="$RUNNER_TEMP/io.github.scripta.Scripta.png"
+          cp linux/packaging/icons/512x512.png "$ICON_FILE"
+
           VERSION="${RELEASE_TAG#v}"
           APPIMAGE_FILE="Scripta-${VERSION}-x86_64.AppImage"
           export LDAI_OUTPUT="$APPIMAGE_FILE"
@@ -117,7 +122,7 @@ jobs:
             --appdir "$APPDIR" \
             --executable "$APPDIR/usr/bin/scripta" \
             --desktop-file linux/packaging/io.github.scripta.Scripta.desktop \
-            --icon-file linux/packaging/icons/512x512.png \
+            --icon-file "$ICON_FILE" \
             --plugin gtk \
             --output appimage
 
