@@ -30,7 +30,8 @@ concurrency:
 jobs:
   build-appimage:
     name: Build Linux AppImage (x86_64)
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 is within Flutter 3.50's supported Linux baseline.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout release source
@@ -98,9 +99,11 @@ jobs:
           cp -a "$BUNDLE/." "$APPDIR/usr/bin/"
           test -x "$APPDIR/usr/bin/scripta"
 
-          wget --fail --location --quiet \
+          curl -fL --retry 3 --retry-all-errors \
+            -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget --fail --location --quiet \
+          curl -fL --retry 3 --retry-all-errors \
+            -o linuxdeploy-plugin-gtk.sh \
             https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
 
