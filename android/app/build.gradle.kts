@@ -1,3 +1,4 @@
+import com.android.build.gradle.internal.api.ApkVariantOutputImpl
 import java.util.Properties
 
 plugins {
@@ -54,6 +55,23 @@ android {
             } else {
                 null
             }
+        }
+    }
+}
+
+// F-Droid ABI split: versionCode = base versionCode * 10 + ABI rank so that
+// every APK of a new release outranks all APKs of the previous one.
+// Universal APK/AAB builds have no ABI filter and keep the base versionCode.
+val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86_64" to 3)
+android.applicationVariants.configureEach {
+    val variant = this
+    variant.outputs.forEach { output ->
+        val abiVersionCode = abiCodes[output.filters.find { it.filterType == "ABI" }?.identifier]
+        if (abiVersionCode != null) {
+            // flutter.versionCode is the pubspec base; variant.versionCode already
+            // includes Flutter's per-ABI offset on Flutter 3.50.
+            (output as ApkVariantOutputImpl).versionCodeOverride =
+                flutter.versionCode * 10 + abiVersionCode
         }
     }
 }
