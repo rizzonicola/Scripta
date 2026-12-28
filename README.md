@@ -5,19 +5,16 @@
   <h1>Scripta</h1>
 
   <p><strong>A calmer place for your notes.</strong><br />
-  Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.<br />
-  No account. No telemetry. Your notes stay on your device.</p>
+  Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.</p>
 
   <p>
-    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80" /></a>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="80" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="72" /></a>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="72" /></a>
   </p>
 
   <p>
     <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/github/v/release/rizzonicola/Scripta?style=flat-square&color=00806E" alt="Latest release" /></a>
-    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/F--Droid-cc.poppi.scripta-1976D2?style=flat-square" alt="Available on F-Droid" /></a>
     <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50.3-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50.3" /></a>
-    <a href="#-supported-platforms"><img src="https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20desktop-2E7D32?style=flat-square" alt="Supported platforms" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="GPLv3 license" /></a>
   </p>
 
@@ -50,19 +47,12 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 
 <p align="center">
   <a href="docs/screenshots/framed/1.png"><img src="docs/screenshots/framed/1.png" width="23%" alt="Your notes. Your device." /></a>
-  <a href="docs/screenshots/framed/2.png"><img src="docs/screenshots/framed/2.png" width="23%" alt="Write in Markdown" /></a>
   <a href="docs/screenshots/framed/3.png"><img src="docs/screenshots/framed/3.png" width="23%" alt="A beautiful reading view" /></a>
-  <a href="docs/screenshots/framed/4.png"><img src="docs/screenshots/framed/4.png" width="23%" alt="Find anything, instantly" /></a>
-</p>
-
-<p align="center">
-  <a href="docs/screenshots/framed/5.png"><img src="docs/screenshots/framed/5.png" width="23%" alt="Folders that nest" /></a>
   <a href="docs/screenshots/framed/6.png"><img src="docs/screenshots/framed/6.png" width="23%" alt="Eight color themes" /></a>
   <a href="docs/screenshots/framed/7.png"><img src="docs/screenshots/framed/7.png" width="23%" alt="Warm Paper, easy on the eyes" /></a>
-  <a href="docs/screenshots/framed/8.png"><img src="docs/screenshots/framed/8.png" width="23%" alt="Sync on your own server" /></a>
 </p>
 
-<p align="center"><sub>Android: local-first notes, Markdown writing, the reading view, instant search, nested folders, eight themes and optional self-hosted sync.</sub></p>
+<p align="center"><sub>Android: local-first notes, the reading view and eight color themes. <a href="docs/screenshots/framed">See all screenshots</a> · <a href="docs/screenshots/unframed">Unframed originals</a></sub></p>
 
 ---
 
@@ -106,13 +96,13 @@ Synchronization is deliberately separate from the local experience: the app neve
 
 ## 💻 Supported platforms
 
-| Platform | Packages | Status |
-|:---|:---|:---:|
-| **Android** | Universal APK and split APKs | ✅ Supported |
-| **Linux** | x64 tarball, Flatpak bundle and AppImage | ✅ Supported |
-| **Windows** | x64 and ARM64 installers | ✅ Supported |
-| **macOS** | Universal DMG (Intel and Apple Silicon) | ✅ Supported |
-| **iOS** | Unsigned IPA for sideloading | ✅ Supported |
+| Platform | Packages |
+|:---|:---|
+| **Android** | Universal APK and split APKs |
+| **Linux** | x64 tarball, Flatpak bundle and AppImage |
+| **Windows** | x64 and ARM64 installers |
+| **macOS** | Universal DMG (Intel and Apple Silicon) |
+| **iOS** | Unsigned IPA for sideloading |
 
 > **Android / F-Droid:** Scripta is available on [F-Droid](https://f-droid.org/packages/cc.poppi.scripta/), or download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest). Note that the F-Droid build is signed by F-Droid, so it cannot update a GitHub-signed APK in place (and vice versa): export your notes first if you switch.
 
@@ -121,8 +111,8 @@ Synchronization is deliberately separate from the local experience: the app neve
 ## 🚀 Download and install
 
 <p align="center">
-  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="80" /></a>
+  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="72" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="72" /></a>
 </p>
 
 <p align="center"><strong>Android:</strong> install from F-Droid, or grab the APK from GitHub Releases.<br />
@@ -131,7 +121,12 @@ Synchronization is deliberately separate from the local experience: the app neve
 - **Android** — install the universal APK, or pick the split APK that matches your device architecture.
 - **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, install the Flatpak bundle with `flatpak install Scripta.flatpak`, or run the AppImage (verify it against the published `.sha256` file first).
 
-> **Flatpak permission note:** the Flatpak bundle currently requests read-only access to your entire home directory (`--filesystem=home:ro`) plus network access, so that opening/importing notes and folders from anywhere in your home keeps working. That means the Flatpak sandbox does **not** isolate Scripta from the rest of your home (other apps' data included) — it is a packaging convenience, not a security boundary. Restricting it (portal-based file access / documents-only) is planned but needs testing on a real Flatpak install first, so it is documented here rather than changed silently. If you prefer, you can tighten it yourself with `flatpak override --user --nofilesystem=home io.github.scripta.Scripta`, at the cost of direct path-based import/open access — including paths inside your Documents folder, since the bundle has no documents grant; only portal-based file picking, where supported, would still work.
+<details>
+<summary><strong>Flatpak permission note</strong> — read this before installing the Flatpak bundle</summary>
+
+The Flatpak bundle currently requests read-only access to your entire home directory (`--filesystem=home:ro`) plus network access, so that opening/importing notes and folders from anywhere in your home keeps working. That means the Flatpak sandbox does **not** isolate Scripta from the rest of your home (other apps' data included) — it is a packaging convenience, not a security boundary. Restricting it (portal-based file access / documents-only) is planned but needs testing on a real Flatpak install first, so it is documented here rather than changed silently. If you prefer, you can tighten it yourself with `flatpak override --user --nofilesystem=home io.github.scripta.Scripta`, at the cost of direct path-based import/open access — including paths inside your Documents folder, since the bundle has no documents grant; only portal-based file picking, where supported, would still work.
+
+</details>
 
 - **Windows** — run the installer for your architecture (x64 or ARM64). The installer is not code-signed, so SmartScreen may warn that it is from an unknown publisher; only continue (More info → Run anyway) if you downloaded it from the official Releases page above.
 - **macOS** — open the universal DMG and drag Scripta into Applications. The app is ad-hoc signed but not notarized by Apple, so Gatekeeper will warn on first launch; open it via right-click → Open (or Privacy & Security → Open Anyway) only if you downloaded it from the official Releases page above.
@@ -139,7 +134,12 @@ Synchronization is deliberately separate from the local experience: the app neve
 
 ### Build from source
 
-> **Toolchain:** Flutter 3.50.3 with Dart 3.14.3 (CI target, pinned in `.fvmrc`). The package minimums in `pubspec.yaml` are Flutter 3.50.0 / Dart 3.14.0, matching the committed `pubspec.lock`. **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50, so `nix develop` still provides Flutter 3.44, which does **not** meet those minimums and cannot build or test Scripta yet; the update steps are documented in `flake.nix`. Do not assume Nix and CI are aligned yet.
+<details>
+<summary><strong>Toolchain note</strong> — Flutter/Dart versions and the NixOS caveat</summary>
+
+Flutter 3.50.3 with Dart 3.14.3 (CI target, pinned in `.fvmrc`). The package minimums in `pubspec.yaml` are Flutter 3.50.0 / Dart 3.14.0, matching the committed `pubspec.lock`. **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50, so `nix develop` still provides Flutter 3.44, which does **not** meet those minimums and cannot build or test Scripta yet; the update steps are documented in `flake.nix`. Do not assume Nix and CI are aligned yet.
+
+</details>
 
 ```bash
 git clone https://github.com/rizzonicola/Scripta.git
