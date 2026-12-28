@@ -10,8 +10,8 @@
   <sub>No account · No telemetry · Works offline · Optional self-hosted sync</sub></p>
 
   <p>
-    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="64" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/Get%20it%20on-F--Droid-111111?style=for-the-badge&logo=fdroid&logoColor=white" alt="Get it on F-Droid" /></a>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-111111?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" /></a>
   </p>
 
 
@@ -80,18 +80,18 @@ Synchronization is deliberately separate from the local experience: the app neve
 ## 🚀 Download and install
 
 <p align="center">
-  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="64" /></a>
+  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/Get%20it%20on-F--Droid-111111?style=for-the-badge&logo=fdroid&logoColor=white" alt="Get it on F-Droid" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-111111?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" /></a>
 </p>
 
 <p align="center"><strong>Android:</strong> install from F-Droid, or grab the APK from GitHub Releases.<br />
 <strong>Linux, Windows, macOS and iOS:</strong> download the latest build from the <a href="https://github.com/rizzonicola/Scripta/releases/latest">Releases page</a>.</p>
 
 <p align="center">
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Linux-tarball%20%C2%B7%20Flatpak%20%C2%B7%20AppImage-0B3B3F?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Windows-x64%20%C2%B7%20ARM64-0B3B3F?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/macOS-Universal%20DMG-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for iOS" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Linux-tarball%20%C2%B7%20Flatpak%20%C2%B7%20AppImage-111111?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Windows-x64%20%C2%B7%20ARM64-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/macOS-Universal%20DMG-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for iOS" /></a>
 </p>
 
 > **Android / F-Droid:** Scripta is available on [F-Droid](https://f-droid.org/packages/cc.poppi.scripta/), or download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest). Note that the F-Droid build is signed by F-Droid, so it cannot update a GitHub-signed APK in place (and vice versa): export your notes first if you switch.
