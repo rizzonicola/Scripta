@@ -6,20 +6,55 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
 
+# Regola release, coerente tra i workflow: si pubblica solo da un tag
+# esatto refs/tags/vX.Y.Z (guard "Validate release tag" in ogni job che
+# builda o pubblica). Un tag diverso fa fallire la run rumorosamente;
+# una dispatch da branch e' build-only (artefatto del job, nessun
+# upload, nessun contents: write nella run); una dispatch sul tag
+# esatto ripubblica su quel tag (retry di una release).
+# Permessi (BUILD-07): default read. contents: write e' solo del job
+# publish in fondo, che gira solo sul tag e non esegue codice di build.
+# I job che eseguono hook/plugin/tool di terzi hanno solo read.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Gruppo SEPARATO dagli altri workflow di release: vedi macos_release.yml.
   group: ios-release-${{ github.ref }}
-  cancel-in-progress: true
+  # Una run su tag non si cancella a meta' upload (asset parziali
+  # in Release); le dispatch build-only da branch si possono
+  # invece cancellare quando ne parte una nuova sullo stesso ref.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-ios:
     name: Build IPA non firmato (sideloading)
+    # Solo read: qui girano hook nativi e plugin. Il write sta nel
+    # job publish-ios in fondo (BUILD-07).
+    permissions:
+      contents: read
     runs-on: macos-latest
 
     steps:
+      - name: Validate release tag
+        # Guard coerente tra i workflow di release: si pubblica solo da
+        # refs/tags/vX.Y.Z esatto. Un tag diverso (v1.2.3-beta, v1.2.3.4,
+        # una dispatch su un tag non-release) fa fallire la run subito,
+        # prima di build e upload: niente release parziali silenziose.
+        # Una dispatch da branch e' build-only: il job publish resta
+        # saltato e nessun job della run ha contents: write.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to build or publish."
+              exit 1
+            fi
+            echo "Exact release tag $GITHUB_REF."
+          else
+            echo "::notice::Ref $GITHUB_REF is not a release tag: build-only run, no Release upload."
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -31,7 +66,10 @@ jobs:
           # Toolchain target della migrazione: il pubspec.lock è generato con
           # questo SDK, quindi `flutter pub get --enforce-lockfile` lo richiede.
           flutter-version-file: .fvmrc
-          cache: true
+          # Niente cache SDK/pub nelle release (BUILD-08): build
+          # piu' lenta, ma nessuna cache avvelenabile da una run
+          # precedente entra in un artefatto firmato/pubblicato.
+          cache: false
 
       - name: Install Dependencies
         run: flutter pub get --enforce-lockfile
@@ -67,24 +105,64 @@ jobs:
           name: Scripta-ios-unsigned.ipa
           path: dist/Scripta-ios-unsigned.ipa
 
-      - name: Upload IPA to Release (tentativo 1)
+  publish-ios:
+    name: Publish IPA to Release
+    needs: build-ios
+    if: startsWith(github.ref, 'refs/tags/')
+    # Unico job con contents: write (BUILD-07): gira solo su un tag
+    # esatto vX.Y.Z, non esegue codice del repo ne' tool di build:
+    # scarica l'artefatto gia' costruito e lo carica in Release.
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        # Difesa in profondita': il job publish gira solo su un tag, e
+        # quel tag deve essere esattamente vX.Y.Z (stesso guard del job
+        # di build, ripetuto qui prima di qualsiasi upload).
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Ref '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to publish."
+            exit 1
+          fi
+          echo "Publishing to exact release tag $GITHUB_REF."
+
+      - name: Checkout Repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Download IPA artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Scripta-ios-unsigned.ipa
+          path: dist
+
+      - name: List downloaded artifacts
+        shell: bash
+        run: ls -lhR dist
+
+      - name: Upload to Release (tentativo 1)
         id: release_attempt_1
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: startsWith(github.ref, 'refs/tags/')
         continue-on-error: true
         with:
-          files: dist/Scripta-ios-unsigned.ipa
+          files: |
+            dist/Scripta-ios-unsigned.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Attendi prima di ritentare la pubblicazione
-        if: startsWith(github.ref, 'refs/tags/') && steps.release_attempt_1.outcome == 'failure'
+        if: steps.release_attempt_1.outcome == 'failure'
+        shell: bash
         run: sleep 15
 
-      - name: Upload IPA to Release (tentativo 2)
-        if: startsWith(github.ref, 'refs/tags/') && steps.release_attempt_1.outcome == 'failure'
+      - name: Upload to Release (tentativo 2)
+        if: steps.release_attempt_1.outcome == 'failure'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: dist/Scripta-ios-unsigned.ipa
+          files: |
+            dist/Scripta-ios-unsigned.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -6,8 +6,17 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
 
+# Regola release, coerente tra i workflow: si pubblica solo da un tag
+# esatto refs/tags/vX.Y.Z (guard "Validate release tag" in ogni job che
+# builda o pubblica). Un tag diverso fa fallire la run rumorosamente;
+# una dispatch da branch e' build-only (artefatto del job, nessun
+# upload, nessun contents: write nella run); una dispatch sul tag
+# esatto ripubblica su quel tag (retry di una release).
+# Permessi (BUILD-07): default read. contents: write e' solo del job
+# publish in fondo, che gira solo sul tag e non esegue codice di build.
+# I job che eseguono hook/plugin/tool di terzi hanno solo read.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Gruppo SEPARATO da flatpak.yml (non più condiviso): i due workflow
@@ -20,10 +29,21 @@ concurrency:
   # concurrency serve solo al suo scopo originale: evitare che DUE run di
   # QUESTO STESSO workflow sullo stesso ref si sovrappongano.
   group: android-release-${{ github.ref }}
-  cancel-in-progress: true
+  # Una run su tag non si cancella a meta' upload (asset parziali
+  # in Release); le dispatch build-only da branch si possono
+  # invece cancellare quando ne parte una nuova sullo stesso ref.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-android:
+    # Solo read anche sul tag: qui girano Gradle, plugin e hook
+    # nativi, e viene materializzato il keystore di release. Il
+    # write sta nel job publish-android in fondo (BUILD-07). Resta
+    # aperta la finestra keystore+password durante la build nello
+    # stesso job degli hook/plugin (BUILD-02): separare build e
+    # firma e' una proposta da provare, non fatta qui.
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     env:
       # Make a release build fail if android/key.properties is missing instead
@@ -31,6 +51,25 @@ jobs:
       SCRIPTA_REQUIRE_RELEASE_SIGNING: '1'
 
     steps:
+      - name: Validate release tag
+        # Guard coerente tra i workflow di release: si pubblica solo da
+        # refs/tags/vX.Y.Z esatto. Un tag diverso (v1.2.3-beta, v1.2.3.4,
+        # una dispatch su un tag non-release) fa fallire la run subito,
+        # prima di build e upload: niente release parziali silenziose.
+        # Una dispatch da branch e' build-only: il job publish resta
+        # saltato e nessun job della run ha contents: write.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to build or publish."
+              exit 1
+            fi
+            echo "Exact release tag $GITHUB_REF."
+          else
+            echo "::notice::Ref $GITHUB_REF is not a release tag: build-only run, no Release upload."
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -50,7 +89,10 @@ jobs:
           # Toolchain target della migrazione: il pubspec.lock è generato con
           # questo SDK, quindi `flutter pub get --enforce-lockfile` lo richiede.
           flutter-version-file: .fvmrc
-          cache: true
+          # Niente cache SDK/pub nelle release (BUILD-08): build
+          # piu' lenta, ma nessuna cache avvelenabile da una run
+          # precedente entra in un artefatto firmato/pubblicato.
+          cache: false
 
       - name: Install Dependencies
         run: flutter pub get --enforce-lockfile
@@ -97,6 +139,7 @@ jobs:
               echo "keyAlias=ephemeral"
               echo "keyPassword=$EPHEMERAL_PASS"
             } > android/key.properties
+            chmod 600 android/key.properties "$RUNNER_TEMP/upload-keystore.jks"
             exit 0
           fi
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
@@ -114,6 +157,7 @@ jobs:
             echo "keyAlias=$ANDROID_KEY_ALIAS"
             echo "keyPassword=$ANDROID_KEY_PASSWORD"
           } > android/key.properties
+          chmod 600 android/key.properties "$RUNNER_TEMP/upload-keystore.jks"
 
       # sqlite3 scarica le librerie precompilate durante i build hook: un
       # download corrotto farebbe fallire l'intera release, quindi si
@@ -139,6 +183,16 @@ jobs:
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Scripta-universal.apk
 
       - name: Verify release signature
+        env:
+          # Impronta SHA-256 attesa del certificato di firma, da impostare
+          # come variabile del repo (Settings > Secrets and variables >
+          # Actions > Variables). FINCHE' la variabile non e' impostata
+          # il controllo qui sotto e' solo un warning con l'impronta
+          # effettiva e BUILD-02 (secret sostituito inosservato) NON e'
+          # chiuso: e' un'azione pendente per Nicola, non un fix fatto.
+          # Formato accettato: 64 cifre esadecimali, con o senza ':'
+          # separatori, maiuscolo o minuscolo.
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER="$(find "$SDK/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
@@ -156,10 +210,34 @@ jobs:
               echo "::error::$apk is signed with the Android debug key" >&2
               exit 1
             fi
+            # Impronta attesa (BUILD-02): chiudera' il caso "secret
+            # sostituito o keystore sbagliato" che il solo controllo
+            # anti-debug non vede, una volta impostata la variabile.
+            # Solo sulle run di release vera: le run con chiave effimera
+            # hanno per definizione un'altra impronta. Nota: viene
+            # confrontato solo il PRIMO certificato stampato da
+            # apksigner; eventuali firme multiple non sono coperte.
+            if [ "$RELEASE_TAG_OK" = "true" ]; then
+              ACTUAL="$(sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' <<<"$CERTS" | head -n 1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+              EXPECTED="$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+              if [ -z "$EXPECTED" ]; then
+                echo "::warning::ANDROID_RELEASE_CERT_SHA256 variable not set: certificate fingerprint of $apk not pinned (actual: $ACTUAL)."
+              elif [[ ! "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "::error::ANDROID_RELEASE_CERT_SHA256 is not a 64-hex-digit SHA-256 fingerprint (${#EXPECTED} chars after stripping separators); fix the repo variable before tagging." >&2
+                exit 1
+              elif [ "$ACTUAL" != "$EXPECTED" ]; then
+                echo "::error::$apk certificate SHA-256 mismatch: expected $EXPECTED, got $ACTUAL" >&2
+                exit 1
+              else
+                echo "Certificate SHA-256 fingerprint matches the pinned value."
+              fi
+            fi
           done
 
       - name: Build AAB for Google Play
         if: steps.signing.outputs.release_tag_ok == 'true'
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
 
@@ -229,6 +307,19 @@ jobs:
             exit 1
           fi
 
+          # Stessa impronta attesa degli APK (BUILD-02), se configurata.
+          EXPECTED="$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -n "$EXPECTED" ]; then
+            ACTUAL="$(sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' <<<"$CERT_OUTPUT" | head -n 1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "::error::$AAB certificate SHA-256 mismatch: expected $EXPECTED, got $ACTUAL" >&2
+              exit 1
+            fi
+            echo "AAB certificate SHA-256 fingerprint matches the pinned value."
+          else
+            echo "::warning::ANDROID_RELEASE_CERT_SHA256 variable not set: AAB certificate fingerprint not pinned."
+          fi
+
           sha256sum "$AAB"
 
       - name: Upload AAB artifact
@@ -240,34 +331,94 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Artifacts to Release (tentativo 1)
+      # Gli APK passano al job publish come artefatto: la pubblicazione
+      # in Release non avviene piu' da questo job (BUILD-07). Nome fisso
+      # senza ref: i nomi artefatto non accettano '/' dei branch.
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Scripta-APKs
+          path: build/app/outputs/flutter-apk/Scripta-*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # BUILD-02: il materiale di firma non deve sopravvivere al job,
+      # nemmeno se una build o un upload falliscono. Il runner e'
+      # effimero, ma key.properties contiene le password in chiaro in un
+      # percorso noto: cancellarlo sempre riduce la finestra in cui
+      # step successivi (o un futuro step aggiunto in coda) possono
+      # leggerlo.
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f android/key.properties "$RUNNER_TEMP/upload-keystore.jks"
+
+  publish-android:
+    name: Publish Android artifacts to Release
+    needs: build-android
+    if: startsWith(github.ref, 'refs/tags/')
+    # Unico job con contents: write (BUILD-07): gira solo su un tag
+    # esatto vX.Y.Z, non esegue codice del repo ne' tool di build:
+    # scarica l'artefatto gia' costruito e lo carica in Release.
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        # Difesa in profondita': il job publish gira solo su un tag, e
+        # quel tag deve essere esattamente vX.Y.Z (stesso guard del job
+        # di build, ripetuto qui prima di qualsiasi upload).
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Ref '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to publish."
+            exit 1
+          fi
+          echo "Publishing to exact release tag $GITHUB_REF."
+
+      - name: Checkout Repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Download APK artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Scripta-APKs
+          path: dist
+
+      - name: Download AAB artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Scripta-AAB-${{ github.ref_name }}
+          path: dist
+
+      - name: List downloaded artifacts
+        shell: bash
+        run: ls -lhR dist
+
+      - name: Upload to Release (tentativo 1)
         id: release_attempt_1
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: steps.signing.outputs.release_tag_ok == 'true'
         continue-on-error: true
         with:
           files: |
-            build/app/outputs/flutter-apk/Scripta-armeabi-v7a.apk
-            build/app/outputs/flutter-apk/Scripta-arm64-v8a.apk
-            build/app/outputs/flutter-apk/Scripta-x86_64.apk
-            build/app/outputs/flutter-apk/Scripta-universal.apk
-            ${{ env.AAB_PATH }}
+            dist/*.apk
+            dist/*.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Attendi prima di ritentare la pubblicazione
-        if: steps.signing.outputs.release_tag_ok == 'true' && steps.release_attempt_1.outcome == 'failure'
+        if: steps.release_attempt_1.outcome == 'failure'
+        shell: bash
         run: sleep 15
 
-      - name: Upload Artifacts to Release (tentativo 2)
-        if: steps.signing.outputs.release_tag_ok == 'true' && steps.release_attempt_1.outcome == 'failure'
+      - name: Upload to Release (tentativo 2)
+        if: steps.release_attempt_1.outcome == 'failure'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
-            build/app/outputs/flutter-apk/Scripta-armeabi-v7a.apk
-            build/app/outputs/flutter-apk/Scripta-arm64-v8a.apk
-            build/app/outputs/flutter-apk/Scripta-x86_64.apk
-            build/app/outputs/flutter-apk/Scripta-universal.apk
-            ${{ env.AAB_PATH }}
+            dist/*.apk
+            dist/*.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

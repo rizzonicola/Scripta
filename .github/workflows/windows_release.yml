@@ -6,13 +6,25 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
 
+# Regola release, coerente tra i workflow: si pubblica solo da un tag
+# esatto refs/tags/vX.Y.Z (guard "Validate release tag" in ogni job che
+# builda o pubblica). Un tag diverso fa fallire la run rumorosamente;
+# una dispatch da branch e' build-only (artefatto del job, nessun
+# upload, nessun contents: write nella run); una dispatch sul tag
+# esatto ripubblica su quel tag (retry di una release).
+# Permessi (BUILD-07): default read. contents: write e' solo del job
+# publish in fondo, che gira solo sul tag e non esegue codice di build.
+# I job che eseguono hook/plugin/tool di terzi hanno solo read.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Gruppo SEPARATO dagli altri workflow di release: vedi macos_release.yml.
   group: windows-release-${{ github.ref }}
-  cancel-in-progress: true
+  # Una run su tag non si cancella a meta' upload (asset parziali
+  # in Release); le dispatch build-only da branch si possono
+  # invece cancellare quando ne parte una nuova sullo stesso ref.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -29,6 +41,8 @@ jobs:
   # ---------------------------------------------------------------------------
   build-windows:
     name: Build Windows ${{ matrix.name }}
+    permissions:
+      contents: read
     runs-on: ${{ matrix.runner }}
     strategy:
       # Un'architettura che fallisce non deve cancellare l'altra.
@@ -47,6 +61,25 @@ jobs:
             pe_machine: '0xAA64'
 
     steps:
+      - name: Validate release tag
+        # Guard coerente tra i workflow di release: si pubblica solo da
+        # refs/tags/vX.Y.Z esatto. Un tag diverso (v1.2.3-beta, v1.2.3.4,
+        # una dispatch su un tag non-release) fa fallire la run subito,
+        # prima di build e upload: niente release parziali silenziose.
+        # Una dispatch da branch e' build-only: il job publish resta
+        # saltato e nessun job della run ha contents: write.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to build or publish."
+              exit 1
+            fi
+            echo "Exact release tag $GITHUB_REF."
+          else
+            echo "::notice::Ref $GITHUB_REF is not a release tag: build-only run, no Release upload."
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -68,14 +101,17 @@ jobs:
           # Toolchain target della migrazione: il pubspec.lock è generato con
           # questo SDK, quindi `flutter pub get --enforce-lockfile` lo richiede.
           flutter-version-file: .fvmrc
-          cache: true
+          # Niente cache SDK/pub nelle release (BUILD-08): build
+          # piu' lenta, ma nessuna cache avvelenabile da una run
+          # precedente entra in un artefatto firmato/pubblicato.
+          cache: false
 
       # arm64: subosito/flutter-action scarica lo zip x64 dell'SDK (Dart x64,
       # sotto emulazione: produrrebbe un'app x64). Clonando il repository in
       # una PowerShell ARM64 nativa, Flutter (>= 3.44) scarica invece Dart e
       # runtime ARM64. Clone "blobless" (veloce) ma con la storia completa:
       # serve per ricavare la versione da git (un clone --depth 1 darebbe
-      # "0.0.0-unknown" e romperebbe il vincolo `flutter: >=3.27.0`).
+      # "0.0.0-unknown" e romperebbe il vincolo `flutter: >=3.50.0` del pubspec).
       - name: Setup Flutter (ARM64 nativo)
         if: matrix.name == 'arm64'
         shell: pwsh
@@ -235,6 +271,13 @@ jobs:
     name: Installer Windows ${{ matrix.name }}
     needs: build-windows
     if: ${{ !cancelled() }}
+    # Solo read: qui girano l'installer Inno Setup (verificato per hash
+    # e firma) e lo script .iss del repo. Il write sta nel job
+    # publish-windows in fondo (BUILD-07). Nota: con !cancelled()
+    # questo job parte anche se il build e' fallito (es. tag non
+    # valido), quindi ripete il guard sul tag come primo step.
+    permissions:
+      contents: read
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -242,6 +285,25 @@ jobs:
         name: [x64, arm64]
 
     steps:
+      - name: Validate release tag
+        # Guard coerente tra i workflow di release: si pubblica solo da
+        # refs/tags/vX.Y.Z esatto. Un tag diverso (v1.2.3-beta, v1.2.3.4,
+        # una dispatch su un tag non-release) fa fallire la run subito,
+        # prima di build e upload: niente release parziali silenziose.
+        # Una dispatch da branch e' build-only: il job publish resta
+        # saltato e nessun job della run ha contents: write.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to build or publish."
+              exit 1
+            fi
+            echo "Exact release tag $GITHUB_REF."
+          else
+            echo "::notice::Ref $GITHUB_REF is not a release tag: build-only run, no Release upload."
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -260,6 +322,7 @@ jobs:
         shell: bash
         run: |
           echo "::warning::Bundle ${{ matrix.name }} non disponibile (build fallito) - installer saltato."
+          echo "**Attenzione:** installer Windows ${{ matrix.name }} NON prodotto (build fallito): la release puo' uscire senza questa architettura." >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
 
       - name: Installa Inno Setup
         if: steps.download.outcome == 'success'
@@ -267,11 +330,14 @@ jobs:
         env:
           # Versione e SHA-256 dell'installer ufficiale: niente "latest" da
           # Chocolatey, così il toolchain di packaging è riproducibile.
+          # Per aggiornare: cambiare versione e SHA-256 insieme; il tag
+          # della release Inno (is-X_Y_Z) e' derivato dalla versione.
           INNO_SETUP_VERSION: '6.7.4'
           INNO_SETUP_SHA256: 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
         run: |
           $installer = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_SETUP_VERSION.exe"
-          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-$env:INNO_SETUP_VERSION.exe"
+          $releaseTag = "is-" + $env:INNO_SETUP_VERSION.Replace('.', '_')
+          $url = "https://github.com/jrsoftware/issrc/releases/download/$releaseTag/innosetup-$env:INNO_SETUP_VERSION.exe"
           Invoke-WebRequest -Uri $url -OutFile $installer
           $actual = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLowerInvariant()
           if ($actual -ne $env:INNO_SETUP_SHA256) {
@@ -322,25 +388,79 @@ jobs:
           name: Scripta-windows-${{ matrix.name }}-setup
           path: dist/Scripta-windows-${{ matrix.name }}-setup.exe
 
-      - name: Upload Installer to Release (tentativo 1)
+  publish-windows:
+    name: Publish Windows ${{ matrix.name }} installer to Release
+    needs: package-windows
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
+    # Unico job con contents: write (BUILD-07): gira solo su un tag
+    # esatto vX.Y.Z, non esegue codice del repo ne' tool di build:
+    # scarica l'artefatto gia' costruito e lo carica in Release.
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [x64, arm64]
+    steps:
+      - name: Validate release tag
+        # Difesa in profondita': il job publish gira solo su un tag, e
+        # quel tag deve essere esattamente vX.Y.Z (stesso guard del job
+        # di build, ripetuto qui prima di qualsiasi upload).
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Ref '$GITHUB_REF' is not an exact release tag (expected refs/tags/vX.Y.Z); refusing to publish."
+            exit 1
+          fi
+          echo "Publishing to exact release tag $GITHUB_REF."
+
+      - name: Checkout Repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Download installer artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Scripta-windows-${{ matrix.name }}-setup
+          path: dist
+
+      - name: Installer ${{ matrix.name }} non disponibile
+        if: steps.download.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::warning::Installer ${{ matrix.name }} non disponibile (build/packaging fallito) - pubblicazione saltata per questa architettura."
+          echo "**Attenzione:** installer Windows ${{ matrix.name }} NON pubblicato in questa release." >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
+
+      - name: List downloaded artifacts
+        if: steps.download.outcome == 'success'
+        shell: bash
+        run: ls -lhR dist
+
+      - name: Upload to Release (tentativo 1)
         id: release_attempt_1
+        if: steps.download.outcome == 'success'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: steps.download.outcome == 'success' && startsWith(github.ref, 'refs/tags/')
         continue-on-error: true
         with:
-          files: dist/Scripta-windows-${{ matrix.name }}-setup.exe
+          files: |
+            dist/Scripta-windows-${{ matrix.name }}-setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Attendi prima di ritentare la pubblicazione
-        if: steps.download.outcome == 'success' && startsWith(github.ref, 'refs/tags/') && steps.release_attempt_1.outcome == 'failure'
+        if: steps.download.outcome == 'success' && steps.release_attempt_1.outcome == 'failure'
         shell: bash
         run: sleep 15
 
-      - name: Upload Installer to Release (tentativo 2)
-        if: steps.download.outcome == 'success' && startsWith(github.ref, 'refs/tags/') && steps.release_attempt_1.outcome == 'failure'
+      - name: Upload to Release (tentativo 2)
+        if: steps.download.outcome == 'success' && steps.release_attempt_1.outcome == 'failure'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: dist/Scripta-windows-${{ matrix.name }}-setup.exe
+          files: |
+            dist/Scripta-windows-${{ matrix.name }}-setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

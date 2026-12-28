@@ -63,12 +63,44 @@ jobs:
         # avvisi restano visibili; solo warning ed errori bloccano la CI.
         run: flutter analyze --no-fatal-infos
 
-      - name: Test di importazione ed esportazione
-        run: >
-          flutter test
-          test/import_parser_test.dart
-          test/import_integration_test.dart
-          test/export_archive_test.dart
-
+      # Suite completa una volta sola: prima girava anche un sottoinsieme
+      # import/export subito prima, duplicando gli stessi test.
       - name: Suite completa
         run: flutter test
+
+  # Benchmark di performance: fuori dalla suite ordinaria (soglie
+  # dipendenti dall'hardware, su runner condivisi darebbero falsi rossi).
+  # Girano solo su workflow_dispatch esplicito di questo workflow, come
+  # segnale manuale da interpretare, non come gate di push/PR. I test
+  # live e2e restano manuali contro un server di test dedicato: nessun
+  # job CI avvia il backend (vedi README, "Build from source").
+  benchmark:
+    name: Benchmark (solo workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: SQLite (per i test che usano sqflite_common_ffi)
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Install Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Benchmark
+        run: >
+          flutter test --dart-define=RUN_BENCHMARKS=true
+          test/benchmark_math_performance_test.dart
+          test/reading_parse_benchmark_test.dart
