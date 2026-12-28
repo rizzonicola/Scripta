@@ -4,12 +4,14 @@
 
   <h1>Scripta</h1>
 
-  <p><strong>A calmer place for your notes.</strong><br />
-  Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.</p>
+  <h3>A calmer place for your notes.</h3>
+
+  <p>Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.<br />
+  <sub>No account · No telemetry · Works offline · Optional self-hosted sync</sub></p>
 
   <p>
-    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="72" /></a>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="72" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="64" /></a>
   </p>
 
   <p>
@@ -33,6 +35,10 @@
 **Scripta** is an open-source Markdown notebook built for people who want their writing to feel immediate and stay theirs. Notes open instantly, save locally, and remain fully available offline. There is no account, no feed, no telemetry — and synchronization is optional, self-hosted, and entirely under your control.
 
 Write in clean Markdown on any screen, then switch to a beautifully typeset reading view when it is time to review, study, or simply enjoy what you wrote.
+
+| 🔒 **Local-first** | 🖋️ **Markdown** | 🎨 **8 themes** | 📱 **5 platforms** |
+|:---:|:---:|:---:|:---:|
+| SQLite on your device, fully offline | Editor + typeset reading view | Dark, light and Warm Paper | Android, iOS and desktop |
 
 ---
 
@@ -111,12 +117,19 @@ Synchronization is deliberately separate from the local experience: the app neve
 ## 🚀 Download and install
 
 <p align="center">
-  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="72" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="72" /></a>
+  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="64" /></a>
 </p>
 
 <p align="center"><strong>Android:</strong> install from F-Droid, or grab the APK from GitHub Releases.<br />
 <strong>Linux, Windows, macOS and iOS:</strong> download the latest build from the <a href="https://github.com/rizzonicola/Scripta/releases/latest">Releases page</a>.</p>
+
+<p align="center">
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Linux-tarball%20%C2%B7%20Flatpak%20%C2%B7%20AppImage-0B3B3F?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Windows-x64%20%C2%B7%20ARM64-0B3B3F?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/macOS-Universal%20DMG-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for iOS" /></a>
+</p>
 
 - **Android** — install the universal APK, or pick the split APK that matches your device architecture.
 - **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, install the Flatpak bundle with `flatpak install Scripta.flatpak`, or run the AppImage (verify it against the published `.sha256` file first).
@@ -213,3 +226,12 @@ questions, security reports or anything else, write to
 Copyright © 2026 Nicola Rizzo.
 
 Scripta is free and open-source software released under the [GNU General Public License v3.0](LICENSE).
+
+<div align="center">
+
+  <img src="icons/icon.svg" alt="Scripta" width="48" height="48" />
+
+  <p><sub><strong>Scripta</strong> — your notes, your device.<br />
+  <a href="#scripta">Back to top</a> · <a href="https://f-droid.org/packages/cc.poppi.scripta/">F-Droid</a> · <a href="https://github.com/rizzonicola/Scripta/releases/latest">Releases</a> · <a href="PRIVACY.md">Privacy</a></sub></p>
+
+</div>
