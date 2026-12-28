@@ -71,12 +71,12 @@ jobs:
           fi
 
       - name: Checkout Repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Java
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           # AGP 9.3.1 ships a lint that calls Java 21's List.removeLast();
@@ -324,7 +324,7 @@ jobs:
 
       - name: Upload AAB artifact
         if: steps.signing.outputs.release_tag_ok == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Scripta-AAB-${{ github.ref_name }}
           path: ${{ env.AAB_PATH }}
@@ -335,7 +335,7 @@ jobs:
       # in Release non avviene piu' da questo job (BUILD-07). Nome fisso
       # senza ref: i nomi artefatto non accettano '/' dei branch.
       - name: Upload APK artifacts
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Scripta-APKs
           path: build/app/outputs/flutter-apk/Scripta-*.apk
@@ -377,18 +377,18 @@ jobs:
           echo "Publishing to exact release tag $GITHUB_REF."
 
       - name: Checkout Repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Download APK artifacts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Scripta-APKs
           path: dist
 
       - name: Download AAB artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Scripta-AAB-${{ github.ref_name }}
           path: dist

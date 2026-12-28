@@ -57,25 +57,25 @@ dependencies:
   # (via sqlite3 nativo) su desktop (Linux/Windows/macOS). Nessun code-gen
   # richiesto (a differenza di Drift/Moor), il che rende lo schema in
   # lib/core/database/app_database.dart puro SQL leggibile e diffabile.
-  sqflite: ^2.4.6
-  sqflite_common_ffi: ^2.4.7
+  sqflite: ^2.4.8
+  sqflite_common_ffi: ^2.4.8
   path: ^1.9.0
 
   # Utilities
-  uuid: ^4.4.0
+  uuid: ^4.7.0
   url_launcher: ^6.3.0
   archive: ^4.7.1
-  path_provider: ^2.1.6
-  file_picker: ^13.4.1
+  path_provider: ^2.1.7
+  file_picker: ^13.6.3
   # Android Storage Access Framework: l'import da cartella deve attraversare
   # l'albero tramite URI e leggere i file via ContentResolver. Il percorso
   # restituito da file_picker, passato a dart:io, è visibile come vuoto sotto
   # lo scoped storage di Android 11+ (targetSdk 37): vedi import_service.dart.
   saf: ^2.1.2
   flutter_secure_storage: ^11.0.0
-  http: ^1.6.0
+  http: ^1.7.0
   # Drag & drop di file/cartelle sulle finestre desktop (Linux/macOS/Windows).
-  desktop_drop: ^0.8.0
+  desktop_drop: ^0.8.4
   # Visualizzatore PDF degli allegati (PDFium nativo). Confinato in UN solo
   # file (lib/features/attachments/presentation/pdf_viewer_impl.dart) così da
   # poter essere sostituito da uno stub in una variante senza binari
@@ -84,7 +84,7 @@ dependencies:
   pdfrx: ^3.2.0
   # SHA-256 dei file allegati (identità del contenuto, verifica dei
   # download, dedupe nello store locale). Calcolato in un isolate.
-  crypto: ^3.0.7
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:
