@@ -67,6 +67,7 @@ class NoteRow {
     bool? isFavorite,
     bool? isPinned,
     int? orderIndex,
+    int? createdAt,
     int? updatedAt,
     Object? deletedAt = _unset,
   }) {
@@ -80,7 +81,7 @@ class NoteRow {
       isFavorite: isFavorite ?? this.isFavorite,
       isPinned: isPinned ?? this.isPinned,
       orderIndex: orderIndex ?? this.orderIndex,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: identical(deletedAt, _unset)
           ? this.deletedAt

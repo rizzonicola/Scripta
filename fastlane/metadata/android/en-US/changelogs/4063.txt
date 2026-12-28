@@ -1,0 +1,4 @@
+Version 1.3.6.
+
+- Fixed sync getting stuck on legacy notes or folders with an invalid timestamp: they are now repaired locally and retried.
+- Fixed attachment uploads retrying forever when the server permanently rejects them (422): they are now marked as rejected.

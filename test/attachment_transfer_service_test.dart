@@ -345,6 +345,15 @@ void main() {
     expect(svc.progress.value['a']?.error, TransferError.rejected);
   });
 
+  test('422 invalid_size: upload_state = 2 (rifiutato, non ritentato)',
+      () async {
+    await addLocal('a', _pdf(100));
+    api.createError = BlobApiException('size', 422, code: 'invalid_size');
+    await svc.pump();
+    expect((await dao.getById('a'))!.uploadState, 2);
+    expect(svc.progress.value['a']?.error, TransferError.rejected);
+  });
+
   test('quota esaurita: callback, nessuna modifica di stato', () async {
     await addLocal('a', _pdf(100));
     api.createError = BlobApiException('q', 409, code: 'quota_exceeded');

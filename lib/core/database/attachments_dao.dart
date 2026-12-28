@@ -78,6 +78,7 @@ class AttachmentRow {
     Object? folderId = _unset,
     bool? isFavorite,
     bool? isPinned,
+    int? createdAt,
     int? updatedAt,
     Object? deletedAt = _unset,
     int? uploadState,
@@ -94,7 +95,7 @@ class AttachmentRow {
       sha256: sha256,
       isFavorite: isFavorite ?? this.isFavorite,
       isPinned: isPinned ?? this.isPinned,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: identical(deletedAt, _unset)
           ? this.deletedAt

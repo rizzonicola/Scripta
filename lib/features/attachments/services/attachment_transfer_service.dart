@@ -481,7 +481,10 @@ class AttachmentTransferService {
     final status = e.statusCode;
     if (code == 'quota_exceeded') return const _QuotaPause();
     if (code == 'upload_not_found') return const _RestartSession();
-    if (status == 413 || status == 415 || code == 'checksum_mismatch') {
+    if (status == 413 ||
+        status == 415 ||
+        status == 422 ||
+        code == 'checksum_mismatch') {
       return const _PermanentFailure();
     }
     if (code == 'attachments_disabled') {

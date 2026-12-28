@@ -466,6 +466,94 @@ void main() {
     });
   });
 
+  group('422 invalid_updated_at', () {
+    test(
+      'ripara il timestamp locale e riprova, senza perdere la nota',
+      () async {
+        final dao = NotesDao();
+        await dao.upsert(_note('legacy', 'contenuto', updatedAt: 0));
+
+        final server = _Server()
+          ..syncScript.add(
+            _Reply(
+              422,
+              body: json.encode({
+                'error': 'record non validi',
+                'rejected': [
+                  {
+                    'kind': 'note',
+                    'id': 'legacy',
+                    'reason': 'invalid_updated_at',
+                  },
+                ],
+              }),
+            ),
+          );
+        final h = harness(server);
+
+        expect(await h.login(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(server.syncCalls, 2, reason: 'primo 422 + retry riparato');
+        final repaired = (await dao.getById('legacy'))!;
+        expect(repaired.content, 'contenuto');
+        expect(repaired.updatedAt, greaterThan(0));
+        expect(await dao.listDirty(), isEmpty);
+      },
+    );
+
+    test(
+      'tombstone allegato con deleted_at invalido: riparato e riprovato',
+      () async {
+        final dao = AttachmentsDao();
+        await dao.insert(
+          const AttachmentRow(
+            id: 'a-tomb',
+            name: 'doc.pdf',
+            folderId: null,
+            kind: 'pdf',
+            mime: 'application/pdf',
+            sizeBytes: 100,
+            sha256:
+                '0000000000000000000000000000000000000000000000000000000000000000',
+            isFavorite: false,
+            isPinned: false,
+            createdAt: 1,
+            updatedAt: 1000,
+            deletedAt: 0,
+            uploadState: 0,
+          ),
+        );
+
+        final server = _Server()
+          ..syncScript.add(
+            _Reply(
+              422,
+              body: json.encode({
+                'error': 'record non validi',
+                'rejected': [
+                  {
+                    'kind': 'attachment',
+                    'id': 'a-tomb',
+                    'reason': 'invalid_updated_at',
+                  },
+                ],
+              }),
+            ),
+          );
+        final h = harness(server);
+
+        expect(await h.login(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(server.syncCalls, 2, reason: 'primo 422 + retry riparato');
+        final repaired = (await dao.getById('a-tomb'))!;
+        expect(repaired.deletedAt, greaterThan(0));
+        expect(repaired.updatedAt, greaterThan(0));
+      },
+    );
+  });
+
   group('422 invalid_folder_id (contratto §7.4)', () {
     test('l\'allegato passa alla radice anche se la cartella locale '
         'esiste ancora', () async {

@@ -2847,8 +2847,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     for (final r in rejected.where((r) => r.reason != 'invalid_id')) {
       if (r.kind == 'note') {
         final row = await _notesDao.getById(r.id);
-        final folderId = row?.folderId;
-        if (row == null || folderId == null) continue;
+        if (row == null) continue;
+        if (r.reason == 'invalid_updated_at' ||
+            r.reason == 'invalid_created_at') {
+          // Riga legacy/importata con timestamp non valido: il server non
+          // la promuove più a "adesso", quindi la riparazione è locale.
+          await _notesDao.upsert(
+            row.copyWith(
+              createdAt: row.createdAt <= 0 ? now : row.createdAt,
+              updatedAt: now,
+              deletedAt: (row.deletedAt != null && row.deletedAt! <= 0)
+                  ? now
+                  : row.deletedAt,
+            ),
+          );
+          continue;
+        }
+        final folderId = row.folderId;
+        if (folderId == null) continue;
         // Se la cartella esiste ancora (magari appena riparata in questa
         // stessa passata), il riferimento è valido: spostare la nota alla
         // radice perderebbe un'associazione che il retry può salvare.
@@ -2860,8 +2876,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         await _repairRejectedAttachment(r, now);
       } else if (r.kind == 'folder') {
         final row = await _foldersDao.getById(r.id);
-        final parentId = row?.parentId;
-        if (row == null || parentId == null) continue;
+        if (row == null) continue;
+        if (r.reason == 'invalid_updated_at') {
+          await _foldersDao.upsert(
+            row.copyWith(
+              updatedAt: now,
+              deletedAt: (row.deletedAt != null && row.deletedAt! <= 0)
+                  ? now
+                  : row.deletedAt,
+            ),
+          );
+          continue;
+        }
+        final parentId = row.parentId;
+        if (parentId == null) continue;
         final parent = await _foldersDao.getById(parentId);
         if (parent == null || parent.deletedAt != null) {
           await _foldersDao.upsert(
@@ -2880,6 +2908,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final row = await _attachmentsDao.getById(r.id);
     if (row == null) return;
     switch (r.reason) {
+      case 'invalid_updated_at':
+      case 'invalid_created_at':
+        // Come nota/cartella: timestamp legacy riparato localmente. Senza,
+        // un tombstone con deleted_at invalido verrebbe ripushate a ogni
+        // sync (i tombstone entrano sempre nel push) bloccando il batch.
+        await _attachmentsDao.update(
+          row.copyWith(
+            createdAt: row.createdAt <= 0 ? now : row.createdAt,
+            updatedAt: now,
+            deletedAt: (row.deletedAt != null && row.deletedAt! <= 0)
+                ? now
+                : row.deletedAt,
+          ),
+        );
       case 'blob_missing':
         final hasFile = await _ref
             .read(attachmentStoreProvider)
