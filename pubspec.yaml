@@ -21,7 +21,7 @@ dependencies:
   # Versioni esatte: le release frequenti possono cambiare l'aspetto; si
   # aggiornano solo deliberatamente, con controllo visivo manuale
   # dell'app prima/dopo (non esistono golden test che lo facciano in
-  # automatico). Dependabot li ignora apposta: vedi .github/dependabot.yml.
+  # automatico).
   material_ui: 1.11.1
   cupertino_ui: 1.0.0
   intl: ^0.20.3
