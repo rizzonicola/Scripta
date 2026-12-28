@@ -14,19 +14,7 @@
     <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="64" /></a>
   </p>
 
-  <p>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/github/v/release/rizzonicola/Scripta?style=flat-square&color=00806E" alt="Latest release" /></a>
-    <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50.3-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50.3" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="GPLv3 license" /></a>
-  </p>
 
-  <p>
-    <a href="#-screenshots">Screenshots</a> ·
-    <a href="#-why-scripta">Why Scripta</a> ·
-    <a href="#-download-and-install">Download</a> ·
-    <a href="#-optional-self-hosted-sync">Sync</a> ·
-    <a href="#-privacy-and-contact">Privacy</a>
-  </p>
 
 </div>
 
@@ -45,11 +33,10 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 ## 📸 Screenshots
 
 <p align="center">
-  <a href="assets/readme/desktop-reading.webp"><img src="assets/readme/desktop-reading.webp" width="49%" alt="Desktop reading view with folders, note list, formatted Markdown and outline" /></a>
-  <a href="assets/readme/desktop-editor.webp"><img src="assets/readme/desktop-editor.webp" width="49%" alt="Desktop Markdown editor in the Warm Paper theme" /></a>
+  <a href="assets/readme/desktop-reading.webp"><img src="assets/readme/desktop-reading.webp" width="92%" alt="Desktop reading view with folders, note list, formatted Markdown and outline" /></a>
 </p>
 
-<p align="center"><sub>Desktop: the formatted reading view and the Markdown editor.</sub></p>
+<p align="center"><sub>Desktop: folders, note list and the formatted reading view.</sub></p>
 
 <p align="center">
   <a href="docs/screenshots/framed/1.png"><img src="docs/screenshots/framed/1.png" width="23%" alt="Your notes. Your device." /></a>
@@ -59,16 +46,6 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 </p>
 
 <p align="center"><sub>Android: local-first notes, the reading view and eight color themes. <a href="docs/screenshots/framed">See all screenshots</a> · <a href="docs/screenshots/unframed">Unframed originals</a></sub></p>
-
----
-
-## ✨ Why Scripta
-
-| 🔒 Your words, your device | 🖋️ Markdown without the friction |
-|:---|:---|
-| Everything is stored locally in SQLite and works offline. No account is required, and there is no analytics, advertising or Google Play Services. | A focused editor with a smart toolbar, formatting shortcuts and a rendered reading view that makes long notes a pleasure to revisit. |
-| **📱 One app, every screen** | **🔄 Sync only if you want it** |
-| A three-pane desktop workspace, a comfortable tablet layout and a single-pane mobile experience — all from the same native Flutter codebase. | Connect Scripta to your own [self-hosted server](https://github.com/rizzonicola/Scripta-backend) for multi-device sync. No hosted service, no lock-in. |
 
 ---
 
@@ -100,20 +77,6 @@ Synchronization is deliberately separate from the local experience: the app neve
 
 ---
 
-## 💻 Supported platforms
-
-| Platform | Packages |
-|:---|:---|
-| **Android** | Universal APK and split APKs |
-| **Linux** | x64 tarball, Flatpak bundle and AppImage |
-| **Windows** | x64 and ARM64 installers |
-| **macOS** | Universal DMG (Intel and Apple Silicon) |
-| **iOS** | Unsigned IPA for sideloading |
-
-> **Android / F-Droid:** Scripta is available on [F-Droid](https://f-droid.org/packages/cc.poppi.scripta/), or download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest). Note that the F-Droid build is signed by F-Droid, so it cannot update a GitHub-signed APK in place (and vice versa): export your notes first if you switch.
-
----
-
 ## 🚀 Download and install
 
 <p align="center">
@@ -130,6 +93,8 @@ Synchronization is deliberately separate from the local experience: the app neve
   <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/macOS-Universal%20DMG-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" /></a>
   <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-0B3B3F?style=for-the-badge&logo=apple&logoColor=white" alt="Download for iOS" /></a>
 </p>
+
+> **Android / F-Droid:** Scripta is available on [F-Droid](https://f-droid.org/packages/cc.poppi.scripta/), or download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest). Note that the F-Droid build is signed by F-Droid, so it cannot update a GitHub-signed APK in place (and vice versa): export your notes first if you switch.
 
 - **Android** — install the universal APK, or pick the split APK that matches your device architecture.
 - **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, install the Flatpak bundle with `flatpak install Scripta.flatpak`, or run the AppImage (verify it against the published `.sha256` file first).
@@ -175,7 +140,9 @@ Performance benchmarks are opt-in (their thresholds are hardware-dependent) and 
 
 ## ⌨️ Keyboard shortcuts
 
-Available on Linux, Windows and macOS. On macOS, use `Cmd` instead of `Ctrl`.
+<details>
+<summary>Full shortcut list (Linux, Windows and macOS — on macOS use <code>Cmd</code> instead of <code>Ctrl</code>)</summary>
+
 
 | Action | Shortcut |
 |:---|:---|
@@ -192,14 +159,13 @@ Available on Linux, Windows and macOS. On macOS, use `Cmd` instead of `Ctrl`.
 
 Right-click a note, a folder (or use its `...` button), *All notes*, or any empty area of the sidebar or note list to open the matching context menu.
 
+</details>
+
 ---
 
 ## 🧱 Built with
 
-- [Flutter](https://flutter.dev) with [Riverpod](https://riverpod.dev) for the interface and state.
-- SQLite (WAL mode) for fast, reliable local storage.
-- [flutter_md](https://pub.dev/packages/flutter_md) and [flutter_math_fork](https://pub.dev/packages/flutter_math_fork) for Markdown and LaTeX rendering.
-- [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both licensed under the SIL Open Font License.
+[Flutter](https://flutter.dev) and [Riverpod](https://riverpod.dev), SQLite (WAL mode), [flutter_md](https://pub.dev/packages/flutter_md) and [flutter_math_fork](https://pub.dev/packages/flutter_math_fork) for Markdown and LaTeX, [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (SIL Open Font License).
 
 ---
 
