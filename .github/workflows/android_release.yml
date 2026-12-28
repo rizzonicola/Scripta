@@ -79,7 +79,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
-          # AGP 9.3.1 ships a lint that calls Java 21's List.removeLast();
+          # AGP 9.x ships a lint that calls Java 21's List.removeLast();
           # running it on JDK 17 makes lintVitalAnalyzeRelease crash.
           java-version: '21'
 

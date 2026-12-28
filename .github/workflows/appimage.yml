@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Existing release tag to build (for example v1.3.3); upload only happens when dispatched on that tag ref'
+        description: 'Existing release tag to build (for example v1.3.5); upload only happens when dispatched on that tag ref'
         required: true
         type: string
 
