@@ -40,6 +40,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'Are you sure you want to delete this folder and its subfolders?';
 
   @override
+  String deleteFolderConfirmationWithCounts(
+    String name,
+    int notes,
+    int attachments,
+  ) {
+    return 'Delete “$name”? $notes notes and $attachments attachments in this folder and its subfolders will also be deleted on this and your other devices. This cannot be undone.';
+  }
+
+  @override
   String get cancel => 'Cancel';
 
   @override
@@ -423,6 +432,44 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncFailed => 'Synchronization failed (check connection)';
+
+  @override
+  String get loginSuccess => 'Signed in';
+
+  @override
+  String get accountSwitchWipeTitle => 'Delete local data and sign in?';
+
+  @override
+  String accountSwitchWipeMessage(
+    int notes,
+    int folders,
+    int attachments,
+    int unsynced,
+  ) {
+    return 'Signing in with a different account or server will delete $notes notes, $folders folders and $attachments attachments from this device. $unsynced unsynced changes would be lost permanently. Cancel to keep everything as it is.';
+  }
+
+  @override
+  String get accountSwitchWipeAction => 'Delete and sign in';
+
+  @override
+  String get loginCancelledLocalDataKept =>
+      'Sign-in cancelled: local data kept.';
+
+  @override
+  String get fullResyncConfirmTitle =>
+      'Server archive much smaller than local data';
+
+  @override
+  String fullResyncConfirmMessage(int notes, int folders, int attachments) {
+    return 'The server reports a much smaller archive than this device. Applying it would delete $notes notes, $folders folders and $attachments attachments from this device. Sync is paused and local data is kept until you decide.';
+  }
+
+  @override
+  String get fullResyncAcceptAction => 'Apply and delete';
+
+  @override
+  String get fullResyncKeepLocalAction => 'Keep local data';
 
   @override
   String get syncErrorConnection => 'Unable to connect to the server';

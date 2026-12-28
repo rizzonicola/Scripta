@@ -149,8 +149,11 @@ typedef _LocalFolderMeta = ({
 /// Soft-delete delle note del sottoalbero durante una cascade. DEVE usare la
 /// [Transaction] ricevuta, così note e cartelle diventano tombstone nello
 /// stesso commit.
-typedef DeleteNotesInFolders =
-    Future<void> Function(Transaction txn, List<String> folderIds, int now);
+typedef DeleteNotesInFolders = Future<void> Function(
+  Transaction txn,
+  List<String> folderIds,
+  int now,
+);
 
 /// Data Access Object per le cartelle. Ogni mutazione locale imposta
 /// `updated_at` (LWW) e `dirty = 1` (cosa inviare al server); le righe
@@ -250,6 +253,12 @@ class FoldersDao {
   /// diventano pulite. `isExpanded` e `orderIndex` non fanno parte del DTO
   /// della riga e vengono sempre preservati qui; `orderIndex` è sincronizzato
   /// separatamente tramite `OrderingPush`.
+  /// DATA-02 (residuo dichiarato): a differenza delle note, qui NON si crea
+  /// una copia di conflitto quando una rinomina/spostamento locale sporco
+  /// perde contro un remoto più recente: duplicare una cartella trascinerebbe
+  /// con sé l'intero sottoalbero e le note che la referenziano, quindi non è
+  /// un'operazione banale né sicura senza una decisione di prodotto. Il nome/
+  /// genitore locale perdente resta l'unico dato non preservato.
   /// Stesso schema di costo: letture raggruppate per blocco di id + un solo
   /// batch di scritture.
   Future<void> applyRemoteLWWBatch(List<FolderRow> remotes) async {
@@ -371,15 +380,32 @@ class FoldersDao {
     await deleteByIds(db, 'folders', stale, onlyClean: true);
   }
 
-  /// Spezza gli eventuali cicli presenti nelle cartelle ATTIVE, azzerando un
-  /// solo `parent_id` per ciclo. Un ciclo non è raggiungibile da una radice:
-  /// le cartelle che ne fanno parte sparirebbero dall'albero, pur restando
-  /// nel DB. La riga distaccata viene marcata `dirty` così il prossimo push
-  /// propaga la riparazione anche al server; `updated_at` viene aggiornato
-  /// perché è una modifica locale da vincere in LWW.
+  /// Ripara i riferimenti strutturali che renderebbero dati invisibili
+  /// (DATA-16/STAB-18), in un'unica transazione:
+  ///  - cicli fra cartelle ATTIVE: azzera un solo `parent_id` per ciclo (un
+  ///    ciclo non è raggiungibile da una radice e sparirebbe dall'albero);
+  ///  - cartelle attive ORFANE (genitore inesistente o tombstone): ricollocate
+  ///    in radice invece di sparire dalla sidebar col loro sottoalbero;
+  ///  - note/allegati attivi con `folder_id` pendente (cartella inesistente o
+  ///    tombstone): ricollocati in radice, contenuto intatto.
+  /// Ogni riga riparata viene marcata `dirty` con `updated_at = now`, così il
+  /// prossimo push propaga la riparazione anche al server. Il nome resta
+  /// `repairCycles` per compatibilità con i chiamanti esistenti.
   Future<void> repairCycles(int now) async {
     final db = await _db;
     await db.transaction((txn) async {
+      // Note/allegati con cartella pendente: radice, mai cancellazione.
+      for (final table in const ['notes', 'attachments']) {
+        await txn.rawUpdate(
+          'UPDATE $table SET folder_id = NULL, updated_at = ?, dirty = 1 '
+          'WHERE deleted_at IS NULL AND folder_id IS NOT NULL '
+          'AND NOT EXISTS (SELECT 1 FROM folders '
+          'WHERE folders.id = $table.folder_id '
+          'AND folders.deleted_at IS NULL)',
+          [now],
+        );
+      }
+
       final rows = await txn.query(
         'folders',
         columns: ['id', 'parent_id'],
@@ -387,12 +413,28 @@ class FoldersDao {
       );
       if (rows.isEmpty) return;
 
+      final activeIds = <String>{
+        for (final row in await txn.query(
+          'folders',
+          columns: ['id'],
+          where: 'deleted_at IS NULL',
+        ))
+          row['id'] as String,
+      };
+
       final parents = <String, String>{};
+      final orphans = <String>{};
       for (final row in rows) {
-        parents[row['id'] as String] = row['parent_id'] as String;
+        final id = row['id'] as String;
+        final parent = row['parent_id'] as String;
+        if (activeIds.contains(parent)) {
+          parents[id] = parent;
+        } else {
+          orphans.add(id);
+        }
       }
       final done = <String>{};
-      final detach = <String>{};
+      final detach = <String>{...orphans};
       for (final start in parents.keys.toList()) {
         if (done.contains(start)) continue;
         final path = <String>[];
@@ -513,21 +555,32 @@ class FoldersDao {
       );
       if (rows.isEmpty) return;
 
+      // DATA-21: abort, non replace — un nuovo id già esistente annulla la
+      // transazione invece di sovrascrivere in silenzio quella cartella.
       await txn.insert('folders', {
         ...rows.first,
         'id': newId,
         'dirty': 1,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }, conflictAlgorithm: ConflictAlgorithm.abort);
+      // DATA-21: rimappa TUTTI i riferimenti al vecchio id — figli, note e
+      // allegati, attivi E tombstone. Lasciare indietro tombstone/allegati
+      // produceva riferimenti pendenti e riparazioni distruttive al giro dopo.
       await txn.update(
         'folders',
         {'parent_id': newId, 'updated_at': now, 'dirty': 1},
-        where: 'parent_id = ? AND deleted_at IS NULL',
+        where: 'parent_id = ?',
         whereArgs: [oldId],
       );
       await txn.update(
         'notes',
         {'folder_id': newId, 'updated_at': now, 'dirty': 1},
-        where: 'folder_id = ? AND deleted_at IS NULL',
+        where: 'folder_id = ?',
+        whereArgs: [oldId],
+      );
+      await txn.update(
+        'attachments',
+        {'folder_id': newId, 'updated_at': now, 'dirty': 1},
+        where: 'folder_id = ?',
         whereArgs: [oldId],
       );
       await txn.delete('folders', where: 'id = ?', whereArgs: [oldId]);

@@ -40,7 +40,12 @@ class _DesktopFileDropRegionState extends State<DesktopFileDropRegion> {
       onDragDone: (details) {
         _setDragging(false);
         ExternalOpenService.instance.addPaths(
-          details.files.map((file) => file.path),
+          // Tetto anche alla sorgente (ATT-05): il processor applica i
+          // propri limiti cumulativi, qui si evita di materializzare una
+          // lista illimitata da un drop anomalo.
+          details.files
+              .take(ExternalOpenService.maxPathsPerRequest)
+              .map((file) => file.path),
           source: ExternalOpenSource.dragDrop,
         );
       },

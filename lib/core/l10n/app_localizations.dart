@@ -152,6 +152,16 @@ abstract class AppLocalizations {
   /// **'Are you sure you want to delete this folder and its subfolders?'**
   String get deleteFolderConfirmation;
 
+  /// No description provided for @deleteFolderConfirmationWithCounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{name}”? {notes} notes and {attachments} attachments in this folder and its subfolders will also be deleted on this and your other devices. This cannot be undone.'**
+  String deleteFolderConfirmationWithCounts(
+    String name,
+    int notes,
+    int attachments,
+  );
+
   /// No description provided for @cancel.
   ///
   /// In en, this message translates to:
@@ -883,6 +893,65 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Synchronization failed (check connection)'**
   String get syncFailed;
+
+  /// No description provided for @loginSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in'**
+  String get loginSuccess;
+
+  /// No description provided for @accountSwitchWipeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete local data and sign in?'**
+  String get accountSwitchWipeTitle;
+
+  /// No description provided for @accountSwitchWipeMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing in with a different account or server will delete {notes} notes, {folders} folders and {attachments} attachments from this device. {unsynced} unsynced changes would be lost permanently. Cancel to keep everything as it is.'**
+  String accountSwitchWipeMessage(
+    int notes,
+    int folders,
+    int attachments,
+    int unsynced,
+  );
+
+  /// No description provided for @accountSwitchWipeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete and sign in'**
+  String get accountSwitchWipeAction;
+
+  /// No description provided for @loginCancelledLocalDataKept.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in cancelled: local data kept.'**
+  String get loginCancelledLocalDataKept;
+
+  /// No description provided for @fullResyncConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Server archive much smaller than local data'**
+  String get fullResyncConfirmTitle;
+
+  /// No description provided for @fullResyncConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server reports a much smaller archive than this device. Applying it would delete {notes} notes, {folders} folders and {attachments} attachments from this device. Sync is paused and local data is kept until you decide.'**
+  String fullResyncConfirmMessage(int notes, int folders, int attachments);
+
+  /// No description provided for @fullResyncAcceptAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply and delete'**
+  String get fullResyncAcceptAction;
+
+  /// No description provided for @fullResyncKeepLocalAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep local data'**
+  String get fullResyncKeepLocalAction;
 
   /// No description provided for @syncErrorConnection.
   ///

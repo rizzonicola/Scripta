@@ -3,7 +3,7 @@
 // completion, download pieno e Range, isolamento fra utenti, errori 413/415/
 // 422/429. Saltato di default; si abilita con:
 //   LIVE_BACKEND_URL=http://127.0.0.1:18090 LIVE_USER=alice \
-//   LIVE_PASS='Passw0rd_alice!' LIVE_USER2=bob LIVE_PASS2='Passw0rd_bob!' \
+//   LIVE_PASS='<password utente 1>' LIVE_USER2=bob LIVE_PASS2='<password utente 2>' \
 //   flutter test test/live_blob_protocol_e2e_test.dart
 import 'dart:convert';
 import 'dart:io';
@@ -24,10 +24,20 @@ void main() {
   final baseUrl = env['LIVE_BACKEND_URL'];
   final user = env['LIVE_USER'];
   final pass = env['LIVE_PASS'];
-  final user2 = env['LIVE_USER2'] ?? 'bob';
-  final pass2 = env['LIVE_PASS2'] ?? 'Passw0rd_bob!';
-  final skip = baseUrl == null || user == null || pass == null
-      ? 'server reale non configurato (LIVE_BACKEND_URL/LIVE_USER/LIVE_PASS)'
+  final user2 = env['LIVE_USER2'];
+  final pass2 = env['LIVE_PASS2'];
+  // TEST-07: nessuna credenziale di default. Se manca anche una sola
+  // variabile (incluso il secondo utente, per l'isolamento fra utenti) il
+  // test si salta esplicitamente invece di provare credenziali note contro
+  // il server indicato.
+  final skip =
+      baseUrl == null ||
+          user == null ||
+          pass == null ||
+          user2 == null ||
+          pass2 == null
+      ? 'server reale non configurato: servono LIVE_BACKEND_URL, LIVE_USER, '
+            'LIVE_PASS, LIVE_USER2, LIVE_PASS2 (nessun default)'
       : false;
 
   late SyncApiService sync;
@@ -51,8 +61,8 @@ void main() {
     )).token;
     token2 = (await sync.login(
       baseUrl: baseUrl,
-      username: user2,
-      password: pass2,
+      username: user2!,
+      password: pass2!,
     )).token;
 
     // PDF valido (firma nei primi 1024 byte) riempito oltre 1 MiB: serve per

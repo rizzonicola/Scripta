@@ -59,10 +59,47 @@ class ExternalOpenService {
       Platform.isMacOS || Platform.isAndroid;
 
   static final RegExp _windowsDrivePath = RegExp(r'^[A-Za-z]:[\\/]');
+  static final RegExp _uriScheme = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*):');
+
+  /// Schemi URI da rifiutare anche senza `//` (R-12). Uno schema sconosciuto
+  /// senza `//` (es. `nota:1.md`, nome POSIX legittimo, o `C:nota.md`
+  /// drive-relative) è trattato come percorso relativo: al massimo il file
+  /// non esiste, nessun handler viene mai invocato.
+  static const Set<String> _rejectedSchemes = {
+    'http',
+    'https',
+    'ftp',
+    'content',
+    'javascript',
+    'data',
+    'blob',
+    'about',
+    'mailto',
+    'tel',
+    'sms',
+    'geo',
+    'market',
+    'intent',
+  };
+
+  /// Percorsi massimi accettati per singola richiesta (ATT-05/14): oltre,
+  /// l'eccesso viene scartato invece di accodare lavoro illimitato.
+  static const int maxPathsPerRequest = 5000;
+
+  /// Richieste in attesa massime prima che l'interfaccia si colleghi.
+  static const int maxPendingRequests = 32;
 
   /// Accetta un percorso nativo oppure un URI `file://` (Linux e macOS
   /// passano i file aperti come URI, anche quando contengono spazi o caratteri
   /// percent-encoded). Restituisce `null` per valori vuoti o non-file.
+  ///
+  /// Schemi diversi da `file:` (es. `https://…` passato da un gestore `%U`)
+  /// vengono rifiutati invece di essere trattati come percorsi relativi, e
+  /// un URI `file://host/…` con host non locale viene rifiutato: su Windows
+  /// diventerebbe un percorso UNC con possibile accesso SMB verso un host
+  /// arbitrario (ATT-14). Un percorso UNC esplicito `\\server\share` resta
+  /// accettato: è così che Explorer consegna un file trascinato da una
+  /// condivisione già montata dall'utente.
   static String? normalizeOpenTarget(String raw) {
     var value = raw.trim();
     if (value.length >= 2 &&
@@ -71,6 +108,9 @@ class ExternalOpenService {
       value = value.substring(1, value.length - 1).trim();
     }
     if (value.isEmpty) return null;
+    // Caratteri di controllo in un percorso: mai legittimi, spesso un
+    // tentativo di confondere log/UI.
+    if (value.runes.any((r) => r < 0x20 || r == 0x7F)) return null;
 
     // Su Windows `C:\...` e `\\server\share` non sono URI: vanno restituiti
     // prima di `Uri.tryParse`, che li interpreterebbe come schemi.
@@ -78,12 +118,25 @@ class ExternalOpenService {
       return value;
     }
 
-    if (value.startsWith('file:')) {
+    if (value.toLowerCase().startsWith('file:')) {
       try {
-        return Uri.parse(value).toFilePath();
+        final uri = Uri.parse(value);
+        final host = uri.host.toLowerCase();
+        if (host.isNotEmpty && host != 'localhost') return null;
+        // `localhost` è locale, ma va rimosso prima della conversione:
+        // fuori da Windows `Uri.toFilePath` rifiuta qualunque authority,
+        // mentre su Windows produrrebbe un percorso UNC `\\localhost\...`
+        // invece del percorso locale equivalente a `file:///…`.
+        return (host == 'localhost' ? uri.replace(host: '') : uri).toFilePath();
       } catch (_) {
         return null;
       }
+    }
+    final scheme = _uriScheme.firstMatch(value)?.group(1)?.toLowerCase();
+    if (scheme != null &&
+        (_rejectedSchemes.contains(scheme) ||
+            value.substring(scheme.length + 1).startsWith('//'))) {
+      return null;
     }
 
     return value;
@@ -148,6 +201,7 @@ class ExternalOpenService {
 
     final targets = <String>[];
     for (final raw in rawPaths) {
+      if (targets.length >= maxPathsPerRequest) break;
       final path = normalizeOpenTarget(raw);
       if (path != null) targets.add(path);
     }
@@ -158,6 +212,9 @@ class ExternalOpenService {
 
   void _deliver(ExternalOpenRequest request) {
     if (_listeners.isEmpty) {
+      // Coda limitata (ATT-14): richieste a raffica prima dell'avvio UI non
+      // devono accumulare picker e lavoro senza tetto.
+      if (_pending.length >= maxPendingRequests) return;
       _pending.add(request);
       return;
     }

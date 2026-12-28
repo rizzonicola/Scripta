@@ -10,7 +10,7 @@ Caratteristiche:
 - Importazione di una cartella di file Markdown su Android tramite Storage Access Framework
 - Temi chiaro e scuro, diverse palette di colori e scelte di carattere
 - Scorciatoie da tastiera desktop sulle piattaforme supportate
-- Nessun account, nessuna pubblicità, nessuna analisi, nessun Google Play Services
+- Nessun account ospitato richiesto, nessuna pubblicità, nessuna analisi, nessun Google Play Services
 
 Le note restano sul tuo dispositivo per impostazione predefinita. La sincronizzazione è opzionale e richiede un server configurato da te. Scripta non gestisce un servizio di sincronizzazione ospitato.
 

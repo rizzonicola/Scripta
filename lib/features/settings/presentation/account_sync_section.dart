@@ -25,6 +25,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   bool _obscurePassword = true;
   bool _loggingOutAll = false;
   bool _resettingOrdering = false;
+  bool _acceptingFullResync = false;
 
   @override
   void initState() {
@@ -146,6 +147,120 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           revoked ? l10n.logoutAllDevicesSuccess : l10n.logoutAllDevicesFailed,
         ),
         behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// DATA-01/UX-01: conferma esplicita, con conteggi, prima che un login
+  /// con un'altra identità cancelli la libreria locale. Annullare lascia
+  /// dati e sessione precedente intatti (il provider non tocca nulla).
+  Future<bool> _confirmAccountSwitchWipe(
+    AppLocalizations l10n,
+    AccountSwitchWipeInfo info,
+  ) async {
+    if (!mounted) return false;
+    final confirmed = await _confirmDestructiveAction(
+      context,
+      l10n,
+      title: l10n.accountSwitchWipeTitle,
+      message: l10n.accountSwitchWipeMessage(
+        info.notes,
+        info.folders,
+        info.attachments,
+        info.unsynced,
+      ),
+      action: l10n.accountSwitchWipeAction,
+    );
+    return confirmed && mounted;
+  }
+
+  /// DATA-04/SEC-06: riquadro di conferma per un `full_resync` bloccato.
+  /// Finché l'utente non accetta, la sync resta sospesa e i dati locali
+  /// sono conservati; «conserva» chiude il riquadro senza accettare nulla.
+  Widget _buildFullResyncConfirmation(
+    BuildContext context,
+    ThemeData theme,
+    AppLocalizations l10n,
+    FullResyncConfirmation pending,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.warningColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+        border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 16,
+                color: theme.warningColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  l10n.fullResyncConfirmTitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.warningColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            l10n.fullResyncConfirmMessage(
+              pending.notesToDelete,
+              pending.foldersToDelete,
+              pending.attachmentsToDelete,
+            ),
+            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: _acceptingFullResync
+                    ? null
+                    : () => ref
+                          .read(syncProvider.notifier)
+                          .dismissPendingFullResync(),
+                child: Text(l10n.fullResyncKeepLocalAction),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.dangerColor,
+                ),
+                onPressed: _acceptingFullResync
+                    ? null
+                    : () async {
+                        setState(() => _acceptingFullResync = true);
+                        final ok = await ref
+                            .read(syncProvider.notifier)
+                            .acceptPendingFullResync();
+                        if (!mounted || !context.mounted) return;
+                        setState(() => _acceptingFullResync = false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok ? l10n.syncSuccess : l10n.syncFailed,
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                child: Text(l10n.fullResyncAcceptAction),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -368,6 +483,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               ),
             ],
 
+            if (ref.read(syncProvider.notifier).pendingFullResync
+                case final pending?) ...[
+              const SizedBox(height: 10),
+              _buildFullResyncConfirmation(context, theme, l10n, pending),
+            ],
+
             const SizedBox(height: 16),
             const Divider(height: 1),
             const SizedBox(height: 16),
@@ -558,21 +679,46 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                             return;
                           }
 
+                          var cancelledByUser = false;
                           final success = await ref
                               .read(syncProvider.notifier)
                               .login(
                                 serverUrl: serverUrl,
                                 username: username,
                                 password: password,
+                                // DATA-01: senza conferma esplicita il
+                                // provider annulla il login e conserva
+                                // dati e sessione precedente.
+                                confirmAccountSwitch: (info) async {
+                                  final confirmed =
+                                      await _confirmAccountSwitchWipe(
+                                        l10n,
+                                        info,
+                                      );
+                                  cancelledByUser = !confirmed;
+                                  return confirmed;
+                                },
                               );
 
                           if (!context.mounted) return;
                           if (success) {
                             TextInput.finishAutofillContext();
                             _passwordController.clear();
+                            // UX-05: «sincronizzazione completata» solo se
+                            // la sync iniziale è davvero riuscita; se è
+                            // fallita o sospesa, accesso riuscito + motivo.
+                            final config = ref.read(syncProvider);
+                            final syncOk =
+                                config.lastSyncMessageKind ==
+                                SyncMessageKind.success;
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text(l10n.syncSuccess),
+                                content: Text(
+                                  syncOk
+                                      ? l10n.syncSuccess
+                                      : '${l10n.loginSuccess}: '
+                                            '${config.lastSyncMessage ?? l10n.syncFailed}',
+                                ),
                                 behavior: SnackBarBehavior.floating,
                               ),
                             );
@@ -580,7 +726,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                             final error = ref.read(syncProvider).lastError;
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text(error ?? l10n.syncFailed),
+                                content: Text(
+                                  cancelledByUser
+                                      ? l10n.loginCancelledLocalDataKept
+                                      : error ?? l10n.syncFailed,
+                                ),
                                 behavior: SnackBarBehavior.floating,
                               ),
                             );

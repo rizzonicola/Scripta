@@ -1,0 +1,10 @@
+Version 1.3.4.
+
+- Sync security: redirects are no longer followed and server responses are
+  size-capped.
+- No more silent deletions: account-switch confirmation, full-resync guard,
+  conflict copies.
+- ZIP backup now includes attachments; old backups still import fine.
+- Safer attachments and external-file opening; database downgrade fails
+  closed.
+- Accessibility, contrast and CI hardening.

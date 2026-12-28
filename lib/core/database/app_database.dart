@@ -229,6 +229,12 @@ class AppDatabase {
         await db.insert('sync_meta', {'key': 'local_library_v1', 'value': '1'});
       },
       onUpgrade: _onUpgrade,
+      // Fail-closed sul downgrade: senza callback sqflite aprirebbe un DB
+      // creato da una versione più nuova e riscriverebbe `user_version`
+      // verso il basso, facendo poi rigiocare le migrazioni al ritorno.
+      // Questo callback lancia dentro la transazione di apertura, quindi
+      // dati e versione salvata restano intatti per un'app abbastanza nuova.
+      onDowngrade: onDatabaseVersionChangeError,
     );
   }
 

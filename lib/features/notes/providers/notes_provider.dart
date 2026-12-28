@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
-    show debugPrint, listEquals, mapEquals, visibleForTesting;
+    show debugPrint, listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Riverpod 3: StateNotifier/StateNotifierProvider sono "legacy" (spostati
 // in questo import separato, non rimossi). NotesNotifier resta
 // deliberatamente una StateNotifier: contiene la logica di autosave/debounce
-// (_pendingNote/flushPendingSaves) critica per la correttezza della sync, ed
+// (_pendingNotes/flushPendingSaves) critica per la correttezza della sync, ed
 // è istanziata direttamente (senza ProviderContainer) dai test unitari in
 // test/notes_provider_move_test.dart — comportamento che la nuova API
 // Notifier non supporta (richiede sempre un container). Riscriverla come
@@ -136,7 +136,19 @@ class NotesState {
 class NotesNotifier extends StateNotifier<NotesState> {
   final NotesDao _dao;
   final _uuid = const Uuid();
-  Timer? _saveDebounceTimer;
+
+  /// STAB-05: generazione monotona di stato+scritture. Incrementata a ogni
+  /// cambio della lista note e a inizio/fine di ogni scrittura tracciata:
+  /// refresh/applyRemote la confrontano prima/dopo la lettura DB e, se è
+  /// cambiata, la fotografia letta è vecchia e va riletta invece di essere
+  /// applicata sopra una scrittura appena partita.
+  int _generation = 0;
+
+  @override
+  set state(NotesState value) {
+    if (!identical(value.notes, super.state.notes)) _generation++;
+    super.state = value;
+  }
 
   /// Nota che era aperta nell'ultima sessione (vedi [sessionSnapshotProvider]),
   /// da riaprire al primo caricamento da DB. Si consuma UNA volta in
@@ -193,11 +205,19 @@ class NotesNotifier extends StateNotifier<NotesState> {
   }
 
   Future<void> _persistSortModes() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      AppConstants.prefSortModeByScope,
-      jsonEncode({for (final e in _sortModes.entries) e.key: e.value.name}),
-    );
+    // DATA-14: mai fallimenti silenziosi — i chiamanti fire-and-forget non
+    // devono produrre eccezioni async non gestite né perdere l'errore.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ok = await prefs.setString(
+        AppConstants.prefSortModeByScope,
+        jsonEncode({for (final e in _sortModes.entries) e.key: e.value.name}),
+      );
+      if (!ok) throw StateError('Ordinamento non salvato');
+    } catch (e, st) {
+      debugPrint('NotesNotifier: salvataggio ordinamenti fallito: $e\n$st');
+      _markWriteError(e);
+    }
   }
 
   Future<void> _persistFolderOrders() async {
@@ -208,11 +228,17 @@ class NotesNotifier extends StateNotifier<NotesState> {
       for (final e in _folderCustomOrders.entries)
         e.key: e.value.where(alive.contains).toList(),
     };
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      AppConstants.prefCustomOrderByScope,
-      jsonEncode(cleaned),
-    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ok = await prefs.setString(
+        AppConstants.prefCustomOrderByScope,
+        jsonEncode(cleaned),
+      );
+      if (!ok) throw StateError('Ordine cartella non salvato');
+    } catch (e, st) {
+      debugPrint('NotesNotifier: salvataggio ordini cartella fallito: $e\n$st');
+      _markWriteError(e);
+    }
   }
 
   /// Blob di posizionamento delle note per la sync: criteri di ordinamento per
@@ -278,16 +304,35 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// dal cambio account).
   Future<void> clearOrdering() => applyOrdering(const {});
 
-  /// La nota con modifiche testuali non ancora scritte su SQLite, catturata
-  /// al momento della battitura (vedi [_debouncedPersist]).
+  /// Note con modifiche testuali non ancora scritte su SQLite, catturate al
+  /// momento della battitura (vedi [_debouncedPersist]), indicizzate per id.
   ///
-  /// Va tracciato l'oggetto nota, non il suo id ricavato da
+  /// DATA-15: era un singolo slot — un secondo aggiornamento programmatico
+  /// entro il debounce sovrascriveva il pending precedente senza scriverlo.
+  /// Ora ogni nota ha il suo pending e il suo timer.
+  ///
+  /// Vanno tracciati gli oggetti nota, non gli id ricavati da
   /// `state.activeNoteId`: `flushPendingSaves()` può essere chiamato da
   /// trigger esterni (sync, lifecycle, inattività) quando `activeNoteId`
   /// è `null` o punta a un'altra nota, e in quel caso l'upsert scriverebbe
   /// la nota sbagliata (o niente), lasciando la modifica pendente invisibile
   /// a `listDirtySince`.
-  NoteModel? _pendingNote;
+  final Map<String, NoteModel> _pendingNotes = <String, NoteModel>{};
+  final Map<String, Timer> _saveDebounceTimers = <String, Timer>{};
+
+  /// Versione da cui ciascun pending è derivato (la nota com'era prima della
+  /// prima battitura non ancora persistita). DATA-03: al momento della
+  /// scrittura si rilegge la riga DB e la si confronta con questa base — se
+  /// nel frattempo è arrivata una versione remota diversa, il pending non la
+  /// sovrascrive in silenzio (vedi [_persistPendingNote]).
+  final Map<String, NoteModel> _pendingBases = <String, NoteModel>{};
+
+  /// STAB-05: refresh/applyRemote rinviati perché lo stato continuava a
+  /// cambiare durante le letture. Invece di rinunciare in silenzio dopo N
+  /// tentativi, si riprogramma un tentativo differito (coalescente).
+  Timer? _deferredRefreshTimer;
+  bool _deferredFullRefresh = false;
+  final Set<String> _deferredApplyIds = <String>{};
 
   /// Riferimento alla scrittura più recente avviata (dal debounce naturale
   /// o da un flush esplicito), cosicché un flush concorrente possa
@@ -304,11 +349,21 @@ class NotesNotifier extends StateNotifier<NotesState> {
   final Set<Future<void>> _inflightWrites = <Future<void>>{};
 
   bool _initialLoadComplete = false;
+  bool _initialLoadFailed = false;
 
   /// Note la cui ultima scrittura è fallita, indicizzate per id: un nuovo
   /// salvataggio della stessa nota sostituisce la versione vecchia, così il
   /// retry non può riscrivere contenuto superato.
   final Map<String, NoteModel> _failedNotes = <String, NoteModel>{};
+
+  /// Base (vedi [_pendingBases]) delle scritture fallite, per applicare lo
+  /// stesso controllo anti-sovrascrittura anche al retry.
+  final Map<String, NoteModel> _failedBases = <String, NoteModel>{};
+
+  /// Vero quando l'ultimo [NotesState.lastWriteError] è l'avviso di una copia
+  /// di conflitto creata: non va cancellato dal successo della scrittura che
+  /// lo ha generato, ma solo riconosciuto dall'utente (retry del banner).
+  bool _conflictNotice = false;
   Timer? _writeRetryTimer;
   int _writeRetryAttempt = 0;
 
@@ -321,9 +376,14 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// neutro che la sync ascolta.
   final void Function()? onMutationCommitted;
 
-  /// Vero quando il primo caricamento dal DB è terminato.
-  @visibleForTesting
+  /// Vero quando il primo caricamento dal DB è terminato. Usato anche
+  /// dall'export, che deve attendere lo stato confermato (DATA-07).
   bool get initialLoadComplete => _initialLoadComplete;
+
+  /// Vero se il primo caricamento è terminato CON ERRORE: lo stato in
+  /// memoria può essere vuoto/parziale e non va dichiarato «caricato»
+  /// (es. l'export deve fermarsi, review-02 P2-6).
+  bool get initialLoadFailed => _initialLoadFailed;
 
   void _markWriteError(Object error) {
     if (!mounted) return;
@@ -332,14 +392,17 @@ class NotesNotifier extends StateNotifier<NotesState> {
     state = state.copyWith(lastWriteError: () => message);
   }
 
-  void _clearWriteError() {
+  void _clearWriteError({bool force = false}) {
+    if (_conflictNotice && !force) return;
+    _conflictNotice = false;
     if (!mounted || state.lastWriteError == null) return;
     state = state.copyWith(lastWriteError: () => null);
   }
 
   void _onNoteWriteSucceeded(String noteId) {
     _failedNotes.remove(noteId);
-    if (_failedNotes.isEmpty && _pendingNote == null) {
+    _failedBases.remove(noteId);
+    if (_failedNotes.isEmpty && _pendingNotes.isEmpty) {
       _writeRetryAttempt = 0;
       _clearWriteError();
     }
@@ -350,10 +413,28 @@ class NotesNotifier extends StateNotifier<NotesState> {
     Object error,
     StackTrace stackTrace, {
     bool scheduleRetry = true,
+    NoteModel? base,
   }) {
     _failedNotes[note.id] = note;
+    if (base != null) _failedBases[note.id] = base;
     _markWriteError(error);
     if (scheduleRetry) _scheduleWriteRetry();
+  }
+
+  /// DATA-14: un batch (riordino/ordine manuale) fallito alimenta lo stesso
+  /// banner/retry delle altre scritture, invece di sparire in un log. Le note
+  /// con un pending più recente non vengono registrate: scriverà il pending.
+  void _onBatchWriteFailed(
+    List<NoteModel> changed,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    for (final note in changed) {
+      if (_pendingNotes.containsKey(note.id)) continue;
+      _failedNotes[note.id] = note;
+    }
+    _markWriteError(error);
+    _scheduleWriteRetry();
   }
 
   void _scheduleWriteRetry() {
@@ -377,7 +458,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     _writeRetryTimer = null;
     if (!mounted || _failedNotes.isEmpty) {
       _writeRetryAttempt = 0;
-      _clearWriteError();
+      _clearWriteError(force: true);
       return;
     }
 
@@ -385,14 +466,15 @@ class NotesNotifier extends StateNotifier<NotesState> {
       if (!mounted) return;
       // Una nuova modifica della stessa nota è già in attesa del debounce:
       // scriverà la versione più recente, non questa.
-      if (_pendingNote?.id == entry.key) continue;
+      if (_pendingNotes.containsKey(entry.key)) continue;
       // Nel frattempo un altro salvataggio può aver risolto o sostituito la
       // voce: in quel caso non riscrivere la fotografia vecchia.
       if (_failedNotes[entry.key] != entry.value) continue;
       _failedNotes.remove(entry.key);
+      final base = _failedBases.remove(entry.key);
       try {
         await _trackPersist(
-          () => _dao.upsert(entry.value.toRow()),
+          () => _persistPendingNote(entry.value, base: base),
           rethrowOnError: true,
         );
         // La scrittura è arrivata su disco solo ora: la mutazione va
@@ -401,13 +483,18 @@ class NotesNotifier extends StateNotifier<NotesState> {
       } catch (e, st) {
         debugPrint('NotesNotifier: retry scrittura fallito: $e\n$st');
         _failedNotes[entry.key] = entry.value;
+        if (base != null) _failedBases[entry.key] = base;
       }
     }
 
     if (!mounted) return;
     if (_failedNotes.isEmpty) {
       _writeRetryAttempt = 0;
-      if (_pendingNote == null) _clearWriteError();
+      // Se il retry ha creato una copia di conflitto, il suo avviso non va
+      // cancellato dal successo della scrittura che lo ha generato.
+      if (_pendingNotes.isEmpty) {
+        _clearWriteError(force: !_conflictNotice);
+      }
     } else {
       _scheduleWriteRetry();
     }
@@ -439,6 +526,9 @@ class NotesNotifier extends StateNotifier<NotesState> {
     void Function()? onSuccess,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) {
+    // STAB-05: una scrittura che parte (anche senza toccare la lista, es.
+    // autosave da debounce) invalida qualunque fotografia DB in lettura.
+    _generation++;
     final Future<void> f = () async {
       try {
         await op();
@@ -447,6 +537,8 @@ class NotesNotifier extends StateNotifier<NotesState> {
         debugPrint('NotesNotifier: scrittura su SQLite fallita: $e\n$st');
         onError?.call(e, st);
         if (rethrowOnError) rethrow;
+      } finally {
+        _generation++;
       }
     }();
     _inflightWrites.add(f);
@@ -479,6 +571,12 @@ class NotesNotifier extends StateNotifier<NotesState> {
   Future<void> _runInitialLoad() async {
     try {
       await PerfMarks.timeAsync('notes.load', _loadFromDb);
+    } catch (e, st) {
+      // Niente eccezione async non gestita e niente falso «caricato»:
+      // chi dipende dallo stato completo (export) controlla il flag.
+      _initialLoadFailed = true;
+      debugPrint('NotesNotifier: caricamento iniziale fallito: $e\n$st');
+      _markWriteError(e);
     } finally {
       _initialLoadComplete = true;
     }
@@ -495,6 +593,8 @@ class NotesNotifier extends StateNotifier<NotesState> {
     // stata effettivamente committata (vedi flushPendingSaves).
     _writeRetryTimer?.cancel();
     _writeRetryTimer = null;
+    _deferredRefreshTimer?.cancel();
+    _deferredRefreshTimer = null;
     flushPendingSavesInBackground();
     super.dispose();
   }
@@ -510,6 +610,13 @@ class NotesNotifier extends StateNotifier<NotesState> {
     final activeBeforeLoad = state.activeNoteId;
     final loadedIds = loaded.map((n) => n.id).toSet();
     loaded.addAll(state.notes.where((n) => !loadedIds.contains(n.id)));
+    // STAB-01: pending/scritture fallite vincono sulla fotografia DB anche
+    // al primo caricamento.
+    final unconfirmed = _unconfirmedNotes;
+    for (var i = 0; i < loaded.length; i++) {
+      final local = unconfirmed[loaded[i].id];
+      if (local != null) loaded[i] = local;
+    }
 
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
@@ -597,15 +704,77 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// Attende le scritture in corso senza propagarne gli errori: una scrittura
   /// fallita ha già il proprio percorso di retry/banner e non deve impedire
   /// una lettura o un refresh indipendente.
+  ///
+  /// STAB-05: drain in LOOP, non sullo snapshot iniziale — una scrittura
+  /// partita mentre si attendevano le precedenti (es. il debounce che scatta
+  /// durante la lettura) deve essere attesa anch'essa, altrimenti la lettura
+  /// può restituire la riga precedente e applicarla sopra il testo appena
+  /// salvato, quando ormai nessun pending lo protegge più.
   Future<void> _drainInflightWrites() async {
-    for (final write in List<Future<void>>.of(_inflightWrites)) {
-      try {
-        await write;
-      } catch (_) {
-        // Già registrato da _trackPersist/onError: qui interessa solo
-        // l'ordinamento, non l'esito.
+    while (_inflightWrites.isNotEmpty) {
+      for (final write in List<Future<void>>.of(_inflightWrites)) {
+        try {
+          await write;
+        } catch (_) {
+          // Già registrato da _trackPersist/onError: qui interessa solo
+          // l'ordinamento, non l'esito.
+        }
       }
     }
+  }
+
+  /// Versioni locali non ancora confermate su DB (pending in debounce o
+  /// scritture fallite in attesa di retry): in UI vincono SEMPRE sulla
+  /// fotografia DB, indipendentemente da `updatedAt` (STAB-01/DATA-03). Un
+  /// remoto con orologio avanti non deve far sparire dallo schermo il testo
+  /// che l'utente sta digitando; il conflitto si risolve alla scrittura
+  /// (copia di conflitto, vedi [_persistPendingNote]) o alla sync (DATA-02),
+  /// mai cancellando in silenzio la copia locale.
+  Map<String, NoteModel> get _unconfirmedNotes => {
+    ..._failedNotes,
+    ..._pendingNotes,
+  };
+
+  /// STAB-05: invece di rinunciare in silenzio dopo i tentativi, riprogramma
+  /// un refresh differito e coalescente. Il chiamante (sync) non deve credere
+  /// che l'applicazione sia riuscita mentre la UI resta stale per sempre.
+  void _scheduleDeferredRefresh({bool full = false, Set<String>? applyIds}) {
+    if (!mounted) return;
+    if (full) _deferredFullRefresh = true;
+    if (applyIds != null) _deferredApplyIds.addAll(applyIds);
+    if (_deferredRefreshTimer?.isActive == true) return;
+    _deferredRefreshTimer = Timer(const Duration(milliseconds: 300), () {
+      _deferredRefreshTimer = null;
+      if (!mounted) return;
+      final doFull = _deferredFullRefresh;
+      final ids = Set<String>.of(_deferredApplyIds);
+      _deferredFullRefresh = false;
+      _deferredApplyIds.clear();
+      if (doFull) {
+        unawaited(refreshFromDb());
+      } else if (ids.isNotEmpty) {
+        unawaited(applyRemoteChanges(ids));
+      }
+    });
+  }
+
+  /// DATA-02: se un refresh fa comparire una copia di conflitto creata dal
+  /// DAO durante la pull, l'utente va avvisato (banner), non deve scoprirla
+  /// per caso in lista.
+  void _noticeNewConflictCopies(
+    List<NoteModel> previous,
+    List<NoteModel> next,
+  ) {
+    final previousIds = previous.map((n) => n.id).toSet();
+    final appeared = next.any(
+      (n) => !previousIds.contains(n.id) && n.title.contains(' (conflitto '),
+    );
+    if (!appeared) return;
+    _conflictNotice = true;
+    _markWriteError(
+      'Conflitto di sincronizzazione: una versione è stata salvata come '
+      'copia "(conflitto)" nella lista.',
+    );
   }
 
   /// Rilegge dal database solo le note toccate da una sync, sostituendole o
@@ -614,26 +783,23 @@ class NotesNotifier extends StateNotifier<NotesState> {
     final ids = changedIds.toSet();
     if (ids.isEmpty) return;
 
-    for (var attempt = 0; attempt < 3; attempt++) {
+    for (var attempt = 0; attempt < 5; attempt++) {
       await _drainInflightWrites();
       if (!mounted) return;
 
-      final before = state.notes;
+      final generation = _generation;
       final rows = await _dao.getByIds(ids);
       if (!mounted) return;
-      if (!identical(state.notes, before)) continue; // stato cambiato: rileggi
+      // STAB-05: stato o scritture cambiati durante la lettura (incluso un
+      // autosave partito senza toccare la lista): fotografia vecchia, rileggi.
+      if (_generation != generation) continue;
 
       final replacements = <String, NoteModel>{
         for (final row in rows)
           if (!row.isDeleted) row.id: NoteModel.fromRow(row),
       };
-      final pending = _pendingNote;
-      NoteModel preferPending(NoteModel fresh) =>
-          pending != null &&
-              pending.id == fresh.id &&
-              !pending.updatedAt.isBefore(fresh.updatedAt)
-          ? pending
-          : fresh;
+      final unconfirmed = _unconfirmedNotes;
+      NoteModel preferLocal(NoteModel fresh) => unconfirmed[fresh.id] ?? fresh;
 
       final notes = <NoteModel>[];
       for (final note in state.notes) {
@@ -642,22 +808,32 @@ class NotesNotifier extends StateNotifier<NotesState> {
           continue;
         }
         final fresh = replacements.remove(note.id);
-        if (fresh != null) notes.add(preferPending(fresh));
+        if (fresh != null) {
+          notes.add(preferLocal(fresh));
+        } else if (unconfirmed.containsKey(note.id)) {
+          // Remoto cancellato/assente ma testo locale non confermato: la nota
+          // resta visibile finché la scrittura non risolve il conflitto.
+          notes.add(unconfirmed[note.id]!);
+        }
       }
       for (final fresh in replacements.values) {
-        notes.add(preferPending(fresh));
+        notes.add(preferLocal(fresh));
       }
 
       final sorted = _sort(notes, state.sortOrder);
       final activeStillExists = sorted.any((n) => n.id == state.activeNoteId);
+      final previousNotes = state.notes;
       state = state.copyWith(
         notes: sorted,
         activeNoteId: () => activeStillExists
             ? state.activeNoteId
             : (sorted.isNotEmpty ? sorted.first.id : null),
       );
+      _noticeNewConflictCopies(previousNotes, sorted);
       return;
     }
+    // Stato modificato di continuo: niente rinuncia silenziosa (STAB-05).
+    _scheduleDeferredRefresh(applyIds: ids);
   }
 
   /// Ricarica l'elenco note dal database locale, preservando la nota
@@ -665,43 +841,56 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// riflettere le modifiche remote appena applicate al DB) e dopo una
   /// cascade di cancellazione di una cartella (vedi FolderNotifier.deleteFolder).
   Future<void> refreshFromDb() async {
-    // Fino a 3 tentativi: se durante la lettura l'utente ha modificato la
-    // lista (riordino, spostamento, pin...), il risultato letto è già
-    // obsoleto e applicarlo annullerebbe la modifica appena fatta.
-    for (var attempt = 0; attempt < 3; attempt++) {
+    // Se durante la lettura l'utente ha modificato la lista o è partita una
+    // scrittura, il risultato letto è già obsoleto e applicarlo annullerebbe
+    // la modifica appena fatta: si rilegge (STAB-05).
+    for (var attempt = 0; attempt < 5; attempt++) {
       await _drainInflightWrites();
       if (!mounted) return;
-      final before = state.notes;
+      final generation = _generation;
       final rows = await _dao.getActive();
       if (!mounted) return;
-      if (!identical(state.notes, before)) continue; // stato cambiato: rileggi
+      if (_generation != generation) continue;
 
       var notes = rows.map(NoteModel.fromRow).toList();
 
-      // Una nota con testo ancora in debounce esiste solo in memoria: il DB
-      // ha la versione precedente. Va preservata, altrimenti la sync in
-      // corso cancellerebbe dalla UI gli ultimi caratteri digitati.
-      final pending = _pendingNote;
-      if (pending != null) {
-        final i = notes.indexWhere((n) => n.id == pending.id);
-        if (i != -1 && !pending.updatedAt.isBefore(notes[i].updatedAt)) {
-          notes[i] = pending;
+      // Testo ancora in debounce o scrittura fallita: esiste solo in memoria
+      // e vince sempre sulla fotografia DB (STAB-01), anche se un remoto con
+      // timestamp più alto è già stato applicato al DB.
+      final unconfirmed = _unconfirmedNotes;
+      if (unconfirmed.isNotEmpty) {
+        final seen = <String>{};
+        notes = [
+          for (final note in notes)
+            if (unconfirmed.containsKey(note.id))
+              () {
+                seen.add(note.id);
+                return unconfirmed[note.id]!;
+              }()
+            else
+              note,
+        ];
+        for (final entry in unconfirmed.entries) {
+          if (!seen.contains(entry.key)) notes.add(entry.value);
         }
       }
 
       notes = _sort(notes, state.sortOrder);
       final activeStillExists = notes.any((n) => n.id == state.activeNoteId);
+      final previousNotes = state.notes;
       state = state.copyWith(
         notes: notes,
         activeNoteId: () => activeStillExists
             ? state.activeNoteId
             : (notes.isNotEmpty ? notes.first.id : null),
       );
+      _noticeNewConflictCopies(previousNotes, notes);
       return;
     }
     // Stato modificato di continuo durante tutti i tentativi: non si applica
-    // nulla (le scritture locali sono già in coda); il prossimo refresh
-    // riallineerà la lista.
+    // una fotografia vecchia, ma si riprogramma il refresh (STAB-05) invece
+    // di affidarsi a un prossimo trigger che potrebbe non arrivare.
+    _scheduleDeferredRefresh(full: true);
   }
 
   /// Cancella il debounce di autosave pendente e scrive IMMEDIATAMENTE (e in
@@ -715,7 +904,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// per decidere cosa inviare al server).
   ///
   /// CRITICO (parte 2, la causa radice reale): la scrittura avviene sempre
-  /// sull'oggetto [_pendingNote] catturato esplicitamente al momento della
+  /// sugli oggetti [_pendingNotes] catturati esplicitamente al momento della
   /// battitura, MAI su `activeNote`/`state.activeNoteId`. Chi chiama questo
   /// metodo da fuori dal contesto dell'editor (tipicamente
   /// `SyncNotifier.triggerSync`, invocato da pulsante manuale, avvio app,
@@ -730,38 +919,43 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// percorso (`selectNote`) flusha esplicitamente la nota giusta PRIMA di
   /// alterare `activeNoteId`, mascherando per coincidenza il difetto.
   Future<void> flushPendingSaves() async {
-    _saveDebounceTimer?.cancel();
-    _saveDebounceTimer = null;
-
-    final pending = _pendingNote;
-    _pendingNote = null;
-    // Se nel frattempo la nota è stata cancellata (direttamente o dalla
-    // cascade di una cartella), il timer non deve riscriverla: sarebbe un
-    // upsert con `deleted_at = NULL` che fa "risorgere" un tombstone.
-    if (pending != null && state.notes.any((n) => n.id == pending.id)) {
-      _pendingWrite = _persistStrict(() => _dao.upsert(pending.toRow()))
-          .then<void>(
-            (_) => _onNoteWriteSucceeded(pending.id),
-            onError: (Object e, StackTrace st) {
-              _onNoteWriteFailed(pending, e, st);
-              Error.throwWithStackTrace(e, st);
-            },
-          );
+    for (final timer in _saveDebounceTimers.values) {
+      timer.cancel();
     }
+    _saveDebounceTimers.clear();
 
-    // Attende anche una scrittura eventualmente già avviata (dal debounce
-    // naturale o da un flush precedente) e non ancora completata: senza
-    // questo, un flush concorrente potrebbe considerarsi "finito" mentre
-    // l'upsert reale è ancora in volo.
-    final inFlight = _pendingWrite;
-    if (inFlight != null) {
+    final pending = Map<String, NoteModel>.of(_pendingNotes);
+    final bases = Map<String, NoteModel>.of(_pendingBases);
+    _pendingNotes.clear();
+    _pendingBases.clear();
+
+    // Le scritture già partite (creazione, riordino, metadati) devono
+    // atterrare prima del pending: altrimenti una scrittura vecchia lenta
+    // (es. la nota vuota di duplicateNote) potrebbe completare dopo e
+    // sovrascrivere il testo appena flushato.
+    await _drainInflightWrites();
+
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    for (final entry in pending.entries) {
+      // Se nel frattempo la nota è stata cancellata (direttamente o dalla
+      // cascade di una cartella), non riscriverla: sarebbe un upsert con
+      // `deleted_at = NULL` che fa "risorgere" un tombstone. (I percorsi di
+      // cancellazione flushano prima, quindi qui è solo una rete di sicurezza.)
+      if (!state.notes.any((n) => n.id == entry.key)) continue;
       try {
-        await inFlight;
-      } finally {
-        if (identical(_pendingWrite, inFlight)) {
-          _pendingWrite = null;
-        }
+        await _persistStrict(
+          () => _persistPendingNote(entry.value, base: bases[entry.key]),
+        );
+        _onNoteWriteSucceeded(entry.key);
+      } catch (e, st) {
+        _onNoteWriteFailed(entry.value, e, st, base: bases[entry.key]);
+        firstError ??= e;
+        firstStackTrace ??= st;
       }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
     }
 
     // Un autosave precedente può essere fallito senza che il chiamante se ne
@@ -797,13 +991,22 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// attende le scritture già in volo, così la cancellazione del database
   /// dell'account precedente non può essere annullata da un upsert tardivo.
   Future<void> prepareForAccountReset() async {
-    _saveDebounceTimer?.cancel();
-    _saveDebounceTimer = null;
+    for (final timer in _saveDebounceTimers.values) {
+      timer.cancel();
+    }
+    _saveDebounceTimers.clear();
+    _deferredRefreshTimer?.cancel();
+    _deferredRefreshTimer = null;
+    _deferredFullRefresh = false;
+    _deferredApplyIds.clear();
     _writeRetryTimer?.cancel();
     _writeRetryTimer = null;
     _writeRetryAttempt = 0;
     _failedNotes.clear();
-    _pendingNote = null;
+    _failedBases.clear();
+    _conflictNotice = false;
+    _pendingNotes.clear();
+    _pendingBases.clear();
     final pendingWrite = _pendingWrite;
     if (pendingWrite != null) {
       try {
@@ -827,23 +1030,252 @@ class NotesNotifier extends StateNotifier<NotesState> {
     );
   }
 
-  void _debouncedPersist(NoteModel note) {
-    _pendingNote = note;
-    _saveDebounceTimer?.cancel();
-    _saveDebounceTimer = Timer(const Duration(milliseconds: 500), () {
-      _saveDebounceTimer = null;
-      final toWrite = _pendingNote;
-      _pendingNote = null;
-      if (toWrite != null && state.notes.any((n) => n.id == toWrite.id)) {
-        _saveNote(toWrite);
-      }
+  void _debouncedPersist(NoteModel note, {required NoteModel base}) {
+    // La base è quella della PRIMA battitura non persistita: le battiture
+    // successive derivano da una versione già pendente, non dal DB. Se la
+    // scrittura precedente è fallita, la base resta quella originale su DB
+    // (non la versione fallita), altrimenti il confronto creerebbe una
+    // copia di conflitto spuria della vecchia versione DB.
+    _pendingBases.putIfAbsent(note.id, () => _failedBases[note.id] ?? base);
+    _pendingNotes[note.id] = note;
+    _generation++;
+    _saveDebounceTimers[note.id]?.cancel();
+    _saveDebounceTimers[note.id] = Timer(const Duration(milliseconds: 500), () {
+      _saveDebounceTimers.remove(note.id);
+      unawaited(_flushOnePending(note.id));
     });
+  }
+
+  Future<void> _flushOnePending(String id) async {
+    // Vedi flushPendingSaves: le scritture precedenti devono atterrare prima.
+    await _drainInflightWrites();
+    final toWrite = _pendingNotes.remove(id);
+    final base = _pendingBases.remove(id);
+    if (toWrite == null) return; // già flushato da un flush esplicito
+    if (!state.notes.any((n) => n.id == id)) return;
+    _failedNotes.remove(id);
+    _failedBases.remove(id);
+    _pendingWrite = _persist(
+      () => _persistPendingNote(toWrite, base: base),
+      onSuccess: () => _onNoteWriteSucceeded(id),
+      onError: (e, st) => _onNoteWriteFailed(toWrite, e, st, base: base),
+    );
+  }
+
+  static bool _sameText(NoteModel a, NoteModel b) =>
+      a.title == b.title && a.content == b.content;
+
+  static String _conflictDate(DateTime d) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)} '
+        '${two(d.hour)}:${two(d.minute)}';
+  }
+
+  /// Crea la copia di conflitto di [version] (nuovo UUID, stessa cartella,
+  /// dirty tramite upsert) e la rende visibile in lista. Idempotente rispetto
+  /// allo stato: una copia identica già presente non viene duplicata.
+  Future<void> _createConflictCopy(NoteModel version) async {
+    final title =
+        '${version.title} (conflitto ${_conflictDate(version.updatedAt)})';
+    final alreadyVisible = state.notes.any(
+      (n) =>
+          n.title == title &&
+          n.content == version.content &&
+          n.folderId == version.folderId,
+    );
+    if (alreadyVisible) return;
+    final now = DateTime.now();
+    final copy = version.copyWith(
+      id: _uuid.v4(),
+      title: title,
+      updatedAt: now.isAfter(version.updatedAt) ? now : version.updatedAt,
+    );
+    await _dao.upsert(copy.toRow());
+    if (mounted && !state.notes.any((n) => n.id == copy.id)) {
+      state = state.copyWith(
+        notes: _sort([...state.notes, copy], state.sortOrder),
+      );
+    }
+    // TODO(l10n): messaggio fisso finché non esiste una chiave ARB dedicata;
+    // il banner esistente lo mostra e la copia è già in lista, quindi il
+    // conflitto non è mai silenzioso.
+    _conflictNotice = true;
+    _markWriteError(
+      'Conflitto di sincronizzazione: una versione è stata salvata come '
+      'copia "(conflitto)" nella lista.',
+    );
+  }
+
+  void _replaceInState(NoteModel replacement) {
+    if (!mounted) return;
+    final notes = [
+      for (final note in state.notes)
+        if (note.id == replacement.id) replacement else note,
+    ];
+    state = state.copyWith(notes: _sort(notes, state.sortOrder));
+  }
+
+  void _removeNoteFromState(String id) {
+    if (!mounted || !state.notes.any((n) => n.id == id)) return;
+    final notes = state.notes.where((n) => n.id != id).toList();
+    state = state.copyWith(
+      notes: notes,
+      activeNoteId: () => state.activeNoteId == id
+          ? (notes.isNotEmpty ? notes.first.id : null)
+          : state.activeNoteId,
+    );
+  }
+
+  /// Scrive una versione pendente confrontandola con la riga DB attuale
+  /// (DATA-03/STAB-01): il pending deriva da [base]; se il DB è cambiato
+  /// sotto (sync remota applicata mentre si digitava), nessuna delle due
+  /// versioni viene persa in silenzio.
+  ///  - DB = base (solo metadati possono differire): scrive il pending
+  ///    fondendo i metadati DB più recenti (cartella/ordine/pin).
+  ///  - DB con lo stesso testo del pending: tiene i metadati DB, niente
+  ///    riscrittura sporca di una fotografia vecchia.
+  ///  - DB con testo divergente da base e pending: la versione DB viene
+  ///    preservata come copia di conflitto e il pending (ciò che l'utente
+  ///    sta digitando) resta la nota principale, con `updatedAt` portato
+  ///    oltre quello DB: col timestamp originale, più vecchio del remoto,
+  ///    il push successivo perderebbe in LWW e la versione digitata
+  ///    sparirebbe al giro di sync dopo (review-02 P2-2).
+  ///  - DB tombstone: la cancellazione remota vince sulla nota principale,
+  ///    ma il testo pendente viene preservato come copia di conflitto.
+  ///  - Senza [base] (retry di batch riordino/import, flag): non si sa da
+  ///    cosa derivi la fotografia, quindi niente upsert cieco sopra un
+  ///    remoto divergente — vedi [_persistWithoutBase].
+  Future<void> _persistPendingNote(
+    NoteModel note, {
+    required NoteModel? base,
+  }) async {
+    if (base == null) {
+      await _persistWithoutBase(note);
+      return;
+    }
+    final row = (await _dao.getByIds([note.id])).firstOrNull;
+    if (row == null) {
+      await _dao.upsert(note.toRow());
+      return;
+    }
+    if (row.isDeleted) {
+      if (!_sameText(note, base)) {
+        await _createConflictCopy(note);
+      }
+      _removeNoteFromState(note.id);
+      return;
+    }
+
+    final dbNote = NoteModel.fromRow(row);
+    if (_sameText(dbNote, base) && dbNote.updatedAt.isBefore(base.updatedAt)) {
+      // Il DB è più VECCHIO della base da cui il pending deriva (es. uno
+      // spostamento ottimistico fallito, poi l'utente ha digitato): i
+      // metadati del pending sono quelli correnti, non vanno revertiti.
+      await _dao.upsert(note.toRow());
+      return;
+    }
+    if (_sameText(dbNote, base)) {
+      final merged = dbNote.copyWith(
+        title: note.title,
+        content: note.content,
+        updatedAt: note.updatedAt.isAfter(dbNote.updatedAt)
+            ? note.updatedAt
+            : dbNote.updatedAt,
+      );
+      await _dao.upsert(merged.toRow());
+      // Allinea lo stato ai metadati fusi solo se l'utente non ha già
+      // digitato oltre questa versione.
+      final current = state.notes.where((n) => n.id == note.id).firstOrNull;
+      if (current != null && _sameText(current, note)) {
+        _replaceInState(merged);
+      }
+      return;
+    }
+    if (_sameText(dbNote, note)) {
+      final current = state.notes.where((n) => n.id == note.id).firstOrNull;
+      if (current != null && _sameText(current, note)) {
+        _replaceInState(dbNote);
+      }
+      return;
+    }
+
+    // Testi divergenti: preserva la versione DB, poi scrivi il pending come
+    // nota principale. Il suo updatedAt va portato OLTRE quello della
+    // versione DB (P2-2): è la scelta esplicita «ciò che sto digitando è
+    // la principale», e con il timestamp originale il push perderebbe in
+    // LWW contro il remoto più recente, facendo sparire il testo digitato
+    // al sync successivo (la copia esistente sarebbe quella remota).
+    await _createConflictCopy(dbNote);
+    final now = DateTime.now();
+    final floor = dbNote.updatedAt.add(const Duration(milliseconds: 1));
+    final winner = note.copyWith(
+      updatedAt: note.updatedAt.isAfter(floor)
+          ? note.updatedAt
+          : (now.isAfter(floor) ? now : floor),
+    );
+    await _dao.upsert(winner.toRow());
+    final current = state.notes.where((n) => n.id == note.id).firstOrNull;
+    if (current != null && _sameText(current, note)) {
+      _replaceInState(winner);
+    }
+  }
+
+  /// Scrittura senza base nota (P2-2): retry di una fotografia fallita di
+  /// cui non si conosce la versione di partenza (batch di riordino, import
+  /// bulk tenuto in retry, toggle pin/preferito, creazione). Un upsert
+  /// cieco potrebbe sovrascrivere una versione remota arrivata nel
+  /// frattempo; qui invece si confronta con la riga DB attuale e nessuna
+  /// delle due versioni viene persa:
+  ///  - riga assente: è una nota nuova, si scrive com'è;
+  ///  - tombstone DB: la cancellazione vince sulla principale, la
+  ///    fotografia locale sopravvive come copia di conflitto;
+  ///  - stesso testo: vince la versione con timestamp più recente (i
+  ///    metadati dell'altra non vengono revertiti da una fotografia
+  ///    vecchia);
+  ///  - testi divergenti: vince in principale la versione più recente e
+  ///    l'altra viene preservata come copia di conflitto. A pari
+  ///    timestamp vince il DB: senza base non c'è prova che la fotografia
+  ///    locale sia una modifica intenzionale più nuova.
+  Future<void> _persistWithoutBase(NoteModel note) async {
+    final row = (await _dao.getByIds([note.id])).firstOrNull;
+    if (row == null) {
+      await _dao.upsert(note.toRow());
+      return;
+    }
+    if (row.isDeleted) {
+      await _createConflictCopy(note);
+      _removeNoteFromState(note.id);
+      return;
+    }
+    final dbNote = NoteModel.fromRow(row);
+    if (_sameText(dbNote, note)) {
+      if (note.updatedAt.isAfter(dbNote.updatedAt)) {
+        await _dao.upsert(note.toRow());
+      } else {
+        final current = state.notes.where((n) => n.id == note.id).firstOrNull;
+        if (current != null && _sameText(current, note)) {
+          _replaceInState(dbNote);
+        }
+      }
+      return;
+    }
+    if (note.updatedAt.isAfter(dbNote.updatedAt)) {
+      await _createConflictCopy(dbNote);
+      await _dao.upsert(note.toRow());
+    } else {
+      await _createConflictCopy(note);
+      final current = state.notes.where((n) => n.id == note.id).firstOrNull;
+      if (current != null && _sameText(current, note)) {
+        _replaceInState(dbNote);
+      }
+    }
   }
 
   void _saveNote(NoteModel note) {
     // Una scrittura nuova della stessa nota sostituisce l'eventuale
     // fotografia fallita: il retry non deve riscrivere testo superato.
     _failedNotes.remove(note.id);
+    _failedBases.remove(note.id);
     _pendingWrite = _persist(
       () => _dao.upsert(note.toRow()),
       onSuccess: () => _onNoteWriteSucceeded(note.id),
@@ -982,6 +1414,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
           unawaited(
             _persist(
               () => _dao.upsertBatch(changed.map((n) => n.toRow()).toList()),
+              onError: (e, st) => _onBatchWriteFailed(changed, e, st),
             ),
           );
         }
@@ -1074,6 +1507,17 @@ class NotesNotifier extends StateNotifier<NotesState> {
       }
     }
 
+    // DATA-14: un pending in debounce tiene una copia con il vecchio
+    // order_index; aggiornala alla versione riordinata così il timer non
+    // annulla il riordino quando scatterà. (Il flush in background a inizio
+    // metodo può averlo già preso in carico: in quel caso la scrittura
+    // guardata di _persistPendingNote fonde comunque i metadati DB.)
+    for (final note in changed) {
+      if (_pendingNotes.containsKey(note.id)) {
+        _pendingNotes[note.id] = note;
+      }
+    }
+
     state = state.copyWith(notes: result, sortOrder: NoteSortOrder.custom);
     if (!wasCustom) {
       // Il riordino attiva l'ordine manuale: va ricordato anche dopo il
@@ -1085,6 +1529,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
       unawaited(
         _persist(
           () => _dao.upsertBatch(changed.map((n) => n.toRow()).toList()),
+          onError: (e, st) => _onBatchWriteFailed(changed, e, st),
         ),
       );
     }
@@ -1142,7 +1587,6 @@ class NotesNotifier extends StateNotifier<NotesState> {
       );
     }
 
-    final previousNotes = state.notes;
     state = state.copyWith(
       notes: _sort([...state.notes, ...newNotes], state.sortOrder),
     );
@@ -1151,10 +1595,33 @@ class NotesNotifier extends StateNotifier<NotesState> {
       await _persistStrict(
         () => _dao.upsertBatch(newNotes.map((n) => n.toRow()).toList()),
       );
-    } catch (_) {
-      // Niente falsi successi: se SQLite non ha accettato il batch, le note
-      // non esistono davvero e vanno tolte anche dallo stato in memoria.
-      if (mounted) state = state.copyWith(notes: previousNotes);
+    } catch (e, st) {
+      // STAB-06: rollback chirurgico — rimuovi solo le note importate ancora
+      // identiche a come sono state inserite. Una nota importata e già
+      // modificata dall'utente, o qualunque altra modifica intervenuta
+      // durante il batch, non deve sparire con lo snapshot precedente: la
+      // versione modificata resta e va in retry di scrittura.
+      if (mounted) {
+        final importedById = {for (final n in newNotes) n.id: n};
+        final kept = <NoteModel>[];
+        for (final note in state.notes) {
+          final imported = importedById[note.id];
+          if (imported == null) {
+            kept.add(note);
+          } else if (!identical(note, imported)) {
+            kept.add(note);
+            if (!_pendingNotes.containsKey(note.id)) {
+              _failedNotes[note.id] = note;
+            }
+          }
+        }
+        state = state.copyWith(notes: kept);
+        if (_failedNotes.isNotEmpty) {
+          _markWriteError(e);
+          _scheduleWriteRetry();
+        }
+        debugPrint('NotesNotifier: import bulk fallito: $e\n$st');
+      }
       rethrow;
     }
 
@@ -1222,7 +1689,6 @@ class NotesNotifier extends StateNotifier<NotesState> {
       orderIndex: newOrderIndex,
     );
 
-    final previousNotes = state.notes;
     final previousActiveId = state.activeNoteId;
     state = state.copyWith(
       notes: _sort([newNote, ...state.notes], state.sortOrder),
@@ -1231,12 +1697,27 @@ class NotesNotifier extends StateNotifier<NotesState> {
 
     try {
       await _persistStrict(() => _dao.upsert(newNote.toRow()));
-    } catch (_) {
+    } catch (e, st) {
+      // STAB-06: rimuovi solo questa nota, e solo se non è stata modificata
+      // nel frattempo; ripristina la selezione solo se è ancora la nostra.
       if (mounted) {
-        state = state.copyWith(
-          notes: previousNotes,
-          activeNoteId: () => previousActiveId,
-        );
+        final current = state.notes
+            .where((n) => n.id == newNote.id)
+            .firstOrNull;
+        if (current != null && identical(current, newNote)) {
+          final notes = state.notes.where((n) => n.id != newNote.id).toList();
+          state = state.copyWith(
+            notes: notes,
+            activeNoteId: () => state.activeNoteId == newNote.id
+                ? previousActiveId
+                : state.activeNoteId,
+          );
+        } else if (current != null && !_pendingNotes.containsKey(newNote.id)) {
+          _failedNotes[newNote.id] = current;
+          _markWriteError(e);
+          _scheduleWriteRetry();
+          debugPrint('NotesNotifier: createNoteFromContent fallita: $e\n$st');
+        }
       }
       rethrow;
     }
@@ -1267,7 +1748,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     updatedList[index] = updatedNote;
 
     state = state.copyWith(notes: updatedList);
-    _debouncedPersist(updatedNote);
+    _debouncedPersist(updatedNote, base: existing);
   }
 
   /// Sposta una nota in un'altra cartella (o fuori da ogni cartella, se
@@ -1294,13 +1775,26 @@ class NotesNotifier extends StateNotifier<NotesState> {
     final updatedList = List<NoteModel>.from(state.notes);
     updatedList[index] = updatedNote;
 
-    final previousNotes = state.notes;
     state = state.copyWith(notes: _sort(updatedList, state.sortOrder));
     try {
       await _persistStrict(() => _dao.upsert(updatedNote.toRow()));
       _failedNotes.remove(id);
-    } catch (_) {
-      if (mounted) state = state.copyWith(notes: previousNotes);
+      _failedBases.remove(id);
+    } catch (e, st) {
+      // STAB-06: ripristina solo questa nota, e solo se nel frattempo non è
+      // stata modificata/cancellata; altrimenti la versione corrente resta
+      // e va in retry (contiene già anche lo spostamento).
+      if (mounted) {
+        final current = state.notes.where((n) => n.id == id).firstOrNull;
+        if (current != null && identical(current, updatedNote)) {
+          _replaceInState(existing);
+        } else if (current != null && !_pendingNotes.containsKey(id)) {
+          _failedNotes[id] = current;
+          _markWriteError(e);
+          _scheduleWriteRetry();
+          debugPrint('NotesNotifier: moveNote fallita: $e\n$st');
+        }
+      }
       rethrow;
     }
   }
@@ -1325,7 +1819,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
       nextActiveId = state.activeNoteId;
     }
 
-    final previousNotes = state.notes;
+    final deletedNote = state.notes[index];
     final previousActiveId = state.activeNoteId;
     state = state.copyWith(
       notes: updatedList,
@@ -1334,12 +1828,19 @@ class NotesNotifier extends StateNotifier<NotesState> {
     try {
       await _persistStrict(() => _dao.upsert(tombstoneRow));
       _failedNotes.remove(id);
+      _failedBases.remove(id);
       _notifyMutationCommitted();
     } catch (_) {
-      if (mounted) {
+      // STAB-06: reinserisci solo la nota cancellata (se non è già ricomparsa
+      // da un refresh) e ripristina la selezione solo se è ancora quella
+      // impostata dalla cancellazione: modifiche/selezioni intervenute
+      // durante la scrittura fallita non vanno annullate.
+      if (mounted && !state.notes.any((n) => n.id == id)) {
         state = state.copyWith(
-          notes: previousNotes,
-          activeNoteId: () => previousActiveId,
+          notes: _sort([...state.notes, deletedNote], state.sortOrder),
+          activeNoteId: () => state.activeNoteId == nextActiveId
+              ? previousActiveId
+              : state.activeNoteId,
         );
       }
       rethrow;
@@ -1474,7 +1975,11 @@ final notesProvider = StateNotifierProvider<NotesNotifier, NotesState>((ref) {
   return notifier;
 });
 
-/// Provider for the currently active note
+/// Provider for the currently active note.
+///
+/// STAB-16: se `activeNoteId` non è (ancora/più) in lista restituisce `null`,
+/// MAI la prima nota: shortcut/toolbar/export non devono agire in silenzio
+/// su una nota diversa da quella attiva durante le transizioni sync/refresh.
 final activeNoteProvider = Provider<NoteModel?>((ref) {
   final activeNoteId = ref.watch(notesProvider.select((s) => s.activeNoteId));
   if (activeNoteId == null) return null;
@@ -1482,5 +1987,5 @@ final activeNoteProvider = Provider<NoteModel?>((ref) {
   for (final note in notes) {
     if (note.id == activeNoteId) return note;
   }
-  return notes.isNotEmpty ? notes.first : null;
+  return null;
 });

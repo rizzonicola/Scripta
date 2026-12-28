@@ -55,6 +55,14 @@ class _FakeDao implements NotesDao {
   }
 
   @override
+  Future<List<String>> applyRemoteLWWBatchWithConflictCopyIds(
+    List<NoteRow> remotes,
+  ) async {
+    await applyRemoteLWWBatch(remotes);
+    return const [];
+  }
+
+  @override
   Future<List<NoteRow>> listDirty() async => rows.values.toList();
 
   @override

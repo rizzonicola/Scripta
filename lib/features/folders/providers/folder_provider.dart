@@ -122,6 +122,19 @@ class FolderNotifier extends StateNotifier<FolderState> {
   /// del DB può essere precedente alla delete e non deve resuscitarli.
   final Set<String> _deletedBeforeLoad = <String>{};
 
+  /// Id la cui cascade di cancellazione non è ancora confermata su DB
+  /// (in coda o fallita): un refresh non deve farli ricomparire dalla
+  /// fotografia DB precedente alla delete (STAB-07).
+  final Set<String> _unpersistedDeleteIds = <String>{};
+
+  /// STAB-07: generazione delle mutazioni in memoria. Un refresh la confronta
+  /// prima/dopo la lettura DB: se è cambiata, la fotografia è vecchia.
+  int _generation = 0;
+
+  /// Refresh differito quando lo stato cambia di continuo durante le letture:
+  /// niente rinuncia silenziosa.
+  Timer? _deferredRefreshTimer;
+
   /// Coda delle scritture su SQLite: mantiene l'ordine UI (crea -> rinomina ->
   /// elimina) e impedisce che un upsert partito prima di una delete la
   /// faccia "risorgere" scrivendo dopo la cascade. Un errore viene ritentato
@@ -147,11 +160,17 @@ class FolderNotifier extends StateNotifier<FolderState> {
   final Duration writeRetryBase;
 
   bool _initialLoadComplete = false;
+  bool _initialLoadFailed = false;
   final Completer<void> _readyCompleter = Completer<void>();
 
   /// Vero quando il primo caricamento (inclusa `repairCycles`) è terminato.
   @visibleForTesting
   bool get initialLoadComplete => _initialLoadComplete;
+
+  /// Vero se il primo caricamento è terminato CON ERRORE: l'albero in
+  /// memoria può essere vuoto/parziale e non va dichiarato «caricato»
+  /// (es. l'export deve fermarsi, review-02 P2-6).
+  bool get initialLoadFailed => _initialLoadFailed;
 
   /// Completa quando il primo caricamento delle cartelle è terminato.
   ///
@@ -276,6 +295,13 @@ class FolderNotifier extends StateNotifier<FolderState> {
   Future<void> _runInitialLoad() async {
     try {
       await _loadFromDb(validateSelection: true);
+    } catch (e, st) {
+      // `ready` completa comunque (chi aspetta solo «non più in caricamento»
+      // non deve restare appeso), ma il fallimento resta dichiarato in
+      // [initialLoadFailed] per chi richiede lo stato completo.
+      _initialLoadFailed = true;
+      debugPrint('FolderNotifier: caricamento iniziale fallito: $e\n$st');
+      _markWriteError(e);
     } finally {
       _initialLoadComplete = true;
       if (!_readyCompleter.isCompleted) _readyCompleter.complete();
@@ -294,37 +320,77 @@ class FolderNotifier extends StateNotifier<FolderState> {
   /// La selezione si rilegge DOPO l'await: se l'utente ne ha scelta un'altra
   /// mentre il DB veniva letto, si valida quella, non quella iniziale.
   Future<void> _loadFromDb({bool validateSelection = false}) async {
-    if (!_hasLoadedOnce) {
+    for (var attempt = 0; attempt < 5; attempt++) {
+      // STAB-07: drena la coda scritture in LOOP prima di leggere — un
+      // refresh non deve applicare una fotografia precedente a una
+      // mutazione locale appena richiesta (crea/rinomina/elimina durante
+      // una sync) cancellandola dalla UI.
+      var queue = _writeQueue;
+      await queue;
+      while (!identical(queue, _writeQueue)) {
+        queue = _writeQueue;
+        await queue;
+      }
+      if (!mounted) return;
+
+      final generation = _generation;
+      // DATA-16/STAB-18: ripara cicli/orfani a OGNI caricamento, non solo al
+      // primo — una sync può introdurli in qualunque momento.
       await _foldersDao.repairCycles(
         DateTime.now().toUtc().millisecondsSinceEpoch,
       );
-    }
-    var rows = [...await _foldersDao.getActive()];
-    if (!mounted) return;
-    if (!_hasLoadedOnce) {
-      // Le righe toccate in memoria prima che la lettura finisse vincono sulla
-      // fotografia del DB; quelle cancellate nel frattempo non risorgono.
-      final byId = {for (final row in rows) row.id: row};
-      for (final local in _activeRows) {
-        if (!_deletedBeforeLoad.contains(local.id)) byId[local.id] = local;
+      var rows = [...await _foldersDao.getActive()];
+      if (!mounted) return;
+      // Mutazione intervenuta durante riparazione/lettura: fotografia
+      // vecchia, rileggi dopo aver drenato la nuova scrittura.
+      if (_generation != generation || !identical(queue, _writeQueue)) {
+        continue;
       }
-      rows = byId.values
-          .where((row) => !_deletedBeforeLoad.contains(row.id))
-          .toList();
-      _deletedBeforeLoad.clear();
-      _hasLoadedOnce = true;
-    }
-    _activeRows = rows;
 
-    var next = state.copyWith(rootFolders: FolderNode.buildForest(rows));
-    final selected = state.selectedFolderId;
-    if (validateSelection &&
-        selected != null &&
-        !rows.any((r) => r.id == selected)) {
-      next = next.copyWith(selectedFolderId: () => null);
+      if (!_hasLoadedOnce || _hasFailedWrites) {
+        // Le righe toccate in memoria vincono sulla fotografia del DB;
+        // quelle cancellate e non ancora persistite non risorgono. Le
+        // cartelle nuove arrivate da remoto (solo nel DB) restano visibili.
+        final byId = {for (final row in rows) row.id: row};
+        for (final local in _activeRows) {
+          if (!_deletedBeforeLoad.contains(local.id) &&
+              !_unpersistedDeleteIds.contains(local.id)) {
+            byId[local.id] = local;
+          }
+        }
+        rows = byId.values
+            .where(
+              (row) =>
+                  !_deletedBeforeLoad.contains(row.id) &&
+                  !_unpersistedDeleteIds.contains(row.id),
+            )
+            .toList();
+        _deletedBeforeLoad.clear();
+        _hasLoadedOnce = true;
+      }
+      _activeRows = rows;
+
+      var next = state.copyWith(rootFolders: FolderNode.buildForest(rows));
+      final selected = state.selectedFolderId;
+      if (validateSelection &&
+          selected != null &&
+          !rows.any((r) => r.id == selected)) {
+        next = next.copyWith(selectedFolderId: () => null);
+      }
+      state = next;
+      _publishScope(state.selectedFolderId);
+      return;
     }
-    state = next;
-    _publishScope(state.selectedFolderId);
+    // Stato modificato di continuo: riprogramma invece di rinunciare in
+    // silenzio lasciando la UI stale.
+    if (_deferredRefreshTimer?.isActive != true) {
+      _deferredRefreshTimer = Timer(const Duration(milliseconds: 300), () {
+        _deferredRefreshTimer = null;
+        if (mounted) {
+          unawaited(_loadFromDb(validateSelection: validateSelection));
+        }
+      });
+    }
   }
 
   /// Ricarica l'albero dal database locale. Esposto principalmente per la
@@ -332,7 +398,15 @@ class FolderNotifier extends StateNotifier<FolderState> {
   Future<void> refreshFromDb() => _loadFromDb();
 
   void _publishState() {
+    _generation++;
     state = state.copyWith(rootFolders: FolderNode.buildForest(_activeRows));
+  }
+
+  @override
+  void dispose() {
+    _deferredRefreshTimer?.cancel();
+    _deferredRefreshTimer = null;
+    super.dispose();
   }
 
   void selectFolder(String? folderId) {
@@ -417,6 +491,7 @@ class FolderNotifier extends StateNotifier<FolderState> {
     final idsToDelete = _collectSubtreeIds(id);
     if (idsToDelete.isEmpty) return;
     if (!_hasLoadedOnce) _deletedBeforeLoad.addAll(idsToDelete);
+    _unpersistedDeleteIds.addAll(idsToDelete);
 
     if (state.selectedFolderId != null &&
         idsToDelete.contains(state.selectedFolderId)) {
@@ -444,6 +519,7 @@ class FolderNotifier extends StateNotifier<FolderState> {
         // stesso commit di note e cartelle.
         deleteAttachmentsInFolders: _attachmentsDao.softDeleteInFoldersTxn,
       );
+      _unpersistedDeleteIds.removeAll(idsToDelete);
       // La lista allegati si ricarica dal DB (ponte privo di import ciclici).
       _ref.read(attachmentSyncBridgeProvider).notifyChanged();
       // Le note della cartella cancellata sono sparite anche dal DB locale:
@@ -637,9 +713,9 @@ class FolderNotifier extends StateNotifier<FolderState> {
 
     // Nessun cambiamento reale: evita riscritture e notifiche inutili.
     if (oldParentId == newParentId) {
-      final currentIds = _orderedSiblings(
-        oldParentId,
-      ).map((r) => r.id).toList(growable: false);
+      final currentIds = _orderedSiblings(oldParentId)
+          .map((r) => r.id)
+          .toList(growable: false);
       final proposed = [...newSiblings];
       proposed.insert(clamped, dragged);
       var same = true;

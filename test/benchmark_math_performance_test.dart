@@ -1,4 +1,13 @@
 // ignore_for_file: avoid_print, deprecated_member_use
+// TEST-05/06 — benchmark diagnostici, NON test di regressione: le soglie di
+// tempo su runner CI condivisi producono falsi rossi (o non proteggono
+// nulla). Perciò i test di pura misura sono saltati nella suite ordinaria e
+// si eseguono su richiesta con:
+//   flutter test --dart-define=RUN_BENCHMARKS=true \
+//     test/benchmark_math_performance_test.dart
+// Il test 4 (integrità selezione) è funzionale e resta sempre attivo.
+// I due benchmark che non asserivano nulla (3 e 5) hanno ora asserzioni di
+// sanità minime sui valori misurati, così anche da attivi guardano qualcosa.
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_math_fork/tex.dart'
@@ -11,6 +20,11 @@ import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/utils/markdown_math.dart';
 import 'package:scripta/features/editor/presentation/display_math_block.dart';
 import 'package:scripta/features/editor/presentation/markdown_rendered_view.dart';
+
+const bool _runBenchmarks = bool.fromEnvironment('RUN_BENCHMARKS');
+const String _benchmarkSkip =
+    'benchmark diagnostico: eseguire con '
+    '--dart-define=RUN_BENCHMARKS=true (TEST-05)';
 
 void main() {
   final benchmarkMarkdown = StringBuffer()
@@ -138,6 +152,7 @@ void main() {
         );
         expect(avgMs, lessThan(30.0));
       },
+      skip: _runBenchmarks ? false : _benchmarkSkip,
     );
 
     test('1b. Parsing su note lunghe: 100 KB e 1 MB', () {
@@ -152,7 +167,7 @@ void main() {
         );
         expect(elapsedMicros, lessThan(budgetMicros));
       }
-    });
+    }, skip: _runBenchmarks ? false : _benchmarkSkip);
 
     testWidgets('2. Baseline UI Lifecycle: apertura nota, initial build & layout', (
       tester,
@@ -221,7 +236,7 @@ void main() {
       // pumpAndSettle può non terminare mai se resta un'animazione continua
       // (cursore, indicatori): si usa un numero finito di frame.
       await tester.pump(const Duration(milliseconds: 500));
-    });
+    }, skip: !_runBenchmarks);
 
     testWidgets('3. Confronto Diretto: flutter_md nativo vs WidgetSpan(Math.tex) inline', (
       tester,
@@ -353,7 +368,16 @@ void main() {
       print(
         '    - Overhead RenderObjects: +${((countRenderObjectsB - countRenderObjectsA) / countRenderObjectsA * 100).toStringAsFixed(1)}% (+${countRenderObjectsB - countRenderObjectsA} nodi nel render tree)',
       );
-    });
+      // Sanità minima (TEST-06): entrambi i percorsi hanno davvero
+      // renderizzato qualcosa e prodotto misure finite e positive.
+      expect(mdMs, greaterThan(0));
+      expect(spanMs, greaterThan(0));
+      expect(countRenderObjectsA, greaterThan(0));
+      expect(countRenderObjectsB, greaterThan(0));
+      // 20 paragrafi x 4 formule WidgetSpan: il percorso ibrido crea
+      // strutturalmente più nodi del canvas nativo.
+      expect(countRenderObjectsB, greaterThan(countRenderObjectsA));
+    }, skip: !_runBenchmarks);
 
     testWidgets('4. Model-Anchored Selection Integrity Check', (tester) async {
       await tester.pumpWidget(
@@ -500,7 +524,18 @@ void main() {
         print(
           '    - Risparmio CPU per frame di scroll:    -${deltaMs.toStringAsFixed(2)} ms (-${percentSaved.toStringAsFixed(1)}% di tempo di build/layout!)',
         );
+        // Sanità minima (TEST-06): campioni completi e statistiche coerenti
+        // (nessuna soglia sul risparmio: su hardware rumoroso può invertirsi,
+        // ed è esattamente perché è un benchmark e non una regressione).
+        expect(withoutCacheTimes, hasLength(iterations));
+        expect(withCacheTimes, hasLength(iterations));
+        expect(avgWithout, greaterThan(0));
+        expect(avgWith, greaterThan(0));
+        expect(p50Without, lessThanOrEqualTo(p99Without));
+        expect(p50With, lessThanOrEqualTo(p99With));
+        expect(percentSaved.isFinite, isTrue);
       },
+      skip: !_runBenchmarks,
     );
   });
 }

@@ -48,9 +48,17 @@ class _FakeApi extends BlobApiService {
   BlobConfig? config;
   int createdChunkBytes = 100;
 
+  /// Server ostile/buggato (R-01): ack 204 senza progresso, o +1 byte.
+  bool ackZeroProgress = false;
+  bool ackPlusOne = false;
+
   @override
-  Future<BlobConfig> getConfig({required String baseUrl, required String token}) async =>
-      config ?? BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
+  Future<BlobConfig> getConfig({
+    required String baseUrl,
+    required String token,
+  }) async =>
+      config ??
+      BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
 
   @override
   Future<BlobUploadSession> createUpload({
@@ -61,11 +69,15 @@ class _FakeApi extends BlobApiService {
     String? mime,
   }) async {
     if (createError != null) throw createError!;
-    if (existsAlready) return const BlobUploadSession(status: BlobUploadStatus.exists);
+    if (existsAlready) {
+      return const BlobUploadSession(status: BlobUploadStatus.exists);
+    }
     expectedSha = sha256;
     expectedSize = size;
     return BlobUploadSession(
-      status: received.isEmpty ? BlobUploadStatus.created : BlobUploadStatus.resumed,
+      status: received.isEmpty
+          ? BlobUploadStatus.created
+          : BlobUploadStatus.resumed,
       uploadId: 'up1',
       offset: received.length,
       chunkBytes: createdChunkBytes,
@@ -73,7 +85,11 @@ class _FakeApi extends BlobApiService {
   }
 
   @override
-  Future<int> headUpload({required String baseUrl, required String token, required String uploadId}) async {
+  Future<int> headUpload({
+    required String baseUrl,
+    required String token,
+    required String uploadId,
+  }) async {
     headCalls++;
     return received.length;
   }
@@ -97,6 +113,13 @@ class _FakeApi extends BlobApiService {
       throw const SocketException('rete caduta');
     }
     if (offset != received.length) throw BlobOffsetMismatch(received.length);
+    if (ackZeroProgress) {
+      return BlobPatchResult(complete: false, newOffset: offset);
+    }
+    if (ackPlusOne) {
+      received.add(bytes.first);
+      return BlobPatchResult(complete: false, newOffset: received.length);
+    }
     received.addAll(bytes);
     if (!_failedAfterAccept &&
         failPatchAfterAccept >= 0 &&
@@ -120,7 +143,9 @@ class _FakeApi extends BlobApiService {
   }) async {
     downloadCalls++;
     rangeStarts.add(rangeStart);
-    if (downloadDelay > Duration.zero) await Future<void>.delayed(downloadDelay);
+    if (downloadDelay > Duration.zero) {
+      await Future<void>.delayed(downloadDelay);
+    }
     final data = blobs[sha256];
     if (data == null) throw BlobApiException('x', 404, code: 'blob_not_found');
     var slice = data.sublist(rangeStart);
@@ -142,21 +167,22 @@ class _FakeApi extends BlobApiService {
   }
 }
 
-AttachmentRow _row(String id, Uint8List bytes, {int uploadState = 1}) => AttachmentRow(
-  id: id,
-  name: '$id.pdf',
-  folderId: null,
-  kind: 'pdf',
-  mime: 'application/pdf',
-  sizeBytes: bytes.length,
-  sha256: _sha(bytes),
-  isFavorite: false,
-  isPinned: false,
-  createdAt: 1,
-  updatedAt: 1,
-  deletedAt: null,
-  uploadState: uploadState,
-);
+AttachmentRow _row(String id, Uint8List bytes, {int uploadState = 1}) =>
+    AttachmentRow(
+      id: id,
+      name: '$id.pdf',
+      folderId: null,
+      kind: 'pdf',
+      mime: 'application/pdf',
+      sizeBytes: bytes.length,
+      sha256: _sha(bytes),
+      isFavorite: false,
+      isPinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+      deletedAt: null,
+      uploadState: uploadState,
+    );
 
 void main() {
   late Directory tmp;
@@ -186,7 +212,9 @@ void main() {
     await AppDatabase.instance.close();
     tmp = await Directory.systemTemp.createTemp('scripta_transfer_');
     AppDatabase.debugDatabasePathOverride = p.join(tmp.path, 'db.sqlite');
-    store = AttachmentStore(rootProvider: () async => Directory(p.join(tmp.path, 'att')));
+    store = AttachmentStore(
+      rootProvider: () async => Directory(p.join(tmp.path, 'att')),
+    );
     dao = AttachmentsDao();
     api = _FakeApi();
     uploaded = 0;
@@ -201,7 +229,11 @@ void main() {
     if (await tmp.exists()) await tmp.delete(recursive: true);
   });
 
-  Future<AttachmentRow> addLocal(String id, Uint8List bytes, {int state = 1}) async {
+  Future<AttachmentRow> addLocal(
+    String id,
+    Uint8List bytes, {
+    int state = 1,
+  }) async {
     final f = await store.fileFor(_sha(bytes));
     await f.parent.create(recursive: true);
     await f.writeAsBytes(bytes);
@@ -221,19 +253,22 @@ void main() {
     expect((await dao.getDirtyForPush()).map((r) => r.id), ['a']);
   });
 
-  test('il blocco non supera mai 4 MiB anche con min_chunk_bytes alto', () async {
-    api.config = const BlobConfig(
-      chunkBytes: 4 * 1024 * 1024,
-      minChunkBytes: 8 * 1024 * 1024,
-      maxChunkBytes: 16 * 1024 * 1024,
-    );
-    api.createdChunkBytes = 8 * 1024 * 1024;
-    final bytes = _pdf(5 * 1024 * 1024);
-    await addLocal('a', bytes);
-    await svc.pump();
-    expect(api.patchSizes, isNotEmpty);
-    expect(api.patchSizes.every((n) => n <= 4 * 1024 * 1024), isTrue);
-  });
+  test(
+    'il blocco non supera mai 4 MiB anche con min_chunk_bytes alto',
+    () async {
+      api.config = const BlobConfig(
+        chunkBytes: 4 * 1024 * 1024,
+        minChunkBytes: 8 * 1024 * 1024,
+        maxChunkBytes: 16 * 1024 * 1024,
+      );
+      api.createdChunkBytes = 8 * 1024 * 1024;
+      final bytes = _pdf(5 * 1024 * 1024);
+      await addLocal('a', bytes);
+      await svc.pump();
+      expect(api.patchSizes, isNotEmpty);
+      expect(api.patchSizes.every((n) => n <= 4 * 1024 * 1024), isTrue);
+    },
+  );
 
   test('interruzione a metà: HEAD e ripresa dall\'offset accettato', () async {
     final bytes = _pdf(450);
@@ -264,17 +299,20 @@ void main() {
     expect(svc.progress.value.containsKey('a'), isFalse);
   });
 
-  test('download fallito per rete: "Riprova" dell\'utente scarica subito', () async {
-    final bytes = _pdf(300);
-    await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
-    // Il blob non c'è ancora sul fake: 404 => "mancante"; poi compare.
-    await svc.enqueueDownload('d', userInitiated: true);
-    expect(svc.progress.value['d']?.error, TransferError.missingOnServer);
-    api.blobs[_sha(bytes)] = bytes;
-    await svc.enqueueDownload('d', userInitiated: true);
-    expect(await store.exists(_sha(bytes)), isTrue);
-    expect(svc.progress.value.containsKey('d'), isFalse);
-  });
+  test(
+    'download fallito per rete: "Riprova" dell\'utente scarica subito',
+    () async {
+      final bytes = _pdf(300);
+      await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
+      // Il blob non c'è ancora sul fake: 404 => "mancante"; poi compare.
+      await svc.enqueueDownload('d', userInitiated: true);
+      expect(svc.progress.value['d']?.error, TransferError.missingOnServer);
+      api.blobs[_sha(bytes)] = bytes;
+      await svc.enqueueDownload('d', userInitiated: true);
+      expect(await store.exists(_sha(bytes)), isTrue);
+      expect(svc.progress.value.containsKey('d'), isFalse);
+    },
+  );
 
   test('due righe con lo stesso sha: un solo download, file integro', () async {
     final bytes = _pdf(400);
@@ -336,7 +374,11 @@ void main() {
     await svc.enqueueDownload('d', userInitiated: true);
     expect(api.rangeStarts.first, 120);
     expect(await store.exists(sha), isTrue);
-    expect(await File(p.join(tmp.path, 'att', sha.substring(0, 2), sha)).readAsBytes(), bytes);
+    expect(
+      await File(p.join(tmp.path, 'att', sha.substring(0, 2), sha))
+          .readAsBytes(),
+      bytes,
+    );
   });
 
   test('download corrotto: un nuovo tentativo poi errore "corrotto"', () async {
@@ -350,17 +392,20 @@ void main() {
     expect(svc.progress.value['d']?.error, TransferError.corrupted);
   });
 
-  test('download oltre la size dichiarata: interrotto e .part eliminato', () async {
-    final bytes = _pdf(300);
-    final sha = _sha(bytes);
-    await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
-    api.blobs[sha] = bytes;
-    api.extraDownloadBytes = 5000;
-    await svc.enqueueDownload('d', userInitiated: true);
-    expect(svc.progress.value['d']?.error, TransferError.corrupted);
-    expect(await store.exists(sha), isFalse);
-    expect(await (await store.partFor(sha)).exists(), isFalse);
-  });
+  test(
+    'download oltre la size dichiarata: interrotto e .part eliminato',
+    () async {
+      final bytes = _pdf(300);
+      final sha = _sha(bytes);
+      await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
+      api.blobs[sha] = bytes;
+      api.extraDownloadBytes = 5000;
+      await svc.enqueueDownload('d', userInitiated: true);
+      expect(svc.progress.value['d']?.error, TransferError.corrupted);
+      expect(await store.exists(sha), isFalse);
+      expect(await (await store.partFor(sha)).exists(), isFalse);
+    },
+  );
 
   test('blob_not_found: stato "mancante sul server"', () async {
     final bytes = _pdf(100);
@@ -405,5 +450,163 @@ void main() {
     // L'upload è stato annullato: lo stato non è passato a 0 per il vecchio account.
     expect((await dao.getById('a'))!.uploadState, 1);
     expect(api.patchCalls, 1);
+  });
+
+  // ---- bonifica 2026-12-28: ATT-01/03/08 -------------------------------
+
+  AttachmentRow remoteRow(
+    String id, {
+    required int sizeBytes,
+    String kind = 'pdf',
+    String mime = 'application/pdf',
+    String? sha,
+  }) => AttachmentRow(
+    id: id,
+    name: '$id.pdf',
+    folderId: null,
+    kind: kind,
+    mime: mime,
+    sizeBytes: sizeBytes,
+    sha256: sha ?? 'a' * 64,
+    isFavorite: false,
+    isPinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+    deletedAt: null,
+    uploadState: 0,
+  );
+
+  test(
+    'download NON rifiutato se size oltre max_file_bytes attuale (R-06)',
+    () async {
+      // max_file_bytes è un limite di upload: un file caricato quando il
+      // server consentiva di più resta scaricabile anche se l'admin ha
+      // poi abbassato il limite. Vale solo il tetto assoluto locale.
+      api.config = const BlobConfig(maxFileBytes: 1000);
+      final bytes = _pdf(5000);
+      await dao.applyRemoteLWWBatch([_row('big', bytes, uploadState: 0)]);
+      api.blobs[_sha(bytes)] = bytes;
+      await svc.enqueueDownload('big', userInitiated: true);
+      expect(api.downloadCalls, 1);
+      expect(await store.exists(_sha(bytes)), isTrue);
+      expect(svc.progress.value.containsKey('big'), isFalse);
+    },
+  );
+
+  test('ack a progresso zero: niente loop, errore di rete (R-01)', () async {
+    api.ackZeroProgress = true;
+    await addLocal('a', _pdf(450));
+    await svc.pump();
+    // Tentativi limitati (non un loop infinito che blocca la coda).
+    expect(api.patchCalls, lessThanOrEqualTo(5));
+    expect(svc.progress.value['a']?.error, TransferError.network);
+    expect((await dao.getById('a'))!.uploadState, 1); // resta pending
+  });
+
+  test('ack +1 byte a giro: giri limitati, errore di rete (R-01)', () async {
+    api.ackPlusOne = true;
+    await addLocal('a', _pdf(450));
+    await svc.pump();
+    expect(api.patchCalls, lessThanOrEqualTo(40));
+    expect(svc.progress.value['a']?.error, TransferError.network);
+    expect((await dao.getById('a'))!.uploadState, 1);
+  });
+
+  test(
+    'download rifiutato con size_bytes non positivo o astronomico',
+    () async {
+      await dao.applyRemoteLWWBatch([
+        remoteRow('zero', sizeBytes: 0),
+        remoteRow('huge', sizeBytes: 500000000000, sha: 'b' * 64),
+      ]);
+      await svc.enqueueDownload('zero', userInitiated: true);
+      await svc.enqueueDownload('huge', userInitiated: true);
+      expect(api.downloadCalls, 0);
+      expect(svc.progress.value['zero']?.error, TransferError.corrupted);
+      expect(svc.progress.value['huge']?.error, TransferError.corrupted);
+    },
+  );
+
+  test('download rifiutato con kind/mime incoerenti (ATT-03)', () async {
+    await dao.applyRemoteLWWBatch([
+      remoteRow('mix', sizeBytes: 100, kind: 'image', mime: 'application/pdf'),
+      remoteRow(
+        'bad',
+        sizeBytes: 100,
+        kind: 'pdf',
+        mime: 'text/html',
+        sha: 'c' * 64,
+      ),
+    ]);
+    await svc.enqueueDownload('mix', userInitiated: true);
+    await svc.enqueueDownload('bad', userInitiated: true);
+    expect(api.downloadCalls, 0);
+    expect(svc.progress.value['mix']?.error, TransferError.corrupted);
+    expect(svc.progress.value['bad']?.error, TransferError.corrupted);
+  });
+
+  test(
+    'byte PDF dichiarati PNG: ri-sniff rifiuta la promozione (ATT-03)',
+    () async {
+      final bytes = _pdf(300);
+      final row = remoteRow(
+        'd',
+        sizeBytes: bytes.length,
+        kind: 'image',
+        mime: 'image/png',
+        sha: _sha(bytes),
+      );
+      await dao.applyRemoteLWWBatch([row]);
+      api.blobs[_sha(bytes)] = bytes;
+      await svc.enqueueDownload('d', userInitiated: true);
+      expect(await store.exists(_sha(bytes)), isFalse);
+      expect(svc.progress.value['d']?.error, TransferError.corrupted);
+    },
+  );
+
+  test(
+    'max_file_bytes server enorme: tetto locale assoluto (ATT-01/10)',
+    () async {
+      api.config = const BlobConfig(
+        maxFileBytes: 500 * 1024 * 1024 * 1024,
+        chunkBytes: 100,
+        minChunkBytes: 10,
+        maxChunkBytes: 1000,
+      );
+      await addLocal('a', _pdf(100));
+      await svc.pump(); // carica la config
+      expect(svc.maxFileBytes, kAttachmentAbsoluteMaxBytes);
+    },
+  );
+
+  test(
+    'upload rifiutato se il blob locale non corrisponde alla riga',
+    () async {
+      final bytes = _pdf(300);
+      final row = await addLocal('a', bytes);
+      // Tronca il blob dopo la creazione della riga (bit-rot / ripristino).
+      final f = await store.fileFor(row.sha256);
+      await f.writeAsBytes(bytes.sublist(0, 100));
+      await svc.pump();
+      expect(api.patchCalls, 0);
+      expect(svc.progress.value['a']?.error, TransferError.corrupted);
+      expect(
+        (await dao.getById('a'))!.uploadState,
+        1,
+      ); // non rifiutato dal server
+    },
+  );
+
+  test('blob locale troncato: il download lo sostituisce (ATT-08)', () async {
+    final bytes = _pdf(300);
+    final sha = _sha(bytes);
+    await dao.applyRemoteLWWBatch([_row('d', bytes, uploadState: 0)]);
+    final f = await store.fileFor(sha);
+    await f.parent.create(recursive: true);
+    await f.writeAsBytes(bytes.sublist(0, 50)); // presente ma troncato
+    api.blobs[sha] = bytes;
+    await svc.enqueueDownload('d', userInitiated: true);
+    expect(api.downloadCalls, 1);
+    expect(await f.readAsBytes(), bytes);
   });
 }

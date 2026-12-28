@@ -315,7 +315,7 @@ void main() {
       '${pathOf(n.folderId) ?? 'radice'}|${n.title}|${n.content}',
   ];
 
-  Future<({int importedNotes, int importedFolders})> commit(
+  Future<ImportCommitResult> commit(
     List<ImportEntry> entries,
   ) async {
     final result = await ImportService.commitEntries(folders, notes, entries);

@@ -13,6 +13,7 @@ import '../attachment_constants.dart';
 import '../models/attachment_model.dart';
 import '../providers/attachment_services_provider.dart';
 import '../providers/attachments_provider.dart';
+import '../services/attachment_store.dart';
 import 'attachment_snackbar.dart';
 
 /// Azioni sugli allegati condivise da card, menu contestuale e visualizzatore.
@@ -26,10 +27,13 @@ abstract final class AttachmentActions {
   ) async {
     final strings = AttachmentStrings.of(context);
     final notifier = ref.read(attachmentsProvider.notifier);
-    final controller = TextEditingController(text: a.name);
+    // ATT-16: il campo parte dal nome sanificato (niente controllo/bidi
+    // grezzi in UI); salvare senza modifiche ripulisce anche la riga.
+    final displayName = attachmentDisplayName(a.name);
+    final controller = TextEditingController(text: displayName);
     controller.selection = TextSelection(
       baseOffset: 0,
-      extentOffset: a.name.length,
+      extentOffset: displayName.length,
     );
     var invalid = false;
     final result = await showDialog<String>(
@@ -105,7 +109,7 @@ abstract final class AttachmentActions {
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: Text(strings.deleteTitle),
-        content: Text(strings.deleteMessage(a.name)),
+        content: Text(strings.deleteMessage(attachmentDisplayName(a.name))),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(false),
@@ -153,7 +157,7 @@ abstract final class AttachmentActions {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            row(strings.infoName, a.name),
+            row(strings.infoName, attachmentDisplayName(a.name)),
             row(strings.infoType, '$kind (${a.mime})'),
             row(strings.infoSize, strings.formatSize(a.sizeBytes)),
             row(strings.infoCreated, fmt.format(a.createdAt)),
@@ -172,7 +176,10 @@ abstract final class AttachmentActions {
 
   /// "Salva una copia": come l'export delle note, passa i byte al selettore
   /// di sistema (`FilePicker.saveFile`). Per file molto grandi i byte vanno
-  /// comunque in memoria: sopra 50 MiB si avvisa l'utente prima di procedere.
+  /// comunque in memoria: sopra [kAttachmentSaveCopyConfirmBytes] (dimensione
+  /// REALE su disco, non quella dichiarata) serve una conferma esplicita
+  /// prima di leggerli (ATT-09). Il nome proposto al selettore è sanificato
+  /// e con estensione coerente col MIME (ATT-03).
   static Future<void> saveCopy(
     BuildContext context,
     WidgetRef ref,
@@ -187,14 +194,43 @@ abstract final class AttachmentActions {
       }
       return;
     }
-    if (a.sizeBytes > 50 * 1024 * 1024 && context.mounted) {
-      showAttachmentSnackBar(context, strings.largeFileWarning);
+    final int realBytes;
+    try {
+      realBytes = await file.length();
+    } on FileSystemException {
+      if (context.mounted) {
+        showAttachmentSnackBar(context, strings.fileMissing, isError: true);
+      }
+      return;
+    }
+    if (realBytes > kAttachmentSaveCopyConfirmBytes) {
+      if (!context.mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          title: Text(strings.saveCopy),
+          content: Text(
+            '${strings.largeFileWarning} (${strings.formatSize(realBytes)})',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text(strings.saveCopy),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
     }
     try {
       final bytes = await file.readAsBytes();
       final uri = await FilePicker.saveFile(
         dialogTitle: strings.saveCopy,
-        fileName: a.name,
+        fileName: sanitizeAttachmentFileName(a.name, mime: a.mime),
         bytes: bytes,
         mimeType: a.mime,
       );

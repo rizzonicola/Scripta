@@ -12,9 +12,11 @@ internal fun fileNameFor(displayName: String?, mimeType: String?): String {
     val cleaned = displayName
         ?.substringAfterLast('/')
         ?.substringAfterLast('\\')
-        ?.filter { !Character.isISOControl(it) }
+        // Controllo, override bidirezionali e zero-width: il nome non deve
+        // poter fingere un'estensione diversa da quella reale (ATT-03/16).
+        ?.filter { !Character.isISOControl(it) && it !in unsafeNameChars }
         ?.trim()
-        ?.trimEnd('.')
+        ?.trimEnd('.', ' ')
         ?.take(60)
         ?.dropTrailingHighSurrogate()
         ?.takeUnless { it.isEmpty() || it == "." || it == ".." }
@@ -41,6 +43,14 @@ internal fun fileNameFor(displayName: String?, mimeType: String?): String {
 // finale resterebbe invalido per il filesystem.
 private fun String.dropTrailingHighSurrogate(): String =
     if (isNotEmpty() && last().isHighSurrogate()) dropLast(1) else this
+
+private val unsafeNameChars: Set<Char> = buildSet {
+    addAll('\u202A'..'\u202E') // override/embedding bidirezionali
+    addAll('\u2066'..'\u2069') // isolati bidirezionali
+    addAll(
+        listOf('\u200B', '\u200C', '\u200D', '\u200E', '\u200F', '\u061C', '\uFEFF')
+    )
+}
 
 // Allineato a importableExtensions e kAttachmentExtensionToMime del lato Dart:
 // il nome materializzato decide se il file diventa una nota o un allegato.

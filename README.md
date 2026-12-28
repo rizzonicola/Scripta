@@ -68,7 +68,7 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 - **Instant local search** across titles and content, with highlighted matches that stay formatted in the reading view.
 - **Desktop-class workflow:** right-click menus for notes, folders, empty areas and *All notes*, plus a full keyboard shortcut set (`F1` shows the list).
 - **Open files and folders natively** on Linux, Windows and macOS, or drag Markdown files and folders onto the window to import them.
-- **Backups without lock-in.** Export a complete ZIP archive or plain Markdown files at any time.
+- **Backups without lock-in.** Export a ZIP archive or plain Markdown files at any time. The ZIP contains your notes plus the attachments already downloaded on this device; attachments that were never downloaded travel as metadata only, so download them first if you need a fully self-contained archive.
 
 ## 🔄 Optional self-hosted sync
 
@@ -86,12 +86,12 @@ Synchronization is deliberately separate from the local experience: the app neve
 | Platform | Packages | Status |
 |:---|:---|:---:|
 | **Android** | Universal APK and split APKs | ✅ Supported |
-| **Linux** | x64 tarball and Flatpak bundle | ✅ Supported |
+| **Linux** | x64 tarball, Flatpak bundle and AppImage | ✅ Supported |
 | **Windows** | x64 and ARM64 installers | ✅ Supported |
 | **macOS** | Universal DMG (Intel and Apple Silicon) | ✅ Supported |
 | **iOS** | Unsigned IPA for sideloading | ✅ Supported |
 
-> **Android / F-Droid:** F-Droid inclusion is in progress. Until the listing is available, download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest).
+> **Android / F-Droid:** Scripta is available on [F-Droid](https://f-droid.org/packages/cc.poppi.scripta/), or download the APK directly from [Releases](https://github.com/rizzonicola/Scripta/releases/latest). Note that the F-Droid build is signed by F-Droid, so it cannot update a GitHub-signed APK in place (and vice versa): export your notes first if you switch.
 
 ---
 
@@ -100,20 +100,23 @@ Synchronization is deliberately separate from the local experience: the app neve
 Download the latest build for your platform from the [Releases page](https://github.com/rizzonicola/Scripta/releases/latest).
 
 - **Android** — install the universal APK, or pick the split APK that matches your device architecture.
-- **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, or install the Flatpak bundle with `flatpak install Scripta.flatpak`.
-- **Windows** — run the installer for your architecture (x64 or ARM64).
-- **macOS** — open the universal DMG and drag Scripta into Applications.
+- **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, install the Flatpak bundle with `flatpak install Scripta.flatpak`, or run the AppImage (verify it against the published `.sha256` file first).
+
+> **Flatpak permission note:** the Flatpak bundle currently requests read-only access to your entire home directory (`--filesystem=home:ro`) plus network access, so that opening/importing notes and folders from anywhere in your home keeps working. That means the Flatpak sandbox does **not** isolate Scripta from the rest of your home (other apps' data included) — it is a packaging convenience, not a security boundary. Restricting it (portal-based file access / documents-only) is planned but needs testing on a real Flatpak install first, so it is documented here rather than changed silently. If you prefer, you can tighten it yourself with `flatpak override --user --nofilesystem=home io.github.scripta.Scripta`, at the cost of direct path-based import/open access — including paths inside your Documents folder, since the bundle has no documents grant; only portal-based file picking, where supported, would still work.
+
+- **Windows** — run the installer for your architecture (x64 or ARM64). The installer is not code-signed, so SmartScreen may warn that it is from an unknown publisher; only continue (More info → Run anyway) if you downloaded it from the official Releases page above.
+- **macOS** — open the universal DMG and drag Scripta into Applications. The app is ad-hoc signed but not notarized by Apple, so Gatekeeper will warn on first launch; open it via right-click → Open (or Privacy & Security → Open Anyway) only if you downloaded it from the official Releases page above.
 - **iOS** — sideload the unsigned IPA with your preferred tool.
 
 ### Build from source
 
-> **Toolchain:** Flutter 3.50.3 with Dart 3.14.3 (CI target). The package minimums are Flutter 3.47.0 / Dart 3.13.0 (required by the standalone `material_ui` package). **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50.3, so `nix develop` still provides the previous SDK until the Nixpkgs input and lock are refreshed to a revision that contains the 3.50.3 derivation; do not assume Nix and CI are aligned yet.
+> **Toolchain:** Flutter 3.50.3 with Dart 3.14.3 (CI target, pinned in `.fvmrc`). The package minimums in `pubspec.yaml` are Flutter 3.50.0 / Dart 3.14.0, matching the committed `pubspec.lock`. **NixOS note:** the current `flake.lock` pins a Nixpkgs revision from before Flutter 3.50, so `nix develop` still provides Flutter 3.44, which does **not** meet those minimums and cannot build or test Scripta yet; the update steps are documented in `flake.nix`. Do not assume Nix and CI are aligned yet.
 
 ```bash
 git clone https://github.com/rizzonicola/Scripta.git
 cd Scripta
 
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter run        # or: flutter run -d linux / windows / macos / <device-id>
 ```
 
@@ -123,6 +126,8 @@ Before opening a pull request, run:
 flutter analyze --no-fatal-infos
 flutter test
 ```
+
+Performance benchmarks are opt-in (their thresholds are hardware-dependent) and run only when the Tests workflow is dispatched manually, or locally with `flutter test --dart-define=RUN_BENCHMARKS=true test/benchmark_math_performance_test.dart test/reading_parse_benchmark_test.dart`. The `live_*_e2e_test.dart` tests are manual verification against a dedicated test server — no CI job starts the backend — and they create data on that server, so never point them at a server you care about.
 
 ---
 
@@ -166,6 +171,16 @@ Bug reports, feature ideas and pull requests are welcome. For larger changes, pl
 
 ---
 
+## 🔒 Privacy and contact
+
+Scripta stores everything locally by default, contains no advertising,
+analytics or telemetry, and synchronizes only with a server you configure
+yourself. Details are in the [Privacy Policy](PRIVACY.md). For privacy
+questions, security reports or anything else, write to
+[info@poppi.cc](mailto:info@poppi.cc).
+
 ## 📄 License
+
+Copyright © 2026 Nicola Rizzo.
 
 Scripta is free and open-source software released under the [GNU General Public License v3.0](LICENSE).

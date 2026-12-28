@@ -271,6 +271,8 @@ class _Harness {
       serverUrl: 'http://localhost:8080',
       username: username,
       password: 'password',
+      // DATA-01: l'utente conferma il wipe per cambio account.
+      confirmAccountSwitch: (_) async => true,
     );
     await Future<void>.delayed(const Duration(milliseconds: 50));
     return ok;

@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 
 import 'app_database.dart';
 import 'sql_helpers.dart';
@@ -99,6 +100,17 @@ typedef _LocalNoteMeta = ({int createdAt, int updatedAt, bool dirty});
 /// (per la risoluzione LWW) e `dirty = 1` (per decidere cosa spingere al
 /// server); le righe applicate dalla pull sono scritte con `dirty = 0`.
 class NotesDao {
+  /// Generatori iniettabili solo per rendere deterministici i test della
+  /// copia di conflitto (DATA-02); in produzione valgono UUIDv4 e orologio
+  /// di sistema.
+  NotesDao({String Function()? conflictIdGenerator, int Function()? nowMillis})
+    : _conflictIdGenerator = conflictIdGenerator ?? (() => const Uuid().v4()),
+      _nowMillis =
+          nowMillis ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch);
+
+  final String Function() _conflictIdGenerator;
+  final int Function() _nowMillis;
+
   Future<Database> get _db => AppDatabase.instance.db;
 
   /// Tutte le note attive (non cancellate). È la SINGOLA query da cui
@@ -181,8 +193,27 @@ class NotesDao {
     return createdAt;
   }
 
+  /// Data leggibile della versione locale preservata, nel fuso locale:
+  /// `AAAA-MM-GG HH:MM`. Deterministica a parità di versione locale, è ciò
+  /// che rende idempotente la copia di conflitto tra retry della stessa pull.
+  static String _conflictDate(int updatedAtMillis) {
+    final d = DateTime.fromMillisecondsSinceEpoch(updatedAtMillis);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)} '
+        '${two(d.hour)}:${two(d.minute)}';
+  }
+
   /// Applica una riga ricevuta dal server (vedi [applyRemoteLWWBatch]).
   Future<void> applyRemoteLWW(NoteRow remote) => applyRemoteLWWBatch([remote]);
+
+  /// Come [applyRemoteLWWBatch], ma restituisce gli id delle copie di
+  /// conflitto DATA-02 create (o già esistenti) durante l'applicazione.
+  /// Il chiamante (sync) deve includerli nel refresh delta: senza, la copia
+  /// esiste nel DB ma non compare in lista né fa scattare l'avviso finché
+  /// non avviene un refresh completo (review-02 P1-1).
+  Future<List<String>> applyRemoteLWWBatchWithConflictCopyIds(
+    List<NoteRow> remotes,
+  ) => _applyRemoteLWWBatch(remotes);
 
   /// Applica righe ricevute dal server in un'UNICA transazione.
   ///
@@ -198,6 +229,25 @@ class NotesDao {
   /// inviato al giro successivo; il server applica il push con `>=`.
   /// Le righe applicate diventano pulite (`dirty = 0`).
   ///
+  /// DATA-02: se una riga locale SPORCA e attiva perde contro una remota più
+  /// recente con titolo/contenuto diversi (incluso un tombstone remoto), la
+  /// versione locale non sparisce in silenzio. ATTENZIONE all'ordine nel
+  /// chiamante: «sporca» include la riga appena pushata e scartata dal
+  /// server in LWW, quindi la sync deve applicare la risposta PRIMA di
+  /// `markSynced` sulle note, altrimenti il flag è già azzerato e la copia
+  /// non nasce (review-02 P1-1). Prima di applicare il remoto, nella stessa
+  /// transazione, la versione locale viene salvata come copia di conflitto
+  /// con un
+  /// nuovo UUID, titolo + " (conflitto <data locale>)", stessa cartella e
+  /// `dirty = 1`, così verrà sincronizzata come nota ordinaria. La copia è
+  /// idempotente: titolo deterministico (derivato dalla data della versione
+  /// locale) + contenuto + cartella vengono cercati prima di inserirla, così
+  /// un retry della stessa pull non ne crea una seconda. Se cambia solo un
+  /// metadato (pin/preferito/cartella/ordine) non si crea alcuna copia: il
+  /// contenuto non è a rischio e una copia sarebbe solo rumore.
+  /// TODO(l10n): il suffisso "conflitto" è per ora una stringa fissa nel DAO
+  /// (nessuna chiave ARB dedicata); va localizzato quando esisterà una chiave.
+  ///
   /// `createdAt` è sincronizzato come gli altri metadati: quando la versione
   /// remota vince il confronto LWW, si applica il suo valore (normalizzato per
   /// rispettare `created_at <= updated_at`).
@@ -211,7 +261,12 @@ class NotesDao {
   /// scrittura, così il risultato è identico a quello di un'applicazione
   /// sequenziale riga per riga.
   Future<void> applyRemoteLWWBatch(List<NoteRow> remotes) async {
-    if (remotes.isEmpty) return;
+    await _applyRemoteLWWBatch(remotes);
+  }
+
+  Future<List<String>> _applyRemoteLWWBatch(List<NoteRow> remotes) async {
+    if (remotes.isEmpty) return const [];
+    final conflictCopyIds = <String>[];
     final db = await _db;
     await db.transaction((txn) async {
       final local = <String, _LocalNoteMeta>{};
@@ -229,6 +284,32 @@ class NotesDao {
         }
       }
 
+      // DATA-02: individua le righe locali sporche che PERDONO contro un
+      // remoto più recente e per quelle (poche, per costruzione) carica la
+      // riga intera: serve il contenuto per la copia di conflitto. Le altre
+      // righe continuano a costare solo i metadati letti sopra.
+      final losingIds = <String>{
+        for (final remote in remotes)
+          if (local[remote.id] case final existing?)
+            if (existing.dirty && remote.updatedAt > existing.updatedAt)
+              remote.id,
+      };
+      final losingRows = <String, NoteRow>{};
+      for (final ids in chunked(losingIds.toList())) {
+        final rows = await txn.query(
+          'notes',
+          where: 'id IN (${sqlPlaceholders(ids.length)})',
+          whereArgs: ids,
+        );
+        for (final row in rows) {
+          final parsed = NoteRow.fromMap(row);
+          losingRows[parsed.id] = parsed;
+        }
+      }
+      // Firme delle copie già create in questo batch: lo stesso id può
+      // comparire più volte nella risposta e la copia va creata una volta.
+      final conflictCopyIdBySignature = <String, String>{};
+
       final batch = txn.batch();
       for (final remote in remotes) {
         final existing = local[remote.id];
@@ -236,6 +317,60 @@ class NotesDao {
             existing.dirty &&
             remote.updatedAt <= existing.updatedAt) {
           continue; // modifica locale non ancora inviata: resta anche a pari data
+        }
+        if (existing != null && existing.dirty) {
+          // La versione locale sporca perde: preservala come copia di
+          // conflitto prima che il batch la sovrascriva.
+          final localRow = losingRows[remote.id];
+          if (localRow != null &&
+              !localRow.isDeleted &&
+              (remote.isDeleted ||
+                  localRow.title != remote.title ||
+                  localRow.content != remote.content)) {
+            final copyTitle =
+                '${localRow.title} (conflitto ${_conflictDate(localRow.updatedAt)})';
+            final signature =
+                '$copyTitle\u0000${localRow.content}\u0000${localRow.folderId}';
+            if (!conflictCopyIdBySignature.containsKey(signature)) {
+              // Idempotenza tra retry: se una copia identica esiste già
+              // (pull ripetuta, batch riapplicato), non duplicarla, ma
+              // restituirne comunque l'id: potrebbe non essere ancora
+              // visibile nello stato in memoria del chiamante.
+              final already = await txn.rawQuery(
+                'SELECT id FROM notes WHERE deleted_at IS NULL '
+                'AND title = ? AND content = ? '
+                'AND folder_id IS ? LIMIT 1',
+                [copyTitle, localRow.content, localRow.folderId],
+              );
+              if (already.isNotEmpty) {
+                final existingId = already.first['id'] as String;
+                conflictCopyIdBySignature[signature] = existingId;
+                conflictCopyIds.add(existingId);
+              } else {
+                final now = _nowMillis();
+                final copyId = _conflictIdGenerator();
+                conflictCopyIdBySignature[signature] = copyId;
+                conflictCopyIds.add(copyId);
+                batch.insert('notes', {
+                  'id': copyId,
+                  'title': copyTitle,
+                  'content': localRow.content,
+                  'folder_id': localRow.folderId,
+                  'is_favorite': localRow.isFavorite ? 1 : 0,
+                  'is_pinned': localRow.isPinned ? 1 : 0,
+                  'order_index': localRow.orderIndex,
+                  'created_at': localRow.createdAt,
+                  // Mai anteriore alla versione preservata: l'ordinamento per
+                  // ultima modifica non deve nasconderla in fondo alla lista.
+                  'updated_at': now > localRow.updatedAt
+                      ? now
+                      : localRow.updatedAt,
+                  'deleted_at': null,
+                  'dirty': 1,
+                }, conflictAlgorithm: ConflictAlgorithm.abort);
+              }
+            }
+          }
         }
         // La creazione non può essere posteriore a una modifica conosciuta:
         // se il remoto manca del campo (server vecchio) o ha una data
@@ -257,6 +392,7 @@ class NotesDao {
       }
       await batch.commit(noResult: true);
     });
+    return conflictCopyIds;
   }
 
   /// Scrive più righe in un'unica transazione (usato da
@@ -382,10 +518,13 @@ class NotesDao {
       );
       if (rows.isEmpty) return;
       final map = {...rows.first, 'id': newId, 'dirty': 1};
+      // DATA-21: abort, non replace — se il nuovo id esistesse già, la
+      // transazione si annulla invece di sovrascrivere in silenzio quella
+      // riga (e la vecchia resta intatta per un retry).
       await txn.insert(
         'notes',
         map,
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        conflictAlgorithm: ConflictAlgorithm.abort,
       );
       await txn.delete('notes', where: 'id = ?', whereArgs: [oldId]);
     });

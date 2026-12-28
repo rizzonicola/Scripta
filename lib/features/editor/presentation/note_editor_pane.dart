@@ -44,6 +44,10 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
   String? _currentNoteId;
 
+  /// Vero quando una sincronizzazione controller post-frame è già in coda
+  /// (STAB-01: mai mutare i controller durante il build).
+  bool _controllerSyncScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -85,17 +89,75 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   /// Scrive [text] nel [controller] solo se è davvero diverso: evita di
   /// azzerare inutilmente selezione/composizione e di notificare i listener
   /// (TextField, haptics, undo) quando titolo/contenuto sono già allineati.
-  void _setControllerText(TextEditingController controller, String text) {
-    if (controller.text != text) controller.text = text;
+  ///
+  /// Con [preserveSelection] (aggiornamento esterno della STESSA nota, es.
+  /// sync) selezione e composizione vengono mantenute, clampate alla nuova
+  /// lunghezza, invece di saltare a inizio/fine testo (STAB-01).
+  void _setControllerText(
+    TextEditingController controller,
+    String text, {
+    bool preserveSelection = false,
+  }) {
+    if (controller.text == text) return;
+    if (!preserveSelection) {
+      controller.text = text;
+      return;
+    }
+    final selection = controller.selection;
+    int clampOffset(int offset) =>
+        offset < 0 ? 0 : (offset > text.length ? text.length : offset);
+    final composing = controller.value.composing;
+    controller.value = TextEditingValue(
+      text: text,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: clampOffset(selection.baseOffset),
+              extentOffset: clampOffset(selection.extentOffset),
+              affinity: selection.affinity,
+              isDirectional: selection.isDirectional,
+            )
+          : TextSelection.collapsed(offset: text.length),
+      composing:
+          composing.isValid &&
+              composing.start <= text.length &&
+              composing.end <= text.length
+          ? composing
+          : TextRange.empty,
+    );
+  }
+
+  /// STAB-01: programma l'allineamento dei controller DOPO il frame corrente
+  /// invece di mutarli sincronicamente in build (rischio setState-during-build
+  /// nel TextField e azzeramento selezione/composizione). Durante una
+  /// composizione IME attiva l'allineamento viene rimandato al frame
+  /// successivo finché la composizione non termina: il testo in composizione
+  /// non viene mai sovrascritto da un aggiornamento esterno.
+  void _scheduleControllerSync() {
+    if (_controllerSyncScheduled) return;
+    _controllerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _controllerSyncScheduled = false;
+      if (!mounted) return;
+      final composing = _contentController.value.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        _scheduleControllerSync();
+        return;
+      }
+      _syncControllersToNoteId(
+        ref.read(notesProvider).activeNoteId,
+        preserveSelection: true,
+      );
+    });
   }
 
   /// Riallinea SOLO i controller di testo (titolo/contenuto) alla nota
   /// indicata da [nextId].
   ///
   /// Deliberatamente priva di qualunque side-effect su provider (niente
-  /// `flushPendingSaves`/`onNoteChangedOrClosed`): questo la rende sicura da
-  /// invocare anche sincronamente dentro `build()`, dove mutare un provider
-  /// solleverebbe un errore Riverpod.
+  /// `flushPendingSaves`/`onNoteChangedOrClosed`). Va invocata fuori dal
+  /// build (listener di cambio nota o post-frame, vedi
+  /// [_scheduleControllerSync]): mutare un TextEditingController durante il
+  /// build notifica il TextField a build in corso (STAB-01).
   ///
   /// IMPORTANTE: [_currentNoteId] viene aggiornato SOLO se i controller sono
   /// stati effettivamente scritti con i dati di [nextId]. In passato veniva
@@ -105,7 +167,10 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   /// nessun build successivo li correggeva più (sintomo: passando da "Sola
   /// lettura" a "Modifica" appariva la nota A al posto della B, finché un
   /// cambio di layout — es. schermo intero — ricreava il pannello da zero).
-  void _syncControllersToNoteId(String? nextId) {
+  void _syncControllersToNoteId(
+    String? nextId, {
+    bool preserveSelection = false,
+  }) {
     if (nextId == null) {
       _setControllerText(_titleController, '');
       _setControllerText(_contentController, '');
@@ -114,13 +179,24 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     }
 
     final activeNote = ref.read(activeNoteProvider);
-    // `activeNoteProvider` può ricadere su `notes.first` se l'id richiesto
-    // non è (ancora) in lista: in quel caso NON si scrive nulla e si lascia
-    // `_currentNoteId` invariato, così il prossimo build riprova.
+    // Se l'id richiesto non è (ancora) in lista, `activeNoteProvider` è null
+    // (STAB-16, niente fallback sulla prima nota): NON si scrive nulla e si
+    // lascia `_currentNoteId` invariato, così il prossimo allineamento riprova.
     if (activeNote == null || activeNote.id != nextId) return;
 
-    _setControllerText(_titleController, activeNote.title);
-    _setControllerText(_contentController, activeNote.content);
+    // La selezione si preserva solo per aggiornamenti della stessa nota;
+    // a un cambio nota gli offset della nota precedente non hanno senso.
+    final preserve = preserveSelection && _currentNoteId == nextId;
+    _setControllerText(
+      _titleController,
+      activeNote.title,
+      preserveSelection: preserve,
+    );
+    _setControllerText(
+      _contentController,
+      activeNote.content,
+      preserveSelection: preserve,
+    );
     _currentNoteId = nextId;
   }
 
@@ -164,17 +240,34 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     final activeNoteId = ref.watch(notesProvider.select((s) => s.activeNoteId));
     final editorMode = ref.watch(editorProvider.select((s) => s.mode));
 
-    // Rete di sicurezza sincrona, prima che il ramo Modifica/Lettura venga
-    // scelto. In condizioni normali è già `_onActiveNoteIdChanged` a tenere i
-    // controller allineati. Restano due finestre:
+    // STAB-01: MAI mutare i controller in build. In condizioni normali è
+    // `_onActiveNoteIdChanged` (fuori dal build) ad allinearli al cambio
+    // nota. Restano due finestre, coperte da un allineamento post-frame che
+    // preserva selezione/composizione:
     // - il cambio di nota avviene in "Sola lettura", con il campo di testo
     //   fuori dall'albero: il listener potrebbe non aver ancora propagato;
-    // - la STESSA nota viene aggiornata da fuori (sync) mentre il campo non
-    //   è montato: l'id non cambia, quindi serve il confronto col contenuto.
-    // In "Modifica" il metodo è un no-op durante la digitazione, perché lo
-    // stato della nota è già uguale ai controller.
-    if (editorMode == EditorMode.edit || activeNoteId != _currentNoteId) {
-      _syncControllersToNoteId(activeNoteId);
+    // - la STESSA nota viene aggiornata da fuori (sync): l'id non cambia,
+    //   quindi serve il confronto col contenuto. Durante la digitazione lo
+    //   stato è già uguale ai controller (updateNote a ogni battitura) e il
+    //   pending locale vince in provider, quindi non si programma nulla.
+    // `listen`, non `watch`: un aggiornamento esterno deve allineare i
+    // controller, ma la digitazione locale non deve ricostruire il pannello
+    // a ogni battitura.
+    ref.listen(
+      activeNoteProvider.select(
+        (n) => n == null ? null : (n.id, n.title, n.content),
+      ),
+      (previous, next) {
+        if (next != null &&
+            next.$1 == ref.read(notesProvider).activeNoteId &&
+            (next.$2 != _titleController.text ||
+                next.$3 != _contentController.text)) {
+          _scheduleControllerSync();
+        }
+      },
+    );
+    if (activeNoteId != _currentNoteId) {
+      _scheduleControllerSync();
     }
     final isFocusMode = ref.watch(editorProvider.select((s) => s.isFocusMode));
     final isNoteSearchActive = ref.watch(
@@ -220,6 +313,12 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     // `MarkdownToolbar.onContentChanged` per il perché è indispensabile
     // anche per i pulsanti della toolbar, non solo per la digitazione).
     void handleContentChanged(String val) {
+      // Finestra transitoria (review-02 P2-10): nota attiva non ancora in
+      // lista/controller non allineati — il testo nei controller è quello
+      // della nota precedente e NON va scritto sopra l'id attivo. Le
+      // battiture in questa finestra si perdono, ma non corrompono
+      // un'altra nota; l'allineamento post-frame la chiude subito.
+      if (_currentNoteId != activeNoteId) return;
       ref.read(notesProvider.notifier).updateNote(activeNoteId, content: val);
       ref.read(syncProvider.notifier).notifyEditorActivity();
     }
@@ -307,6 +406,8 @@ class _NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                         contentFocusNode: _contentFocusNode,
                         activeSearchMatch: activeSearchMatch,
                         onTitleChanged: (val) {
+                          // Vedi handleContentChanged (P2-10).
+                          if (_currentNoteId != activeNoteId) return;
                           ref
                               .read(notesProvider.notifier)
                               .updateNote(activeNoteId, title: val);

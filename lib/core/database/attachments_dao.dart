@@ -5,7 +5,9 @@ import 'sql_helpers.dart';
 
 /// Riga grezza della tabella `attachments` (schema v5). Come [NoteRow], non
 /// porta `dirty` (stato locale gestito dal DAO). `uploadState`: 0 = blob sul
-/// server, 1 = da caricare, 2 = rifiutato in modo permanente.
+/// server (confermato), 1 = da caricare, 2 = rifiutato in modo permanente
+/// oppure non verificato (import solo-metadati da backup, review-02 P2-4:
+/// in stato 2 la riga attiva non entra nel push, vedi `getDirtyForPush`).
 class AttachmentRow {
   final String id;
   final String name;
@@ -272,6 +274,11 @@ class AttachmentsDao {
   /// locale non esiste, è pulita (`dirty = 0`) o è più vecchia; una locale
   /// sporca e più recente (o con lo stesso timestamp) resta intatta. Le righe
   /// applicate sono pulite e con `upload_state = 0` (il blob è sul server).
+  /// DATA-02 (residuo dichiarato): nessuna copia di conflitto per gli
+  /// allegati — duplicare la riga duplicherebbe il riferimento al blob e il
+  /// suo stato di upload; una rinomina/spostamento locale sporco che perde
+  /// contro un remoto più recente non viene preservato (il blob in sé resta
+  /// nello store finché una riga lo referenzia).
   Future<void> applyRemoteLWWBatch(List<AttachmentRow> remotes) async {
     if (remotes.isEmpty) return;
     final db = await _db;
@@ -350,10 +357,11 @@ class AttachmentsDao {
       );
       if (rows.isEmpty) return;
       final map = {...rows.first, 'id': newId, 'dirty': 1};
+      // DATA-21: abort, non replace — vedi NotesDao.replaceId.
       await txn.insert(
         'attachments',
         map,
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        conflictAlgorithm: ConflictAlgorithm.abort,
       );
       await txn.delete('attachments', where: 'id = ?', whereArgs: [oldId]);
     });

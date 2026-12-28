@@ -2,7 +2,7 @@
 // (`exists`), download con verifica hash. Saltato di default: si abilita con
 // LIVE_BACKEND_URL + LIVE_USER + LIVE_PASS, es.
 //   LIVE_BACKEND_URL=http://127.0.0.1:18090 LIVE_USER=alice \
-//   LIVE_PASS='Passw0rd_alice!' flutter test test/live_attachments_e2e_test.dart
+//   LIVE_PASS='<password>' flutter test test/live_attachments_e2e_test.dart
 // LIVE_PDF è opzionale (default: test/fixtures/attachments/sample.pdf).
 import 'dart:io';
 
@@ -22,8 +22,11 @@ void main() {
   final user = env['LIVE_USER'];
   final pass = env['LIVE_PASS'];
   final pdfPath = env['LIVE_PDF'] ?? 'test/fixtures/attachments/sample.pdf';
+  // TEST-07: nessuna credenziale di default; senza tutte le env il test si
+  // salta esplicitamente (skip visibile, non un falso verde).
   final skip = baseUrl == null || user == null || pass == null
-      ? 'server reale non configurato (LIVE_BACKEND_URL/LIVE_USER/LIVE_PASS)'
+      ? 'server reale non configurato: servono LIVE_BACKEND_URL, LIVE_USER, '
+            'LIVE_PASS (nessun default)'
       : false;
 
   TestWidgetsFlutterBinding.ensureInitialized();

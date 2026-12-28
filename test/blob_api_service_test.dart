@@ -34,13 +34,18 @@ void main() {
   test('getConfig: 404 attachments_disabled', () async {
     final api = BlobApiService(
       MockClient(
-        (_) async => _json(404, {'error': 'off', 'code': 'attachments_disabled'}),
+        (_) async =>
+            _json(404, {'error': 'off', 'code': 'attachments_disabled'}),
       ),
     );
     await expectLater(
       api.getConfig(baseUrl: _base, token: 't'),
       throwsA(
-        isA<BlobApiException>().having((e) => e.code, 'code', 'attachments_disabled'),
+        isA<BlobApiException>().having(
+          (e) => e.code,
+          'code',
+          'attachments_disabled',
+        ),
       ),
     );
   });
@@ -52,7 +57,7 @@ void main() {
         expect(req.method, 'POST');
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         expect(body['sha256'], _sha);
-        expect(body['size'], 10);
+        expect(body['size'], 1000);
         n++;
         if (n == 1) return _json(200, {'status': 'exists'});
         if (n == 2) {
@@ -71,13 +76,28 @@ void main() {
         });
       }),
     );
-    final a = await api.createUpload(baseUrl: _base, token: 't', sha256: _sha, size: 10);
+    final a = await api.createUpload(
+      baseUrl: _base,
+      token: 't',
+      sha256: _sha,
+      size: 1000,
+    );
     expect(a.status, BlobUploadStatus.exists);
-    final b = await api.createUpload(baseUrl: _base, token: 't', sha256: _sha, size: 10);
+    final b = await api.createUpload(
+      baseUrl: _base,
+      token: 't',
+      sha256: _sha,
+      size: 1000,
+    );
     expect(b.status, BlobUploadStatus.created);
     expect(b.uploadId, 'u1');
     expect(b.chunkBytes, 1000);
-    final c = await api.createUpload(baseUrl: _base, token: 't', sha256: _sha, size: 10);
+    final c = await api.createUpload(
+      baseUrl: _base,
+      token: 't',
+      sha256: _sha,
+      size: 1000,
+    );
     expect(c.status, BlobUploadStatus.resumed);
     expect(c.offset, 500);
   });
@@ -94,11 +114,15 @@ void main() {
     );
     await expectLater(
       api.createUpload(baseUrl: _base, token: 't', sha256: _sha, size: 1),
-      throwsA(isA<BlobApiException>().having((e) => e.code, 'code', 'quota_exceeded')),
+      throwsA(
+        isA<BlobApiException>().having((e) => e.code, 'code', 'quota_exceeded'),
+      ),
     );
     await expectLater(
       api.createUpload(baseUrl: _base, token: 't', sha256: _sha, size: 1),
-      throwsA(isA<BlobApiException>().having((e) => e.statusCode, 'status', 413)),
+      throwsA(
+        isA<BlobApiException>().having((e) => e.statusCode, 'status', 413),
+      ),
     );
   });
 
@@ -109,14 +133,25 @@ void main() {
         expect(req.method, 'HEAD');
         expect(req.url.queryParameters['id'], 'u1');
         n++;
-        if (n == 1) return http.Response('', 200, headers: {'upload-offset': '42'});
+        if (n == 1) {
+          return http.Response('', 200, headers: {'upload-offset': '42'});
+        }
         return http.Response('', 404);
       }),
     );
-    expect(await api.headUpload(baseUrl: _base, token: 't', uploadId: 'u1'), 42);
+    expect(
+      await api.headUpload(baseUrl: _base, token: 't', uploadId: 'u1'),
+      42,
+    );
     await expectLater(
       api.headUpload(baseUrl: _base, token: 't', uploadId: 'u1'),
-      throwsA(isA<BlobApiException>().having((e) => e.code, 'code', 'upload_not_found')),
+      throwsA(
+        isA<BlobApiException>().having(
+          (e) => e.code,
+          'code',
+          'upload_not_found',
+        ),
+      ),
     );
   });
 
@@ -129,17 +164,27 @@ void main() {
         expect(req.headers['Content-Type'], 'application/offset+octet-stream');
         expect(req.bodyBytes.length, 3);
         n++;
-        if (n == 1) return http.Response('', 204, headers: {'upload-offset': '3'});
+        if (n == 1) {
+          return http.Response('', 204, headers: {'upload-offset': '3'});
+        }
         return _json(200, {'status': 'complete'});
       }),
     );
     final a = await api.patchChunk(
-      baseUrl: _base, token: 't', uploadId: 'u1', offset: 0, bytes: Uint8List.fromList([1, 2, 3]),
+      baseUrl: _base,
+      token: 't',
+      uploadId: 'u1',
+      offset: 0,
+      bytes: Uint8List.fromList([1, 2, 3]),
     );
     expect(a.complete, isFalse);
     expect(a.newOffset, 3);
     final b = await api.patchChunk(
-      baseUrl: _base, token: 't', uploadId: 'u1', offset: 3, bytes: [4, 5, 6],
+      baseUrl: _base,
+      token: 't',
+      uploadId: 'u1',
+      offset: 3,
+      bytes: [4, 5, 6],
     );
     expect(b.complete, isTrue);
   });
@@ -155,8 +200,16 @@ void main() {
       ),
     );
     await expectLater(
-      api.patchChunk(baseUrl: _base, token: 't', uploadId: 'u', offset: 0, bytes: [1]),
-      throwsA(isA<BlobOffsetMismatch>().having((e) => e.serverOffset, 'offset', 77)),
+      api.patchChunk(
+        baseUrl: _base,
+        token: 't',
+        uploadId: 'u',
+        offset: 0,
+        bytes: [1],
+      ),
+      throwsA(
+        isA<BlobOffsetMismatch>().having((e) => e.serverOffset, 'offset', 77),
+      ),
     );
   });
 
@@ -171,9 +224,19 @@ void main() {
       ),
     );
     await expectLater(
-      api.patchChunk(baseUrl: _base, token: 't', uploadId: 'u', offset: 0, bytes: [1]),
+      api.patchChunk(
+        baseUrl: _base,
+        token: 't',
+        uploadId: 'u',
+        offset: 0,
+        bytes: [1],
+      ),
       throwsA(
-        isA<BlobApiException>().having((e) => e.retryAfter, 'retryAfter', const Duration(seconds: 7)),
+        isA<BlobApiException>().having(
+          (e) => e.retryAfter,
+          'retryAfter',
+          const Duration(seconds: 7),
+        ),
       ),
     );
   });
@@ -188,10 +251,16 @@ void main() {
           Stream.value([6, 7, 8]),
           206,
           contentLength: 3,
+          headers: {'content-range': 'bytes 5-7/8'},
         );
       }),
     );
-    final d = await api.download(baseUrl: _base, token: 't', sha256: _sha, rangeStart: 5);
+    final d = await api.download(
+      baseUrl: _base,
+      token: 't',
+      sha256: _sha,
+      rangeStart: 5,
+    );
     expect(d.isPartial, isTrue);
     final bytes = <int>[];
     await for (final c in d.stream) {
@@ -203,13 +272,17 @@ void main() {
   test('download: 404 blob_not_found', () async {
     final api = BlobApiService(
       MockClient.streaming((req, _) async {
-        final body = utf8.encode(jsonEncode({'error': 'n', 'code': 'blob_not_found'}));
+        final body = utf8.encode(
+          jsonEncode({'error': 'n', 'code': 'blob_not_found'}),
+        );
         return http.StreamedResponse(Stream.value(body), 404);
       }),
     );
     await expectLater(
       api.download(baseUrl: _base, token: 't', sha256: _sha),
-      throwsA(isA<BlobApiException>().having((e) => e.code, 'code', 'blob_not_found')),
+      throwsA(
+        isA<BlobApiException>().having((e) => e.code, 'code', 'blob_not_found'),
+      ),
     );
   });
 

@@ -268,7 +268,9 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
     return Builder(
       builder: (buttonContext) => IconButton(
         tooltip: l10n.sortBy,
-        visualDensity: VisualDensity.compact,
+        // UX-08: niente densità compatta, target minimo 44dp.
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 44, height: 44),
         icon: Icon(
           Icons.sort_rounded,
           size: 20,
@@ -360,6 +362,8 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
 
     final actionButtonStyle = FilledButton.styleFrom(
       visualDensity: VisualDensity.compact,
+      // UX-08: la densità compatta non deve scendere sotto i 44dp.
+      minimumSize: const Size(44, 44),
       padding: const EdgeInsets.symmetric(horizontal: 12),
     );
 
@@ -397,6 +401,7 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                 ),
                 suffixIcon: _searchController.text.isNotEmpty
                     ? IconButton(
+                        tooltip: l10n.closeSearch,
                         icon: const Icon(Icons.clear_rounded, size: 16),
                         onPressed: () {
                           // Azione esplicita dell'utente: applica subito,
@@ -460,9 +465,10 @@ class _NotesListViewState extends ConsumerState<NotesListView> {
                         child: FilledButton.tonal(
                           key: const ValueKey('attachFileButton'),
                           style: actionButtonStyle,
-                          child: const Icon(
+                          child: Icon(
                             Icons.attach_file_rounded,
                             size: 18,
+                            semanticLabel: strings.addFile,
                           ),
                           onPressed: () =>
                               _pickAttachment(context, selectedFolderId),

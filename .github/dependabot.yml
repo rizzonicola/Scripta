@@ -1,0 +1,68 @@
+# Sorveglianza aggiornamenti (BUILD-15): solo PR proposte, mai merge
+# automatico.
+# Nota: questo non sostituisce il controllo advisory sulle versioni
+# esatte del lockfile (OSV/pub.dev), che resta manuale.
+# Superfici pinnate NON sorvegliate da Dependabot, da ricontrollare a
+# mano di tanto in tanto (invecchiano in silenzio): digest del container
+# Flatpak in flatpak.yml, linuxdeploy + plugin GTK in appimage.yml,
+# Inno Setup in windows_release.yml, input nixpkgs in flake.nix/flake.lock.
+version: 2
+updates:
+  # Dipendenze Dart/Flutter (pubspec.yaml + pubspec.lock).
+  - package-ecosystem: "pub"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(pub)"
+    groups:
+      # Patch/minor raggruppati per non sommergere il repo di PR; i
+      # major restano PR singole, da decidere una alla volta.
+      pub-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    # Pin deliberati: niente PR settimanali da chiudere a mano. Si
+    # aggiornano solo con una decisione esplicita (material_ui/
+    # cupertino_ui esatti per non cambiare aspetto a sorpresa; override
+    # Android temporanei da rimuovere uno alla volta dopo prova APK
+    # release con R8: vedi pubspec.yaml). Quando un pin viene rimosso
+    # dal pubspec, rimuovere anche la sua riga qui sotto.
+    ignore:
+      - dependency-name: "material_ui"
+      - dependency-name: "cupertino_ui"
+      - dependency-name: "path_provider_android"
+      - dependency-name: "url_launcher_android"
+      - dependency-name: "shared_preferences_android"
+
+  # Action GitHub pinnate per SHA nei workflow: Dependabot aggiorna SHA
+  # e commento di versione insieme, mantenendo il pin. Niente gruppo
+  # unico per tutte le action: una PR per action (il limite sotto
+  # contiene il volume), cosi' una action rotta non blocca le altre e
+  # ogni bump si valuta da solo.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(actions)"
+
+  # Plugin Gradle dichiarati in android/settings.gradle.kts e
+  # android/build.gradle.kts (AGP, Kotlin). Bump da coordinare col
+  # pin Flutter (.fvmrc): non mergeare se rompono la build F-Droid.
+  # Da verificare alla prima run reale: che l'ecosistema gradle veda
+  # davvero le versioni dichiarate nei blocchi plugins dei .kts (non
+  # c'e' un version catalog); se non le vede, questa sorveglianza e'
+  # una falsa assicurazione e va corretta o rimossa.
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(gradle)"

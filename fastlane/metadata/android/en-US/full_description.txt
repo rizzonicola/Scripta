@@ -10,7 +10,7 @@ Features:
 - Import an existing folder of Markdown files on Android using the Storage Access Framework
 - Light and dark themes, multiple color palettes and font choices
 - Desktop-class keyboard shortcuts on supported platforms
-- No accounts, no ads, no analytics, no Google Play Services
+- No hosted account required, no ads, no analytics, no Google Play Services
 
 Your notes stay on your device by default. Sync is optional and requires a server you configure yourself. Scripta does not operate a hosted sync service.
 

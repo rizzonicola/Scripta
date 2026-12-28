@@ -10,7 +10,7 @@ Fonctionnalités :
 - Importation d'un dossier de fichiers Markdown sur Android via le Storage Access Framework
 - Thèmes clair et sombre, plusieurs palettes de couleurs et choix de polices
 - Raccourcis clavier de bureau sur les plateformes compatibles
-- Aucun compte, aucune publicité, aucune analyse, aucun Google Play Services
+- Aucun compte hébergé requis, aucune publicité, aucune analyse, aucun Google Play Services
 
 Vos notes restent sur votre appareil par défaut. La synchronisation est facultative et nécessite un serveur que vous configurez vous-même. Scripta n'exploite pas de service de synchronisation hébergé.
 

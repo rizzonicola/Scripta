@@ -40,6 +40,15 @@ class AppLocalizationsIt extends AppLocalizations {
       'Sei sicuro di voler eliminare questa cartella e le relative sottocartelle?';
 
   @override
+  String deleteFolderConfirmationWithCounts(
+    String name,
+    int notes,
+    int attachments,
+  ) {
+    return 'Eliminare «$name»? Verranno eliminati anche $notes note e $attachments allegati in questa cartella e nelle sottocartelle, su questo e sugli altri dispositivi collegati. L\'azione è irreversibile.';
+  }
+
+  @override
   String get cancel => 'Annulla';
 
   @override
@@ -425,6 +434,44 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get syncFailed => 'Sincronizzazione fallita (controlla connessione)';
+
+  @override
+  String get loginSuccess => 'Accesso riuscito';
+
+  @override
+  String get accountSwitchWipeTitle => 'Eliminare i dati locali e accedere?';
+
+  @override
+  String accountSwitchWipeMessage(
+    int notes,
+    int folders,
+    int attachments,
+    int unsynced,
+  ) {
+    return 'Accedendo con un altro account o server verranno eliminati da questo dispositivo $notes note, $folders cartelle e $attachments allegati. $unsynced modifiche non sincronizzate andrebbero perse definitivamente. Annulla per conservare tutto com\'è.';
+  }
+
+  @override
+  String get accountSwitchWipeAction => 'Elimina e accedi';
+
+  @override
+  String get loginCancelledLocalDataKept =>
+      'Accesso annullato: dati locali conservati.';
+
+  @override
+  String get fullResyncConfirmTitle =>
+      'Archivio del server molto più piccolo dei dati locali';
+
+  @override
+  String fullResyncConfirmMessage(int notes, int folders, int attachments) {
+    return 'Il server dichiara un archivio molto più piccolo di quello di questo dispositivo. Applicarlo eliminerebbe $notes note, $folders cartelle e $attachments allegati da questo dispositivo. La sincronizzazione è sospesa e i dati locali sono conservati finché non decidi.';
+  }
+
+  @override
+  String get fullResyncAcceptAction => 'Applica ed elimina';
+
+  @override
+  String get fullResyncKeepLocalAction => 'Conserva i dati locali';
 
   @override
   String get syncErrorConnection => 'Impossibile connettersi al server';

@@ -13,12 +13,24 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FlutterActivity() {
     private val externalOpenExecutor = Executors.newSingleThreadExecutor()
     private val pendingExternalOpenPaths = mutableListOf<String>()
     private var externalOpenChannel: MethodChannel? = null
     private var dartIsReady = false
+
+    // Intent in coda/in copia (R-03): l'executor seriale senza tetto
+    // accodava lavoro illimitato da intent ripetuti. Oltre il tetto il
+    // nuovo intent viene rifiutato prima di copiare qualsiasi byte.
+    private val queuedExternalOpenIntents = AtomicInteger(0)
+
+    // Ultimo avviso di rifiuto consegnato a Dart: gli intent rifiutati in
+    // raffica non devono diventare picker a raffica.
+    @Volatile
+    private var lastExternalOpenFailureAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,32 +132,102 @@ class MainActivity : FlutterActivity() {
         intent.data?.let(uris::add)
         intent.clipData?.let { clip ->
             for (i in 0 until clip.itemCount) {
+                // Tetto al numero di documenti per intent (ATT-11): una
+                // ClipData enorme non deve tradursi in lavoro illimitato.
+                if (uris.size >= MAX_EXTERNAL_OPEN_URIS) break
                 clip.getItemAt(i).uri?.let(uris::add)
             }
         }
         if (uris.isEmpty()) return
 
-        externalOpenExecutor.execute {
-            var remaining = MAX_EXTERNAL_OPEN_BYTES
-            var hasFailure = false
-            val paths = mutableListOf<String>()
-            for (uri in uris) {
-                if (remaining <= 0) {
-                    hasFailure = true
-                    break
+        // Tetto alla coda (R-03): un'app che invia ACTION_VIEW a raffica
+        // non deve accodare copie senza limite dietro l'executor seriale.
+        if (queuedExternalOpenIntents.incrementAndGet() >
+            MAX_QUEUED_EXTERNAL_OPEN_INTENTS
+        ) {
+            queuedExternalOpenIntents.decrementAndGet()
+            deliverExternalOpenFailureThrottled()
+            return
+        }
+        try {
+            externalOpenExecutor.execute {
+                try {
+                    copyAndDeliverExternalOpen(uris)
+                } finally {
+                    queuedExternalOpenIntents.decrementAndGet()
                 }
-                val path = copyToCache(uri, remaining)
-                if (path == null) {
-                    hasFailure = true
-                    continue
-                }
-                remaining -= File(path).length()
-                paths.add(path)
             }
-            if (hasFailure) paths.add(FAILED_EXTERNAL_OPEN_PATH)
-            if (paths.isEmpty()) return@execute
-            runOnUiThread {
-                if (!isDestroyed) deliverExternalOpen(paths)
+        } catch (_: RejectedExecutionException) {
+            queuedExternalOpenIntents.decrementAndGet()
+        }
+    }
+
+    private fun copyAndDeliverExternalOpen(uris: Set<Uri>) {
+        // Budget complessivo della cache (R-03), non solo per intent: le
+        // copie già presenti (in attesa di Dart o di release) contano, così
+        // intent ripetuti da 256 MiB non riempiono la cache a piacere.
+        // Copie e release girano sullo stesso executor seriale, quindi
+        // l'uso misurato qui resta valido per tutto l'intent.
+        val directory = File(cacheDir, EXTERNAL_OPEN_DIR)
+        val existing = directory.listFiles()?.filter { it.isFile } ?: emptyList()
+        var cacheRemaining = MAX_EXTERNAL_OPEN_CACHE_BYTES -
+            existing.sumOf { it.length() }
+        var filesRemaining = MAX_EXTERNAL_OPEN_CACHE_FILES - existing.size
+
+        var remaining = MAX_EXTERNAL_OPEN_BYTES
+        var hasFailure = false
+        val paths = mutableListOf<String>()
+        for (uri in uris) {
+            val budget = minOf(remaining, cacheRemaining)
+            if (budget <= 0 || filesRemaining <= 0) {
+                hasFailure = true
+                break
+            }
+            val path = copyToCache(uri, budget)
+            if (path == null) {
+                hasFailure = true
+                continue
+            }
+            val copied = File(path).length()
+            remaining -= copied
+            cacheRemaining -= copied
+            filesRemaining--
+            paths.add(path)
+        }
+        if (hasFailure) paths.add(FAILED_EXTERNAL_OPEN_PATH)
+        if (paths.isEmpty()) return
+        runOnUiThread {
+            if (!isDestroyed) deliverExternalOpen(paths)
+        }
+    }
+
+    /// Consegna il percorso sentinella di fallimento, al massimo una volta
+    /// ogni [FAILURE_NOTICE_INTERVAL_MS]: il rifiuto per coda/cache piena
+    /// deve essere visibile ma non diventare esso stesso spam di picker.
+    private fun deliverExternalOpenFailureThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastExternalOpenFailureAt < FAILURE_NOTICE_INTERVAL_MS) return
+        lastExternalOpenFailureAt = now
+        runOnUiThread {
+            if (!isDestroyed) {
+                deliverExternalOpen(listOf(FAILED_EXTERNAL_OPEN_PATH))
+            }
+        }
+    }
+
+    private fun enqueuePending(paths: List<String>) {
+        // Coda limitata (ATT-11/14): intent ripetuti non devono accumulare
+        // picker senza tetto mentre Dart non è pronto. I percorsi scartati
+        // portano con sé le copie in cache (R-03): lasciarle orfane fino
+        // al prossimo cold start vanificava il cap.
+        val room = MAX_PENDING_EXTERNAL_OPEN_PATHS - pendingExternalOpenPaths.size
+        if (room > 0) pendingExternalOpenPaths.addAll(paths.take(room))
+        val dropped = if (room > 0) paths.drop(room) else paths
+        if (dropped.isNotEmpty()) {
+            try {
+                externalOpenExecutor.execute { releaseExternalOpen(dropped) }
+            } catch (_: RejectedExecutionException) {
+                releaseExternalOpen(dropped)
             }
         }
     }
@@ -164,15 +246,15 @@ class MainActivity : FlutterActivity() {
                     errorMessage: String?,
                     errorDetails: Any?,
                 ) {
-                    pendingExternalOpenPaths.addAll(paths)
+                    enqueuePending(paths)
                 }
 
                 override fun notImplemented() {
-                    pendingExternalOpenPaths.addAll(paths)
+                    enqueuePending(paths)
                 }
             })
         } else {
-            pendingExternalOpenPaths.addAll(paths)
+            enqueuePending(paths)
         }
     }
 
@@ -195,10 +277,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun copyToCache(uri: Uri, maxBytes: Long): String? {
-        if (uri.scheme == "file") {
-            val path = uri.path ?: return null
-            return path.takeIf { File(it).length() <= maxBytes }
-        }
+        // Solo content:// (ATT-11): un file:// verrebbe letto in place da un
+        // percorso scelto dall'app chiamante, senza copia né verifica; su
+        // Android moderno è anche un pattern deprecato per i mittenti.
+        if (uri.scheme != "content") return null
 
         var partial: File? = null
         return try {
@@ -268,6 +350,23 @@ class MainActivity : FlutterActivity() {
         // non può riempire la cache con uno stream senza fine o con molti URI.
         // Resta sopra il limite predefinito degli allegati.
         const val MAX_EXTERNAL_OPEN_BYTES = 256L * 1024 * 1024
+
+        // Documenti massimi per singolo intent e percorsi massimi in coda.
+        const val MAX_EXTERNAL_OPEN_URIS = 100
+        const val MAX_PENDING_EXTERNAL_OPEN_PATHS = 200
+
+        // Intent contemporaneamente in coda/in copia sull'executor (R-03).
+        const val MAX_QUEUED_EXTERNAL_OPEN_INTENTS = 4
+
+        // Budget COMPLESSIVO della cache "Apri con" (R-03): copie in
+        // attesa di elaborazione/release incluse. Due intent pieni da
+        // 256 MiB, oppure 200 file piccoli, poi si rifiuta finché Dart
+        // non rilascia.
+        const val MAX_EXTERNAL_OPEN_CACHE_BYTES = 512L * 1024 * 1024
+        const val MAX_EXTERNAL_OPEN_CACHE_FILES = 200
+
+        // Intervallo minimo tra due avvisi di rifiuto consegnati a Dart.
+        const val FAILURE_NOTICE_INTERVAL_MS = 10_000L
 
         // Percorso inesistente: il lato Dart lo tratta come apertura fallita e
         // mostra il messaggio già esistente, senza un nuovo metodo sul canale.

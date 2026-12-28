@@ -12,6 +12,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:saf/saf.dart';
 
+import 'package:uuid/uuid.dart';
+
+import '../../../core/database/attachments_dao.dart';
+import '../../attachments/attachment_constants.dart';
+import '../../attachments/providers/attachment_services_provider.dart';
+import '../../attachments/providers/attachments_provider.dart';
+import '../../export/services/export_archive.dart' show noteMarkdownContent;
 import '../../folders/models/folder_node.dart';
 import '../../folders/presentation/folder_import_picker.dart';
 import '../../folders/providers/folder_provider.dart';
@@ -45,6 +52,42 @@ import 'import_parser.dart';
 ///    async) invece delle controparti sincrone, e l'inserimento delle note
 ///    nello stato dell'app avviene in un'unica operazione di blocco (vedi
 ///    `NotesNotifier.importNotesBulk`) invece che nota per nota.
+/// Esito completo di un commit di importazione: conteggi per tipo ed
+/// esiti per elemento. Chi chiama deve poter dichiarare all'utente anche
+/// ciò che NON è stato importato (DATA-08/09/13), non solo i successi.
+typedef ImportCommitResult = ({
+  int importedNotes,
+  int importedFolders,
+  int importedAttachments,
+  int skippedDuplicates,
+  int skippedAttachments,
+  int markdownOverrides,
+  List<String> warnings,
+});
+
+/// Esito della scrittura di un singolo allegato importato.
+enum AttachmentImportOutcome {
+  imported,
+
+  /// Solo metadati, blob dichiarato sul server ma non verificabile da
+  /// questo backup/account: riga ricreata in stato NON confermato
+  /// (`upload_state = 2`), mai pushata come «sul server» finché l'utente
+  /// non la ritenta/rimuove (review-02 P2-4). Va dichiarato nel riepilogo,
+  /// non contato come importato pieno.
+  importedUnverified,
+  skippedDuplicate,
+  skippedMissingBlob,
+  failed,
+}
+
+/// Scrive un allegato importato nella cartella reale [folderId] (o alla
+/// radice se `null`). Iniettata nel commit così i test la sostituiscono
+/// senza store/DB reali.
+typedef AttachmentImportSink = Future<AttachmentImportOutcome> Function(
+  ImportAttachment attachment,
+  String? folderId,
+);
+
 class ImportService {
   ImportService._();
 
@@ -54,15 +97,29 @@ class ImportService {
   // gigabyte, o con milioni di voci, esaurirebbe memoria/CPU e bloccherebbe
   // l'app. Tutti i limiti sono verificati PRIMA di decomprimere/leggere il
   // contenuto (dimensioni dichiarate) e, dove possibile, anche dopo.
-  static const int maxZipBytes = 100 * 1024 * 1024; // ZIP compresso: 100 MiB
+  // I tetti sono gli STESSI che l'esportazione verifica prima di produrre
+  // un backup (DATA-06): un backup creato da Scripta deve poter essere
+  // reimportato da Scripta, e se la libreria è oltre i tetti l'utente lo
+  // scopre in esportazione, non al ripristino. Con gli allegati nel backup
+  // (DATA-05) i vecchi tetti (100 MiB compressi / 200 MiB decompressi)
+  // rendevano non ripristinabile qualunque libreria con qualche foto:
+  // sono stati alzati a valori ancora limitati e dichiarati. La
+  // decompressione avviene in memoria in un isolate dedicato, quindi
+  // questi numeri sono anche il tetto di memoria dell'importazione:
+  // alzarli oltre richiede un decoder in streaming, non un ritocco.
+  static const int maxZipBytes = 256 * 1024 * 1024; // ZIP compresso: 256 MiB
   static const int maxZipEntries = 20000; // voci totali nell'archivio
   static const int maxImportedFiles =
       5000; // file .md/.markdown/.txt importabili
   static const int maxEntryBytes = 10 * 1024 * 1024; // singola nota: 10 MiB
   static const int maxTotalUncompressedBytes =
-      200 * 1024 * 1024; // somma: 200 MiB
+      512 * 1024 * 1024; // somma decompressa: 512 MiB
   static const int maxFolderDepth = 32;
   static const int maxImportedFolders = 5000;
+
+  /// Singolo blob allegato: stesso tetto dichiarato nel manifest.
+  static const int maxAttachmentBytes = BackupManifest.maxAttachmentBytes;
+  static const int maxImportedAttachments = BackupManifest.maxItems;
 
   /// Blocco di lettura SAF. La dimensione dichiarata da un provider può
   /// mentire: leggere a blocchi piccoli evita di allocare in un colpo solo
@@ -307,29 +364,163 @@ class ImportService {
     WidgetRef ref,
     Future<ImportBundle> Function() extract,
   ) async {
+    var loadingShown = true;
     _showLoadingDialog(context);
     try {
       final bundle = await extract();
-      final result = await _commitEntries(ref, bundle);
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+      loadingShown = false;
 
-      if (bundle.entries.isEmpty && bundle.emptyFolderPaths.isEmpty) {
+      if (bundle.entries.isEmpty &&
+          bundle.emptyFolderPaths.isEmpty &&
+          bundle.attachments.isEmpty) {
         if (context.mounted) {
           _showSnack(context, 'Nessuna nota Markdown trovata da importare.');
         }
         return;
       }
+      if (!context.mounted) return;
 
-      if (context.mounted) {
-        _showSnack(
-          context,
-          'Importazione completata: ${result.importedNotes} note'
-          '${result.importedFolders > 0 ? ' e ${result.importedFolders} nuove cartelle' : ''}.',
+      // Reimport dello stesso backup (DATA-13): prima ogni nota veniva
+      // duplicata in silenzio e la duplicazione si propagava via sync.
+      // Se una parte delle note risulta già presente (stesso id del
+      // manifest o stesso titolo+contenuto), la scelta è dell'utente.
+      // null = nessuna scelta chiesta (nessuna nota duplicata): le note si
+      // importano, gli allegati già presenti si saltano comunque per non
+      // duplicarli in silenzio a ogni reimport. false = l'utente ha
+      // scelto esplicitamente «importa come copie», anche per gli allegati.
+      bool? skipDuplicates;
+      final existingNotes = ref.read(notesProvider).notes;
+      final duplicateCount = countDuplicateEntries(
+        bundle.entries,
+        existingNoteIds: {for (final n in existingNotes) n.id},
+        existingNoteKeys: {
+          for (final n in existingNotes) noteDuplicateKey(n.title, n.content),
+        },
+      );
+      if (duplicateCount > 0) {
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Note già presenti'),
+            content: Text(
+              '$duplicateCount note di questo backup sembrano già presenti '
+              'nella libreria. Vuoi saltarle o importarle comunque come '
+              'copie?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+                child: const Text('Annulla importazione'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop('copy'),
+                child: const Text('Importa come copie'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop('skip'),
+                child: const Text('Salta i duplicati'),
+              ),
+            ],
+          ),
+        );
+        if (choice == null || choice == 'cancel' || !context.mounted) return;
+        skipDuplicates = choice == 'skip';
+      }
+
+      // Impostazioni del backup (DATA-09): prima venivano applicate senza
+      // chiedere, cambiando tema/lingua/layout di chi importava il backup
+      // di un'altra installazione. Ora serve un consenso esplicito.
+      var applySettings = false;
+      if (bundle.settings != null) {
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Impostazioni del backup'),
+            content: const Text(
+              'Questo backup contiene anche le impostazioni (tema, lingua, '
+              'carattere, layout). Applicarle sostituisce quelle attuali.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Mantieni le mie'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Applica quelle del backup'),
+              ),
+            ],
+          ),
+        );
+        if (!context.mounted) return;
+        applySettings = choice ?? false;
+      }
+
+      _showLoadingDialog(context);
+      loadingShown = true;
+      final outcome = await _commitEntries(
+        ref,
+        bundle,
+        skipDuplicates: skipDuplicates,
+        applySettings: applySettings,
+      );
+      if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+      loadingShown = false;
+      if (!context.mounted) return;
+
+      final result = outcome.result;
+      final summary = StringBuffer(
+        'Importazione completata: ${result.importedNotes} note'
+        '${result.importedFolders > 0 ? ', ${result.importedFolders} nuove cartelle' : ''}'
+        '${result.importedAttachments > 0 ? ', ${result.importedAttachments} allegati' : ''}.',
+      );
+      final details = <String>[
+        if (result.skippedDuplicates > 0)
+          '${result.skippedDuplicates} note duplicate saltate.',
+        if (result.skippedAttachments > 0)
+          '${result.skippedAttachments} allegati non ripristinati '
+              '(già presenti, file mancante o non valido).',
+        if (result.markdownOverrides > 0)
+          '${result.markdownOverrides} note differivano dai metadati del '
+              'backup: è stato usato il testo dei file Markdown.',
+        if (outcome.settingsApplied)
+          'Impostazioni del backup applicate.'
+        else if (outcome.settingsFailed)
+          'Le impostazioni del backup non sono state applicate perché '
+              'non valide.',
+        ...bundle.warnings,
+        ...result.warnings,
+      ];
+      if (details.isEmpty) {
+        _showSnack(context, summary.toString());
+      } else {
+        // Con scarti o avvisi un messaggio transitorio non basta: l'utente
+        // deve poter leggere cosa non è stato importato e perché.
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Importazione completata'),
+            content: SingleChildScrollView(
+              child: Text('${summary.toString()}\n\n${details.join('\n')}'),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
         );
       }
     } catch (e) {
       if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
+        // Chiudi solo il dialog di caricamento, se è ancora aperto: un
+        // errore durante i dialoghi di consenso non deve far saltare
+        // una route dell'app.
+        if (loadingShown) {
+          Navigator.of(context, rootNavigator: true).pop();
+        }
         _showSnack(
           context,
           'Errore durante l\'importazione: $e',
@@ -524,8 +715,11 @@ class ImportService {
         bytes.sublist(nameStart, nameStart + nameLength),
         allowMalformed: true,
       );
-      final limit = _normalizeManifestPath(rawName) == backupManifestFileName
+      final normalizedName = _normalizeManifestPath(rawName);
+      final limit = normalizedName == backupManifestFileName
           ? maxManifestBytes
+          : _isAttachmentBlobPath(normalizedName)
+          ? maxAttachmentBytes
           : maxEntryBytes;
       if (uncompressedSize > limit) {
         throw FormatException('La voce "$rawName" supera ${_mb(limit)}.');
@@ -583,7 +777,17 @@ class ImportService {
       );
     }
     final entries = <ImportEntry>[];
+    final warnings = <String>[];
     var totalBytes = 0;
+
+    void accountBytes(int length) {
+      totalBytes += length;
+      if (totalBytes > maxTotalUncompressedBytes) {
+        throw FormatException(
+          'Contenuto complessivo troppo grande (massimo ${_mb(maxTotalUncompressedBytes)} decompressi).',
+        );
+      }
+    }
 
     // Il manifest è alla radice. Un manifest presente ma illeggibile NON
     // deve essere ignorato silenziosamente: perderemmo proprio i metadati che
@@ -601,13 +805,17 @@ class ImportService {
       if (contentBytes.length > maxManifestBytes) {
         throw const FormatException('Manifest del backup troppo grande.');
       }
-      totalBytes += contentBytes.length;
-      if (totalBytes > maxTotalUncompressedBytes) {
-        throw FormatException(
-          'Contenuto complessivo troppo grande (massimo ${_mb(maxTotalUncompressedBytes)} decompressi).',
+      accountBytes(contentBytes.length);
+      // UTF-8 stretto: un manifest con byte invalidi è corrotto, e
+      // sostituirli in silenzio potrebbe alterare titoli/contenuti.
+      final String raw;
+      try {
+        raw = utf8.decode(contentBytes);
+      } on FormatException {
+        throw const FormatException(
+          'Manifest del backup non valido: testo non UTF-8.',
         );
       }
-      final raw = utf8.decode(contentBytes, allowMalformed: true);
       try {
         manifest = BackupManifest.decode(raw);
       } catch (e) {
@@ -616,7 +824,8 @@ class ImportService {
       // Seconda guardia (la prima è dentro BackupManifest.fromJson, prima
       // della costruzione degli oggetti).
       if (manifest.folders.length > BackupManifest.maxItems ||
-          manifest.notes.length > BackupManifest.maxItems) {
+          manifest.notes.length > BackupManifest.maxItems ||
+          manifest.attachments.length > maxImportedAttachments) {
         throw const FormatException('Manifest del backup con troppi elementi.');
       }
       // Il file manifest può superare i 10 MiB (contiene tutte le note), ma il
@@ -630,6 +839,12 @@ class ImportService {
           );
         }
       }
+      if (manifest.skippedAttachments > 0) {
+        warnings.add(
+          '${manifest.skippedAttachments} allegati del backup avevano '
+          'metadati non validi e sono stati ignorati.',
+        );
+      }
       break;
     }
 
@@ -638,22 +853,75 @@ class ImportService {
         for (final note in manifest.notes)
           _normalizeManifestPath(note.path): note,
     };
+    final matchedManifestPaths = <String>{};
+    final blobsBySha = <String, Uint8List>{};
+    var ignoredFiles = 0;
+    var invalidUtf8Files = 0;
 
     for (final file in archive.files) {
       if (!file.isFile) continue;
+      if (_normalizeManifestPath(file.name) == backupManifestFileName) {
+        continue;
+      }
+      if (file.isSymbolicLink) {
+        throw const FormatException(
+          'Il backup contiene un collegamento simbolico non supportato.',
+        );
+      }
+
+      // Blob di un allegato: `attachments/<sha256>`. Va raccolto prima
+      // della mappa Markdown, che lo scarterebbe come "non è una nota"
+      // (è esattamente ciò che fa una versione vecchia di Scripta, che
+      // importa le note e ignora gli allegati).
+      final normalizedName = _normalizeManifestPath(file.name);
+      final blobMatch = _attachmentBlobPathPattern.firstMatch(normalizedName);
+      if (blobMatch != null) {
+        if (file.size > maxAttachmentBytes) {
+          throw FormatException(
+            'Un allegato del backup supera ${_mb(maxAttachmentBytes)}.',
+          );
+        }
+        final contentBytes = file.content as List<int>;
+        if (contentBytes.length > maxAttachmentBytes) {
+          throw FormatException(
+            'Un allegato del backup supera ${_mb(maxAttachmentBytes)}.',
+          );
+        }
+        accountBytes(contentBytes.length);
+        final sha = blobMatch.group(1)!;
+        if (blobsBySha.containsKey(sha)) {
+          warnings.add(
+            'Il backup contiene più copie dello stesso allegato: '
+            'ne è stata usata una sola.',
+          );
+        } else {
+          blobsBySha[sha] = Uint8List.fromList(contentBytes);
+        }
+        continue;
+      }
+
       // Difesa in profondità e rumore dei sistemi operativi: uno ZIP
       // malformato/malevole non deve poter referenziare percorsi fuori dalla
       // gerarchia che stiamo costruendo (path traversal, percorsi assoluti,
       // lettere di unità Windows) e gli ZIP di macOS portano con sé cartelle
       // di metadati. `null` = voce da ignorare. Qui si decide anche che le
       // note di `Non_Catalogate/` tornano alla radice (vedi import_parser).
-      if (file.isSymbolicLink) {
-        throw const FormatException(
-          'Il backup contiene un collegamento simbolico non supportato.',
-        );
-      }
       final location = mapZipEntryPath(file.name);
-      if (location == null) continue;
+      if (location == null) {
+        // Il rumore noto dei sistemi operativi non è una perdita da
+        // segnalare; tutto il resto sì: un file ignorato in silenzio è
+        // indistinguibile da un file importato (DATA-09).
+        final lower = normalizedName.toLowerCase();
+        final isOsNoise =
+            lower.startsWith('__macosx/') ||
+            lower.endsWith('/.ds_store') ||
+            lower == '.ds_store' ||
+            lower.endsWith('/thumbs.db') ||
+            lower == 'thumbs.db' ||
+            lower.split('/').last.startsWith('._');
+        if (!isOsNoise) ignoredFiles++;
+        continue;
+      }
       if (location.folders.length > maxFolderDepth) {
         throw const FormatException(
           'Percorso troppo profondo (massimo $maxFolderDepth livelli).',
@@ -681,21 +949,116 @@ class ImportService {
           'Il file "$fileName" supera ${_mb(maxEntryBytes)}.',
         );
       }
-      totalBytes += contentBytes.length;
-      if (totalBytes > maxTotalUncompressedBytes) {
-        throw FormatException(
-          'Contenuto complessivo troppo grande (massimo ${_mb(maxTotalUncompressedBytes)} decompressi).',
-        );
-      }
-      final rawContent = utf8.decode(contentBytes, allowMalformed: true);
+      accountBytes(contentBytes.length);
+      final decoded = decodeImportedText(contentBytes);
+      if (decoded.hadInvalidUtf8) invalidUtf8Files++;
 
+      final manifestNote = notesByPath[normalizedName];
+      if (manifestNote != null) matchedManifestPaths.add(normalizedName);
       entries.add(
         ImportEntry(
           folderPathSegments: location.folders,
           fileName: fileName,
-          rawContent: rawContent,
-          manifestNote: notesByPath[_normalizeManifestPath(file.name)],
+          rawContent: decoded.text,
+          manifestNote: manifestNote,
+          hadInvalidUtf8: decoded.hadInvalidUtf8,
         ),
+      );
+    }
+
+    // Note presenti nel manifest ma senza file Markdown (ZIP danneggiato,
+    // file rinominato/cancellato a mano): prima sparivano in silenzio.
+    // Il contenuto è nel manifest, quindi si recuperano da lì e si dichiara
+    // il recupero nel riepilogo (DATA-09).
+    var manifestOnlyNotes = 0;
+    if (manifest != null) {
+      for (final note in manifest.notes) {
+        if (matchedManifestPaths.contains(_normalizeManifestPath(note.path))) {
+          continue;
+        }
+        if (entries.length >= maxImportedFiles) {
+          throw const FormatException(
+            'Troppi file da importare (massimo $maxImportedFiles).',
+          );
+        }
+        manifestOnlyNotes++;
+        entries.add(
+          ImportEntry(
+            folderPathSegments: const [],
+            fileName: note.path.split('/').last,
+            rawContent: note.content,
+            manifestNote: note,
+            fromManifestOnly: true,
+          ),
+        );
+      }
+    }
+    if (manifestOnlyNotes > 0) {
+      warnings.add(
+        '$manifestOnlyNotes note non avevano il file Markdown nel backup '
+        'e sono state recuperate dai metadati del backup.',
+      );
+    }
+    if (ignoredFiles > 0) {
+      warnings.add(
+        '$ignoredFiles file nello ZIP non sono note Markdown e sono '
+        'stati ignorati.',
+      );
+    }
+    if (invalidUtf8Files > 0) {
+      warnings.add(
+        '$invalidUtf8Files file non erano in formato UTF-8: alcuni '
+        'caratteri possono essere stati sostituiti.',
+      );
+    }
+
+    // Allegati: metadati del manifest + blob corrispondente, se presente
+    // e della dimensione dichiarata. Un blob della dimensione sbagliata è
+    // corrotto: meglio importare la sola riga (se il file è sul server) o
+    // saltare l'allegato dichiarandolo, che promuovere byte sbagliati.
+    // Il blob è deduplicato per hash in export: la lettura NON lo consuma
+    // (review-02 P1-2), così ogni riga con lo stesso contenuto riceve i
+    // byte; gli hash referenziati si tracciano a parte per dichiarare i
+    // blob presenti nello ZIP ma non elencati nel manifest.
+    final attachments = <ImportAttachment>[];
+    final referencedShas = <String>{};
+    var missingBlobs = 0;
+    var corruptBlobs = 0;
+    if (manifest != null) {
+      for (final meta in manifest.attachments) {
+        Uint8List? blob;
+        if (meta.blobPath != null) {
+          referencedShas.add(meta.sha256);
+          blob = blobsBySha[meta.sha256];
+          if (blob == null) {
+            missingBlobs++;
+          } else if (blob.length != meta.sizeBytes) {
+            corruptBlobs++;
+            blob = null;
+          }
+        }
+        attachments.add(ImportAttachment(meta: meta, bytes: blob));
+      }
+    }
+    if (missingBlobs > 0) {
+      warnings.add(
+        '$missingBlobs allegati erano elencati nel backup ma il loro file '
+        'mancava nello ZIP.',
+      );
+    }
+    if (corruptBlobs > 0) {
+      warnings.add(
+        '$corruptBlobs allegati avevano un file di dimensione diversa da '
+        'quella dichiarata e non sono stati ripristinati dal backup.',
+      );
+    }
+    final unreferencedBlobs = blobsBySha.keys
+        .where((sha) => !referencedShas.contains(sha))
+        .length;
+    if (unreferencedBlobs > 0) {
+      warnings.add(
+        '$unreferencedBlobs file allegato nello ZIP non erano elencati '
+        'nel backup e sono stati ignorati.',
       );
     }
 
@@ -706,11 +1069,42 @@ class ImportService {
           for (final folder in manifest.folders) folder.path,
       ],
       settings: manifest?.settings,
+      attachments: attachments,
+      manifestFolders: manifest?.folders ?? const [],
+      warnings: warnings,
     );
   }
 
   static String _normalizeManifestPath(String path) =>
       path.replaceAll('\\', '/').replaceFirst(RegExp(r'^\./'), '');
+
+  static final RegExp _attachmentBlobPathPattern = RegExp(
+    '^$backupAttachmentsDirName/([0-9a-f]{64})\$',
+  );
+
+  /// `true` se [path] è la voce blob di un allegato (`attachments/<sha256>`).
+  /// Solo questa forma esatta gode del tetto per-allegato: un percorso
+  /// arbitrario sotto `attachments/` resta soggetto al tetto delle note.
+  static bool _isAttachmentBlobPath(String path) =>
+      _attachmentBlobPathPattern.hasMatch(path);
+
+  /// Decodifica UTF-8 dichiarando le sostituzioni (DATA-23): prima
+  /// `allowMalformed: true` distruggeva in silenzio i caratteri non UTF-8
+  /// (es. un file Latin-1 con accenti) e la corruzione si sincronizzava.
+  /// Ora il testo viene comunque importato, ma [hadInvalidUtf8] permette
+  /// di dirlo nel riepilogo.
+  static ({String text, bool hadInvalidUtf8}) decodeImportedText(
+    List<int> bytes,
+  ) {
+    try {
+      return (text: utf8.decode(bytes), hadInvalidUtf8: false);
+    } on FormatException {
+      return (
+        text: utf8.decode(bytes, allowMalformed: true),
+        hadInvalidUtf8: true,
+      );
+    }
+  }
 
   // ---------------------------------------------------------------------
   // Estrazione: cartella su filesystem
@@ -720,7 +1114,6 @@ class ImportService {
   /// Basta a distinguere un contenuto oltre il limite da uno valido senza
   /// fidarsi della dimensione dichiarata (che può cambiare fra il controllo e
   /// la lettura, o mentire del tutto).
-  @visibleForTesting
   static Future<Uint8List> readLimitedBytes(
     Stream<List<int>> stream,
     int limit,
@@ -812,11 +1205,13 @@ class ImportService {
         );
       }
 
+      final decoded = decodeImportedText(bytes);
       entries.add(
         ImportEntry(
           folderPathSegments: location.folders,
           fileName: fileName,
-          rawContent: utf8.decode(bytes, allowMalformed: true),
+          rawContent: decoded.text,
+          hadInvalidUtf8: decoded.hadInvalidUtf8,
         ),
       );
     }
@@ -906,11 +1301,13 @@ class ImportService {
         );
       }
 
+      final decoded = decodeImportedText(bytes);
       entries.add(
         ImportEntry(
           folderPathSegments: location.folders,
           fileName: fileName,
-          rawContent: utf8.decode(bytes, allowMalformed: true),
+          rawContent: decoded.text,
+          hadInvalidUtf8: decoded.hadInvalidUtf8,
         ),
       );
     }
@@ -922,15 +1319,32 @@ class ImportService {
   // Commit: risolve/crea cartelle e inserisce le note in blocco
   // ---------------------------------------------------------------------
 
-  static Future<({int importedNotes, int importedFolders})> _commitEntries(
+  static Future<
+    ({ImportCommitResult result, bool settingsApplied, bool settingsFailed})
+  >
+  _commitEntries(
     WidgetRef ref,
-    ImportBundle bundle,
-  ) async {
+    ImportBundle bundle, {
+    required bool? skipDuplicates,
+    required bool applySettings,
+  }) async {
+    final existingNotes = ref.read(notesProvider).notes;
     final result = await commitEntries(
       ref.read(folderProvider.notifier),
       ref.read(notesProvider.notifier),
       bundle.entries,
       emptyFolderPaths: bundle.emptyFolderPaths,
+      manifestFolders: bundle.manifestFolders,
+      attachments: bundle.attachments,
+      attachmentSink: _attachmentSink(
+        ref,
+        skipDuplicates: skipDuplicates != false,
+      ),
+      existingNoteIds: {for (final n in existingNotes) n.id},
+      existingNoteKeys: {
+        for (final n in existingNotes) noteDuplicateKey(n.title, n.content),
+      },
+      skipDuplicates: skipDuplicates,
     );
 
     // L'import scrive direttamente su SQLite senza passare dai call site UI
@@ -939,102 +1353,587 @@ class ImportService {
     if (result.importedNotes > 0 || result.importedFolders > 0) {
       ref.read(syncProvider.notifier).onFolderStructureChanged();
     }
+    if (result.importedAttachments > 0) {
+      ref.read(attachmentSyncBridgeProvider).notifyChanged();
+      ref.read(syncProvider.notifier).onAttachmentsChanged();
+    }
 
-    // Le impostazioni sono parte del backup completo. `applyRemoteSettings`
-    // scrive le preferenze e NON le rimanda al server: un import locale non
-    // deve sovrascrivere le impostazioni dell'account senza che l'utente
-    // abbia scelto di sincronizzarle.
+    // Le impostazioni sono parte del backup completo, ma si applicano solo
+    // col consenso esplicito raccolto in [_runImport] (DATA-09).
+    // `applyRemoteSettings` scrive le preferenze e NON le rimanda al
+    // server: un import locale non deve sovrascrivere le impostazioni
+    // dell'account senza che l'utente abbia scelto di sincronizzarle.
+    var settingsApplied = false;
+    var settingsFailed = false;
     final rawSettings = bundle.settings;
-    if (rawSettings != null) {
+    if (applySettings && rawSettings != null) {
       try {
         final dto = UserSettingsDto.fromJson(
           Map<String, dynamic>.from(rawSettings),
         );
         await ref.read(settingsProvider.notifier).applyRemoteSettings(dto);
+        settingsApplied = true;
       } catch (_) {
         // Un manifest di una versione futura può avere impostazioni con
         // campi sconosciuti: le note sono già importate, non buttiamo via
-        // tutto per una preferenza.
+        // tutto per una preferenza. Ma il fallimento va dichiarato nel
+        // riepilogo, non ingoiato con un messaggio di successo pieno.
+        settingsFailed = true;
       }
     }
-    return result;
+    return (
+      result: result,
+      settingsApplied: settingsApplied,
+      settingsFailed: settingsFailed,
+    );
+  }
+
+  /// Scrittura reale di un allegato importato: blob nello store
+  /// content-addressed (con verifica di firma e hash da parte dello store
+  /// stesso), poi riga nel DB come scrittura locale da sincronizzare.
+  ///
+  /// Regole per elemento, ognuna con esito dichiarato:
+  ///  * stesso hash + stesso nome + stessa cartella già presente →
+  ///    duplicato, saltato (stesso contenuto e nome in un'altra cartella
+  ///    è un allegato distinto, review-02 P1-2);
+  ///  * blob presente ma hash/dimensione diversi da quelli dichiarati →
+  ///    fallito (mai promuovere byte sbagliati sotto un nome fidato);
+  ///  * solo metadati e blob dichiarato sul server → riga ricreata in
+  ///    stato NON verificato (`upload_state = 2`, esito
+  ///    [AttachmentImportOutcome.importedUnverified]): il manifest non
+  ///    registra server/account di provenienza, quindi dichiararla «sul
+  ///    server» e pusharla creerebbe un allegato fantasma se il ripristino
+  ///    avviene su un altro account o il blob è stato purgato (P2-4). In
+  ///    stato 2 la riga attiva non entra nel push; l'auto-download per
+  ///    hash può comunque recuperare il blob se esiste su questo server
+  ///    (con verifica hash del download), ma la riga resta non confermata
+  ///    finché l'utente non ritenta l'upload o la rimuove;
+  ///  * solo metadati e blob mai arrivato sul server → saltato: ricreare
+  ///    la riga fingerebbe un file che non esiste da nessuna parte.
+  static AttachmentImportSink _attachmentSink(
+    WidgetRef ref, {
+    bool skipDuplicates = true,
+  }) {
+    final store = ref.read(attachmentStoreProvider);
+    final dao = ref.read(attachmentsDaoProvider);
+    String dedupeKey(String? folderId, String sha256, String name) =>
+        '${folderId ?? ''}\u0000$sha256\u0000${name.toLowerCase()}';
+    final existingKeys = <String>{
+      for (final a in ref.read(attachmentsProvider).items)
+        dedupeKey(a.folderId, a.sha256, a.name),
+    };
+    const uuid = Uuid();
+    return (attachment, folderId) async {
+      final meta = attachment.meta;
+      final key = dedupeKey(folderId, meta.sha256, meta.name);
+      if (skipDuplicates && existingKeys.contains(key)) {
+        return AttachmentImportOutcome.skippedDuplicate;
+      }
+
+      final int uploadState;
+      var unverified = false;
+      final bytes = attachment.bytes;
+      if (bytes != null) {
+        // Lo store verifica che la firma dei byte corrisponda
+        // all'estensione del nome: se il nome originale non ha
+        // un'estensione coerente col MIME dichiarato, per l'ingest si
+        // usa un nome sintetico coerente; la riga conserva il nome vero.
+        var ingestName = meta.name;
+        if (mimeForFileName(ingestName) != meta.mime) {
+          final extension = kAttachmentExtensionToMime.entries
+              .firstWhere((e) => e.value == meta.mime)
+              .key;
+          ingestName = 'allegato.$extension';
+        }
+        try {
+          final result = await store.ingestStream(
+            source: Stream.value(bytes),
+            fileName: ingestName,
+            maxBytes: maxAttachmentBytes,
+          );
+          if (result.sha256 != meta.sha256 ||
+              result.sizeBytes != meta.sizeBytes ||
+              result.mime != meta.mime) {
+            return AttachmentImportOutcome.failed;
+          }
+        } catch (_) {
+          return AttachmentImportOutcome.failed;
+        }
+        // Prima il blob, poi la riga nel push di sync: da caricare.
+        uploadState = 1;
+      } else if (meta.uploadState == 0) {
+        // Dichiarato sul server dal backup, ma non verificato su QUESTO
+        // server/account: mai ricrearlo come confermato (P2-4).
+        uploadState = 2;
+        unverified = true;
+      } else {
+        return AttachmentImportOutcome.skippedMissingBlob;
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      try {
+        await dao.insert(
+          AttachmentRow(
+            id: uuid.v4(),
+            name: meta.name,
+            folderId: folderId,
+            kind: meta.kind,
+            mime: meta.mime,
+            sizeBytes: meta.sizeBytes,
+            sha256: meta.sha256,
+            isFavorite: meta.isFavorite,
+            isPinned: meta.isPinned,
+            createdAt: meta.createdAt?.toUtc().millisecondsSinceEpoch ?? now,
+            updatedAt: meta.updatedAt?.toUtc().millisecondsSinceEpoch ?? now,
+            deletedAt: null,
+            uploadState: uploadState,
+          ),
+        );
+      } catch (_) {
+        return AttachmentImportOutcome.failed;
+      }
+      existingKeys.add(key);
+      return unverified
+          ? AttachmentImportOutcome.importedUnverified
+          : AttachmentImportOutcome.imported;
+    };
+  }
+
+  /// Chiave di duplicazione di una nota: titolo + contenuto esatti.
+  static String noteDuplicateKey(String title, String content) =>
+      '$title\u0000$content';
+
+  /// Titolo/contenuto effettivi di una voce importata.
+  ///
+  /// Con manifest: se il file Markdown è esattamente ciò che
+  /// l'esportazione avrebbe scritto per quella nota, vince il manifest
+  /// (titolo e contenuto esatti, inclusi i caratteri che un nome di file
+  /// non può contenere). Se il Markdown differisce — l'utente lo ha
+  /// modificato dentro lo ZIP, flusso naturale di un backup "aperto" —
+  /// vince il Markdown, come già dichiarava il commento in
+  /// `import_parser.dart`, e la divergenza viene contata per il
+  /// riepilogo invece di scartare le modifiche in silenzio (DATA-09).
+  static ({String title, String content, bool markdownOverride})
+  effectiveNoteText(ImportEntry entry) {
+    final manifest = entry.manifestNote;
+    if (manifest == null) {
+      final parsed = parseNoteFile(entry.rawContent, entry.fileName);
+      return (
+        title: parsed.title,
+        content: parsed.content,
+        markdownOverride: false,
+      );
+    }
+    if (entry.fromManifestOnly) {
+      return (
+        title: manifest.title,
+        content: manifest.content,
+        markdownOverride: false,
+      );
+    }
+    final expectedRaw = noteMarkdownContent(manifest.title, manifest.content);
+    if (normalizeImportedText(entry.rawContent) ==
+        normalizeImportedText(expectedRaw)) {
+      return (
+        title: manifest.title,
+        content: manifest.content,
+        markdownOverride: false,
+      );
+    }
+    final parsed = parseNoteFile(entry.rawContent, entry.fileName);
+    if (parsed.content == manifest.content && parsed.title == manifest.title) {
+      return (
+        title: manifest.title,
+        content: manifest.content,
+        markdownOverride: false,
+      );
+    }
+    return (
+      title: parsed.title,
+      content: parsed.content,
+      markdownOverride: true,
+    );
+  }
+
+  /// Quante voci risultano già presenti nella libreria (stesso id del
+  /// manifest, o stesso titolo+contenuto effettivo). Pura e testabile.
+  static int countDuplicateEntries(
+    List<ImportEntry> entries, {
+    required Set<String> existingNoteIds,
+    required Set<String> existingNoteKeys,
+  }) {
+    var count = 0;
+    for (final entry in entries) {
+      if (_isDuplicate(entry, existingNoteIds, existingNoteKeys)) count++;
+    }
+    return count;
+  }
+
+  static bool _isDuplicate(
+    ImportEntry entry,
+    Set<String> existingNoteIds,
+    Set<String> existingNoteKeys,
+  ) {
+    final manifestId = entry.manifestNote?.id ?? '';
+    if (manifestId.isNotEmpty && existingNoteIds.contains(manifestId)) {
+      return true;
+    }
+    final effective = effectiveNoteText(entry);
+    return existingNoteKeys.contains(
+      noteDuplicateKey(effective.title, effective.content),
+    );
   }
 
   /// Materializza [entries] in cartelle e note. Riceve i due notifier invece
   /// di un `WidgetRef` così anche i test lo usano con DAO finti, senza UI.
-  static Future<({int importedNotes, int importedFolders})> commitEntries(
+  ///
+  /// Ordine e atomicità (DATA-08): tutti i limiti sono validati PRIMA di
+  /// creare qualsiasi cosa; le cartelle vengono create e la loro coda di
+  /// scrittura viene ATTESA prima di inserire le note (prima le note
+  /// potevano committare verso cartelle non ancora scritte su disco:
+  /// chiusura dell'app in mezzo = note orfane); le note entrano in un
+  /// unico batch; gli allegati sono per-elemento con esito contato, così
+  /// un allegato rotto non fa fallire né sparire il resto.
+  static Future<ImportCommitResult> commitEntries(
     FolderNotifier folders,
     NotesNotifier notes,
     List<ImportEntry> entries, {
     List<String> emptyFolderPaths = const [],
+    List<BackupFolder> manifestFolders = const [],
+    List<ImportAttachment> attachments = const [],
+    AttachmentImportSink? attachmentSink,
+    Set<String> existingNoteIds = const {},
+    Set<String> existingNoteKeys = const {},
+    // Tri-stato: true = salta i duplicati (note e allegati); false =
+    // scelta esplicita «importa come copie» (anche allegati); null =
+    // nessuna scelta chiesta: note importate, allegati già presenti o
+    // ripetuti nel backup saltati per non duplicarli in silenzio.
+    bool? skipDuplicates,
   }) async {
-    if (entries.isEmpty && emptyFolderPaths.isEmpty) {
-      return (importedNotes: 0, importedFolders: 0);
-    }
-
-    final folderIdByPath = <String, String?>{};
-    var importedFolders = 0;
-
-    // Le cartelle vuote del manifest non compaiono in nessun percorso di
-    // nota: vanno create esplicitamente, altrimenti un backup di una
-    // struttura di sole cartelle si "svuota" all'importazione. Le note poi
-    // riusano le stesse cartelle grazie alla cache dei path.
-    for (final path in emptyFolderPaths) {
-      final segments = path
-          .split('/')
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList(growable: false);
-      _ensureFolderPath(
-        folders,
-        segments,
-        folderIdByPath,
-        onFolderCreated: () => importedFolders++,
+    final warnings = <String>[];
+    if (entries.isEmpty &&
+        emptyFolderPaths.isEmpty &&
+        manifestFolders.isEmpty &&
+        attachments.isEmpty) {
+      return (
+        importedNotes: 0,
+        importedFolders: 0,
+        importedAttachments: 0,
+        skippedDuplicates: 0,
+        skippedAttachments: 0,
+        markdownOverrides: 0,
+        warnings: warnings,
       );
     }
 
-    final notesToImport = <ImportedNote>[];
+    // ---- Validazione completa prima di qualsiasi scrittura -------------
+    if (manifestFolders.length > maxImportedFolders) {
+      throw const FormatException(
+        'Troppe cartelle da importare (massimo $maxImportedFolders).',
+      );
+    }
+    if (attachments.length > maxImportedAttachments) {
+      throw const FormatException(
+        'Troppi allegati da importare (massimo $maxImportedAttachments).',
+      );
+    }
+    final useManifestTree = manifestFolders.isNotEmpty;
+    if (!useManifestTree) {
+      // Conta i percorsi-cartella distinti (prefissi inclusi) che il
+      // commit creerebbe: il superamento va rilevato ora, non a metà
+      // commit dopo aver già creato cartelle.
+      final distinctPaths = <String>{};
+      void accountPath(List<String> segments) {
+        if (segments.length > maxFolderDepth) {
+          throw const FormatException(
+            'Percorso troppo profondo (massimo $maxFolderDepth livelli).',
+          );
+        }
+        var prefix = '';
+        for (final segment in segments) {
+          final normalized = segment.trim().isEmpty
+              ? 'senza nome'
+              : segment.trim().toLowerCase();
+          prefix = prefix.isEmpty ? normalized : '$prefix/$normalized';
+          distinctPaths.add(prefix);
+        }
+      }
 
-    for (final entry in entries) {
-      // Percorso vuoto = radice: nessuna cartella, la nota compare in
-      // "Tutte le note".
-      final folderId = _ensureFolderPath(
+      for (final path in emptyFolderPaths) {
+        accountPath(path.split('/').where((s) => s.trim().isNotEmpty).toList());
+      }
+      for (final entry in entries) {
+        accountPath(entry.folderPathSegments);
+      }
+      if (distinctPaths.length > maxImportedFolders) {
+        throw const FormatException(
+          'Troppe cartelle da importare (massimo $maxImportedFolders).',
+        );
+      }
+    }
+
+    // ---- Cartelle --------------------------------------------------------
+    var importedFolders = 0;
+    final folderIdByPath = <String, String?>{};
+    final realFolderIdByManifestId = <String, String>{};
+
+    if (useManifestTree) {
+      importedFolders += _createManifestFolders(
+        folders,
+        manifestFolders,
+        realFolderIdByManifestId,
+        warnings,
+      );
+    } else {
+      // Le cartelle vuote del manifest non compaiono in nessun percorso di
+      // nota: vanno create esplicitamente, altrimenti un backup di una
+      // struttura di sole cartelle si "svuota" all'importazione. Le note poi
+      // riusano le stesse cartelle grazie alla cache dei path.
+      for (final path in emptyFolderPaths) {
+        final segments = path
+            .split('/')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false);
+        _ensureFolderPath(
+          folders,
+          segments,
+          folderIdByPath,
+          onFolderCreated: () => importedFolders++,
+        );
+      }
+    }
+
+    var notesWithUnknownFolder = 0;
+    String? resolveEntryFolder(ImportEntry entry) {
+      final manifest = entry.manifestNote;
+      if (useManifestTree && manifest != null) {
+        final manifestFolderId = manifest.folderId;
+        if (manifestFolderId == null) return null;
+        final real = realFolderIdByManifestId[manifestFolderId];
+        if (real != null) return real;
+        notesWithUnknownFolder++;
+        return null;
+      }
+      return _ensureFolderPath(
         folders,
         entry.folderPathSegments,
         folderIdByPath,
         onFolderCreated: () => importedFolders++,
       );
+    }
 
-      final manifest = entry.manifestNote;
-      if (manifest != null) {
-        notesToImport.add(
-          ImportedNote(
-            title: manifest.title,
-            content: manifest.content,
-            folderId: folderId,
-            createdAt: manifest.createdAt,
-            updatedAt: manifest.updatedAt,
-            isFavorite: manifest.isFavorite,
-            isPinned: manifest.isPinned,
-            orderIndex: manifest.orderIndex,
-          ),
-        );
-        continue;
-      }
-
-      final parsed = parseNoteFile(entry.rawContent, entry.fileName);
-      notesToImport.add(
-        ImportedNote(
-          title: parsed.title,
-          content: parsed.content,
-          folderId: folderId,
-        ),
+    // Risolvi le cartelle di tutte le note PRIMA di scrivere: così anche
+    // le cartelle create dai percorsi sono in coda prima del flush.
+    final entryFolderIds = [
+      for (final entry in entries) resolveEntryFolder(entry),
+    ];
+    if (notesWithUnknownFolder > 0) {
+      warnings.add(
+        '$notesWithUnknownFolder note facevano riferimento a una cartella '
+        'assente dal backup e sono state importate alla radice.',
       );
     }
 
+    // Le scritture cartella sono accodate in modo asincrono dal provider:
+    // vanno attese e confermate su disco prima che le note le referenzino.
+    await folders.flushPendingWrites();
+
+    // ---- Note ------------------------------------------------------------
+    final notesToImport = <ImportedNote>[];
+    var skippedDuplicates = 0;
+    var markdownOverrides = 0;
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      if (skipDuplicates == true &&
+          _isDuplicate(entry, existingNoteIds, existingNoteKeys)) {
+        skippedDuplicates++;
+        continue;
+      }
+      final effective = effectiveNoteText(entry);
+      if (effective.markdownOverride) markdownOverrides++;
+      final manifest = entry.manifestNote;
+      notesToImport.add(
+        ImportedNote(
+          title: effective.title,
+          content: effective.content,
+          folderId: entryFolderIds[i],
+          createdAt: manifest?.createdAt,
+          updatedAt: manifest?.updatedAt,
+          isFavorite: manifest?.isFavorite ?? false,
+          isPinned: manifest?.isPinned ?? false,
+          orderIndex: manifest?.orderIndex,
+        ),
+      );
+    }
     final importedNotes = await notes.importNotesBulkDetailed(notesToImport);
 
-    return (importedNotes: importedNotes, importedFolders: importedFolders);
+    // ---- Allegati ----------------------------------------------------------
+    var importedAttachments = 0;
+    var skippedAttachments = 0;
+    if (attachments.isNotEmpty) {
+      if (attachmentSink == null) {
+        skippedAttachments = attachments.length;
+        warnings.add(
+          '${attachments.length} allegati del backup non sono stati '
+          'importati in questo contesto.',
+        );
+      } else {
+        final seenKeys = <String>{};
+        var attachmentsWithUnknownFolder = 0;
+        var unverifiedAttachments = 0;
+        for (final attachment in attachments) {
+          final meta = attachment.meta;
+          String? folderId;
+          if (useManifestTree && meta.folderId != null) {
+            folderId = realFolderIdByManifestId[meta.folderId];
+            if (folderId == null) attachmentsWithUnknownFolder++;
+          }
+          // La chiave include la cartella REALE (P1-2): stesso contenuto
+          // e stesso nome in due cartelle sono due allegati distinti.
+          // Senza scelta esplicita «copie» i duplicati interni si saltano.
+          final key =
+              '${folderId ?? ''}\u0000${meta.sha256}\u0000'
+              '${meta.name.toLowerCase()}';
+          if (skipDuplicates != false && !seenKeys.add(key)) {
+            skippedAttachments++;
+            continue;
+          }
+          seenKeys.add(key);
+          final outcome = await attachmentSink(attachment, folderId);
+          if (outcome == AttachmentImportOutcome.imported) {
+            importedAttachments++;
+          } else if (outcome ==
+              AttachmentImportOutcome.importedUnverified) {
+            importedAttachments++;
+            unverifiedAttachments++;
+          } else {
+            skippedAttachments++;
+          }
+        }
+        if (unverifiedAttachments > 0) {
+          warnings.add(
+            '$unverifiedAttachments allegati sono stati ripristinati solo '
+            'come metadati non verificati: il backup li dichiarava sul '
+            'server, ma il file non era nel backup e non è stato '
+            'confermato su questo account. Non verranno sincronizzati '
+            'come presenti sul server; reimporta un backup con i file '
+            'per ripristinarli davvero.',
+          );
+        }
+        if (attachmentsWithUnknownFolder > 0) {
+          warnings.add(
+            '$attachmentsWithUnknownFolder allegati facevano riferimento '
+            'a una cartella assente dal backup e sono stati importati '
+            'alla radice.',
+          );
+        }
+      }
+    }
+
+    return (
+      importedNotes: importedNotes,
+      importedFolders: importedFolders,
+      importedAttachments: importedAttachments,
+      skippedDuplicates: skippedDuplicates,
+      skippedAttachments: skippedAttachments,
+      markdownOverrides: markdownOverrides,
+      warnings: warnings,
+    );
+  }
+
+  /// Ricostruisce la gerarchia dal manifest (id/parentId/nome veri,
+  /// DATA-10) invece che dai percorsi ZIP: due cartelle sorelle omonime
+  /// restano due cartelle, e una cartella chiamata `Non_Catalogate` resta
+  /// una cartella vera. Una cartella esistente con lo stesso nome allo
+  /// stesso livello viene riusata (reimport), ma ogni cartella esistente
+  /// può essere "reclamata" da una sola cartella del manifest: la seconda
+  /// omonima ne crea una nuova distinta.
+  static int _createManifestFolders(
+    FolderNotifier folders,
+    List<BackupFolder> manifestFolders,
+    Map<String, String> realFolderIdByManifestId,
+    List<String> warnings,
+  ) {
+    final byId = <String, BackupFolder>{
+      for (final folder in manifestFolders)
+        if (folder.id.isNotEmpty) folder.id: folder,
+    };
+
+    // Profondità con protezione dai cicli: un parentId ciclico o ignoto
+    // aggancia la cartella alla radice invece di perderla o loopare.
+    int depthOf(BackupFolder folder) {
+      var depth = 0;
+      var current = folder;
+      final seen = <String>{};
+      while (current.parentId != null && seen.add(current.id)) {
+        final parent = byId[current.parentId];
+        if (parent == null) break;
+        depth++;
+        current = parent;
+      }
+      return depth;
+    }
+
+    // Profondità precalcolate una volta: calcolarle nel comparatore
+    // renderebbe l'ordinamento quadratico su un manifest ostile con
+    // migliaia di cartelle in catena.
+    final depths = <BackupFolder, int>{
+      for (final folder in manifestFolders) folder: depthOf(folder),
+    };
+    // Validazione COMPLETA prima di creare qualsiasi cartella (P2-7):
+    // controllare dentro il loop lasciava un import parziale (cartelle
+    // superficiali create, poi errore) contro la promessa del commit.
+    if (depths.values.any((depth) => depth > maxFolderDepth)) {
+      throw const FormatException(
+        'Percorso troppo profondo (massimo $maxFolderDepth livelli).',
+      );
+    }
+    final ordered = [...manifestFolders]
+      ..sort((a, b) => depths[a]!.compareTo(depths[b]!));
+    final claimedExistingIds = <String>{};
+    final createdIds = <String>{};
+    var created = 0;
+    var orphaned = 0;
+
+    for (final folder in ordered) {
+      String? parentRealId;
+      if (folder.parentId != null) {
+        parentRealId = realFolderIdByManifestId[folder.parentId];
+        if (parentRealId == null) orphaned++;
+      }
+      final name = folder.name.trim().isEmpty
+          ? 'Senza nome'
+          : folder.name.trim();
+      FolderNode? existing;
+      for (final node in _siblingsOf(folders, parentRealId)) {
+        if (node.name.toLowerCase() == name.toLowerCase() &&
+            !claimedExistingIds.contains(node.id) &&
+            !createdIds.contains(node.id)) {
+          existing = node;
+          break;
+        }
+      }
+      final String realId;
+      if (existing != null) {
+        realId = existing.id;
+        claimedExistingIds.add(realId);
+      } else {
+        realId = folders.addFolder(name, parentId: parentRealId).id;
+        createdIds.add(realId);
+        created++;
+      }
+      if (folder.id.isNotEmpty) {
+        realFolderIdByManifestId[folder.id] = realId;
+      }
+    }
+    if (orphaned > 0) {
+      warnings.add(
+        '$orphaned cartelle del backup facevano riferimento a una '
+        'cartella genitore assente e sono state importate alla radice.',
+      );
+    }
+    return created;
   }
 
   /// Risolve la catena di segmenti di percorso in un folderId, riusando le

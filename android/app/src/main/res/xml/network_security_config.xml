@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  BUILD-13: cleartext esplicito, non un default implicito del targetSdk.
+
+  Regola: HTTP in chiaro vietato ovunque, con la sola eccezione del
+  loopback (localhost / 127.0.0.1), coerente con la validazione Dart in
+  lib/core/utils/server_url.dart (http ammesso solo verso loopback, per
+  un server di sync locale di sviluppo).
+
+  Nota di perimetro: il traffico dart:io NON passa dalla network
+  security config Android, quindi la protezione reale della sync resta
+  quella validazione; questa config vincola il traffico nativo (plugin,
+  WebView eventuali, librerie Java/Kotlin). L'eccezione loopback evita
+  che un componente nativo verso un server locale si rompa, senza
+  aprire il cleartext verso la rete. ::1 non e' elencato: come domain
+  in questa config non e' affidabile su tutte le versioni Android, e il
+  percorso Dart verso ::1 non e' soggetto a questa config.
+
+  trust-anchors solo "system": e' gia' il default per targetSdk >= 24,
+  qui e' dichiarato perche' un futuro cambio non lo riapra in silenzio
+  (niente CA installate dall'utente per il traffico nativo).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

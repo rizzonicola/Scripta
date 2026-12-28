@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // una StateNotifier: implementa il protocollo di sync (payload, endpoint,
 // retry, risoluzione LWW) 1:1 speculare al backend Go — la logica NON viene
 // toccata in questa modernizzazione, solo l'import necessario a compilare.
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
@@ -60,6 +61,112 @@ typedef _ReachabilityMark = ({int successes, DateTime? lastSync});
 /// rifiutato" da "server non raggiungibile" evita di cancellare le credenziali
 /// quando il refresh fallisce per rete o per un 5xx temporaneo.
 enum _RefreshOutcome { success, invalid, blocked, unavailable }
+
+/// Conteggi mostrati prima del wipe per cambio account (DATA-01/UX-01):
+/// quanto verrebbe cancellato da questo dispositivo e quante modifiche non
+/// sono ancora state sincronizzate (quelle, se cancellate, sono perse).
+class AccountSwitchWipeInfo {
+  const AccountSwitchWipeInfo({
+    required this.notes,
+    required this.folders,
+    required this.attachments,
+    required this.unsynced,
+  });
+
+  final int notes;
+  final int folders;
+  final int attachments;
+
+  /// Righe `dirty` (note + cartelle + allegati) mai confermate dal server.
+  final int unsynced;
+
+  int get total => notes + folders + attachments;
+}
+
+/// Conferma richiesta prima di un login che azzererebbe la libreria locale
+/// perché l'identità (server|utente) cambia o non è attribuibile. Restituire
+/// `false` annulla il login SENZA toccare dati né sessione precedente.
+typedef AccountSwitchConfirmation = Future<bool> Function(
+  AccountSwitchWipeInfo info,
+);
+
+/// Un `full_resync` bloccato dalla guardia DATA-04/SEC-06: quante righe
+/// pulite locali eliminerebbe, per categoria, su quante righe pulite locali
+/// esistono. La UI lo mostra con un'azione esplicita di accettazione
+/// ([SyncNotifier.acceptPendingFullResync]); finché non viene accettato,
+/// nessuna parte della risposta viene applicata e il cursore non avanza.
+///
+/// Oltre ai conteggi mostrati, porta l'impronta (id → hash dei campi) di
+/// OGNI riga che verrebbe eliminata: l'accettazione vale solo per quelle
+/// righe in quella versione (review-02 P1-3). Se nel frattempo l'utente
+/// crea o modifica una riga che il giro accettato eliminerebbe, l'impronta
+/// non combacia più e la guardia ri-blocca con i nuovi conteggi, invece di
+/// cancellare dati mai mostrati nella conferma.
+class FullResyncConfirmation {
+  const FullResyncConfirmation({
+    required this.notesToDelete,
+    required this.cleanNotes,
+    required this.foldersToDelete,
+    required this.cleanFolders,
+    required this.attachmentsToDelete,
+    required this.cleanAttachments,
+    this.noteDeletions = const {},
+    this.folderDeletions = const {},
+    this.attachmentDeletions = const {},
+  });
+
+  final int notesToDelete;
+  final int cleanNotes;
+  final int foldersToDelete;
+  final int cleanFolders;
+  final int attachmentsToDelete;
+  final int cleanAttachments;
+
+  /// Impronte delle righe da eliminare, per categoria (id → hash).
+  final Map<String, String> noteDeletions;
+  final Map<String, String> folderDeletions;
+  final Map<String, String> attachmentDeletions;
+
+  int get totalToDelete =>
+      notesToDelete + foldersToDelete + attachmentsToDelete;
+
+  /// Vero se ogni eliminazione di [other] era già compresa in questa
+  /// conferma, nella stessa versione della riga. Un sottoinsieme è
+  /// accettabile (il server nel frattempo elenca qualche riga in più:
+  /// si elimina meno di quanto confermato); una riga nuova o modificata
+  /// non lo è mai.
+  bool coversDeletionsOf(FullResyncConfirmation other) {
+    bool covered(
+      Map<String, String> accepted,
+      Map<String, String> current,
+    ) => current.entries.every((e) => accepted[e.key] == e.value);
+    return covered(noteDeletions, other.noteDeletions) &&
+        covered(folderDeletions, other.folderDeletions) &&
+        covered(attachmentDeletions, other.attachmentDeletions);
+  }
+}
+
+/// Finestra cumulativa anti rate-bypass della guardia full_resync
+/// (review-02 P2-1): senza, una sequenza di `full_resync` ciascuno al 50%
+/// svuoterebbe la libreria in pochi giri senza mai chiedere conferma,
+/// perché il cursore avanza ogni volta. Qui si ricordano, per categoria e
+/// per [_fullResyncWindow] giorni, quante righe pulite esistevano al primo
+/// giro della finestra e quante ne sono state eliminate dai giri
+/// successivi non confermati: oltre metà del totale iniziale (o oltre la
+/// soglia assoluta cumulativa) scatta la stessa conferma esplicita.
+/// Vive solo in memoria: un riavvio dell'app azzera la finestra (limite
+/// dichiarato; la guardia per-giro resta comunque attiva).
+class _FullResyncDeletionWindow {
+  _FullResyncDeletionWindow(this.baselineClean, this.startedAt);
+
+  /// Righe pulite al primo giro della finestra (aggiornata finché non è
+  /// stata eliminata nessuna riga: una libreria cresciuta non deve
+  /// ereditare una soglia calcolata su una libreria più piccola... né
+  /// viceversa una soglia troppo alta).
+  int baselineClean;
+  int deleted = 0;
+  DateTime startedAt;
+}
 
 /// Motore di sincronizzazione Local-First: Delta Sync Push/Pull con
 /// risoluzione dei conflitti Last-Write-Wins, speculare 1:1 al protocollo
@@ -130,6 +237,35 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// digitazione con sync su inattività) tengano il motore occupato
   /// indefinitamente.
   static const int _maxFollowUpRounds = 2;
+
+  /// Guardia DATA-04/SEC-06: un `full_resync` che eliminerebbe più di metà
+  /// delle righe pulite locali di una categoria (note, cartelle o allegati)
+  /// non viene applicato senza conferma esplicita. La soglia è per categoria,
+  /// non solo sul totale: altrimenti un azzeramento completo degli allegati
+  /// resterebbe nascosto da molte note conservate. Nessun minimo assoluto:
+  /// `full_resync` è un evento raro (cursore oltre la retention dei
+  /// tombstone o server ripristinato), quindi chiedere conferma anche per
+  /// poche righe costa poco e chiude il bypass «una sola riga presente».
+  /// Esattamente metà NON blocca (cancellare 1 nota su 2 da un altro
+  /// dispositivo resta un flusso normale).
+  static const double _fullResyncMaxDeleteFraction = 0.5;
+
+  /// Soglia assoluta complementare: anche sotto il 50%, eliminare più di
+  /// [_fullResyncMaxDeleteAbsolute] righe pulite in un solo giro è un evento
+  /// abbastanza distruttivo da meritare conferma (es. 400 note su 1.000).
+  static const int _fullResyncMaxDeleteAbsolute = 100;
+
+  /// Durata della finestra cumulativa (vedi [_FullResyncDeletionWindow]):
+  /// eliminazioni da `full_resync` non confermate si sommano per una
+  /// settimana; oltre, la baseline si ricalcola sul giro successivo.
+  static const Duration _fullResyncWindow = Duration(days: 7);
+
+  /// Plausibilità del cursore `server_time` (SEC-05): oltre 7 giorni nel
+  /// futuro rispetto all'orologio locale la risposta viene rifiutata senza
+  /// applicare nulla. 7 giorni assorbono qualunque clock skew moderato di un
+  /// server legittimo (minuti/ore) e un fuso orario sbagliato, ma fermano il
+  /// cursore «anno 2100» che renderebbe il client cieco in pull per sempre.
+  static const int _serverTimeMaxFutureMs = 7 * 24 * 60 * 60 * 1000;
 
   final Ref _ref;
   final SyncApiService _apiService;
@@ -252,6 +388,69 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// un login (che azzera `isSyncing` mentre una sync precedente è in volo).
   int _syncTriggerId = 0;
 
+  /// `full_resync` bloccato in attesa di conferma (DATA-04/SEC-06), o null.
+  /// Vive sul notifier e non in [SyncConfig] (modello condiviso): la UI lo
+  /// legge a ogni rebuild indotto dal cambio di stato che accompagna il
+  /// blocco. [_fullResyncAccepted] è l'accettazione esplicita dell'utente:
+  /// lo snapshot mostrato (conteggi + impronte delle righe da eliminare),
+  /// valida una sola volta, solo per lo stesso cursore/server e solo se le
+  /// eliminazioni del giro accettato sono comprese in quelle mostrate
+  /// (review-02 P1-3); altrimenti la guardia ri-blocca con i nuovi dati.
+  FullResyncConfirmation? _pendingFullResync;
+  FullResyncConfirmation? _fullResyncAccepted;
+  int? _fullResyncAcceptedCursor;
+  String? _fullResyncAcceptedServerUrl;
+
+  /// Finestre cumulative per categoria ('notes'/'folders'/'attachments'),
+  /// vedi [_FullResyncDeletionWindow].
+  final Map<String, _FullResyncDeletionWindow> _fullResyncWindows = {};
+
+  /// Il `full_resync` bloccato in attesa di conferma, se presente.
+  FullResyncConfirmation? get pendingFullResync => _pendingFullResync;
+
+  /// L'utente accetta il `full_resync` bloccato: la prossima sync lo applica
+  /// (una volta sola), purché elimini solo righe già mostrate in questa
+  /// conferma e non modificate nel frattempo. Senza un blocco pendente non
+  /// fa nulla.
+  Future<bool> acceptPendingFullResync() async {
+    final pending = _pendingFullResync;
+    if (pending == null || !state.isAuthenticated) return false;
+    _fullResyncAccepted = pending;
+    _fullResyncAcceptedCursor = await _syncMetaDao.getSyncCursor();
+    _fullResyncAcceptedServerUrl = state.serverUrl;
+    _pendingFullResync = null;
+    return triggerSync();
+  }
+
+  /// L'utente sceglie di conservare i dati locali: il blocco pendente sparisce
+  /// dalla UI, ma nessuna accettazione viene registrata — la prossima sync
+  /// che riceve lo stesso `full_resync` lo bloccherà di nuovo.
+  void dismissPendingFullResync() {
+    if (_pendingFullResync == null) return;
+    _pendingFullResync = null;
+    if (mounted) {
+      state = state.copyWith(
+        lastSyncMessage: () =>
+            'Sincronizzazione sospesa: dati locali conservati. '
+            'Il server dichiara un archivio molto più piccolo di quello locale.',
+        lastSyncMessageKind: () => SyncMessageKind.warning,
+      );
+    }
+  }
+
+  /// Chiude blocco/accettazione. La finestra cumulativa NON si azzera a
+  /// ogni giro riuscito (è proprio la sequenza di giri a dover essere
+  /// sommata): si azzera solo a cambio sessione/account, o dopo che
+  /// l'utente ha confermato esplicitamente un blocco
+  /// ([resetDeletionWindow]).
+  void _clearFullResyncGate({bool resetDeletionWindow = false}) {
+    _pendingFullResync = null;
+    _fullResyncAccepted = null;
+    _fullResyncAcceptedCursor = null;
+    _fullResyncAcceptedServerUrl = null;
+    if (resetDeletionWindow) _fullResyncWindows.clear();
+  }
+
   bool _isCurrentSession(int generation) =>
       mounted && generation == _sessionGeneration;
 
@@ -322,8 +521,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<T> authorizedCall<T>(
     Future<T> Function(String baseUrl, String token) request,
   ) {
+    // La destinazione è catturata ora, ma il token viene rilasciato solo se
+    // coincide col server della sessione salvata (SEC-03): una divergenza
+    // stato/storage non deve mai mandare il Bearer al server sbagliato.
     final serverUrl = state.serverUrl;
-    return _authorizedRequest<T>((token) => request(serverUrl, token));
+    return _authorizedRequest<T>(
+      expectedServerUrl: serverUrl,
+      (token) => request(serverUrl, token),
+    );
   }
 
   /// Un allegato è stato creato/modificato/eliminato o un upload è finito:
@@ -424,6 +629,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<void> _endSession(int generation) async {
     if (generation != _sessionGeneration) return;
     final endedGeneration = ++_sessionGeneration;
+    _clearFullResyncGate(resetDeletionWindow: true);
     _ref.read(settingsProvider.notifier).discardPendingPush();
     await _withSessionWriteLock(() async {
       if (_sessionGeneration != endedGeneration) return;
@@ -488,11 +694,19 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
 
     try {
+      // Destinazione = server della SESSIONE, non lo stato in RAM (SEC-03).
       final response = await _apiService.refresh(
-        baseUrl: serverUrl,
+        baseUrl: session.serverUrl,
         refreshToken: refreshToken,
       );
       if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
+        return _RefreshOutcome.invalid;
+      }
+      // SEC-04: il refresh deve restituire la STESSA identità. Un server
+      // difettoso/compromesso che rispondesse con i token di un altro
+      // account contaminerebbe i due archivi senza il reset di cambio
+      // account: si tratta come refresh invalido e non si salva nulla.
+      if (response.userId.isEmpty || response.userId != session.userId) {
         return _RefreshOutcome.invalid;
       }
       final applied = await _withSessionWriteLock(() async {
@@ -501,10 +715,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         }
         // Una sola scrittura atomica: token, refresh e URL restano sempre
         // abbinati. Il refresh vecchio è già stato consumato dal server.
+        // Lo username si aggiorna solo a parità di userId (verificata sopra).
         await _secureStorage.saveSession(
-          session.copyWith(
+          StoredSession(
             token: response.token,
             refreshToken: response.refreshToken,
+            serverUrl: session.serverUrl,
+            username: response.username.isNotEmpty
+                ? response.username
+                : session.username,
+            userId: session.userId,
           ),
         );
         await _saveTokenExpiry(response.expiresAt);
@@ -528,16 +748,29 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// chiamante il compito di chiudere la sessione; un errore di rete/5xx non
   /// cancella le credenziali.
   Future<T> _authorizedRequest<T>(
-    Future<T> Function(String token) request,
-  ) async {
+    Future<T> Function(String token) request, {
+    required String expectedServerUrl,
+  }) async {
     final generation = _sessionGeneration;
-    final session = await _secureStorage.getSession();
-    final token = session?.token;
-    if (!_isCurrentSession(generation) ||
-        session == null ||
-        !session.isUsable ||
-        token == null ||
-        token.isEmpty) {
+    // SEC-03: il binding token↔server è imposto QUI, nel punto centrale in
+    // cui il token viene rilasciato, non affidato alla UI o ai chiamanti.
+    // Se la destinazione dichiarata dal chiamante non è il server della
+    // sessione salvata, nessuna richiesta parte (401 locale).
+    Future<String?> boundToken() async {
+      final session = await _secureStorage.getSession();
+      if (!_isCurrentSession(generation) ||
+          session == null ||
+          !session.isUsable ||
+          session.token.isEmpty ||
+          _normalizedServerUrl(session.serverUrl) !=
+              _normalizedServerUrl(expectedServerUrl)) {
+        return null;
+      }
+      return session.token;
+    }
+
+    final token = await boundToken();
+    if (token == null) {
       throw const SyncApiException(
         'Sessione scaduta o non autorizzata',
         401,
@@ -554,8 +787,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       if (!_isCurrentSession(generation)) rethrow;
       switch (outcome) {
         case _RefreshOutcome.success:
-          final nextToken = (await _secureStorage.getSession())?.token;
-          if (nextToken == null || nextToken.isEmpty) rethrow;
+          // Anche il token rinnovato viene rilasciato solo se la sessione
+          // aggiornata appartiene ancora allo stesso server.
+          final nextToken = await boundToken();
+          if (nextToken == null) rethrow;
           return await request(nextToken);
         case _RefreshOutcome.blocked:
           throw const SyncApiException(
@@ -589,13 +824,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       chars += n.content.length;
     }
     if (chars < _largeUploadChars || !await _tokenLooksExpired()) return;
+    final serverUrl = state.serverUrl;
     try {
       await _authorizedRequest(
+        expectedServerUrl: serverUrl,
         (token) => _withNetworkRetry(
-          () => _apiService.getUserSettings(
-            baseUrl: state.serverUrl,
-            token: token,
-          ),
+          () => _apiService.getUserSettings(baseUrl: serverUrl, token: token),
         ),
       );
       // Il token è valido: l'orologio locale è sbagliato. Non si ripete il controllo.
@@ -1057,10 +1291,44 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     return _apiService.connectionErrorHintMessage;
   }
 
+  /// Conteggi della libreria locale per la conferma pre-wipe (DATA-01).
+  /// Prima si flushano autosave e scritture cartelle accodate: anche il
+  /// testo ancora in debounce è un dato locale che il wipe cancellerebbe e
+  /// deve rientrare nei conteggi (specie tra i non sincronizzati).
+  Future<AccountSwitchWipeInfo> _localDataCounts() async {
+    await _ref.read(notesProvider.notifier).flushPendingSaves();
+    await _ref.read(folderProvider.notifier).flushPendingWrites();
+    final dirtyAttachmentIds = <String>{
+      for (final row in await _attachmentsDao.getDirtyForPush()) row.id,
+      for (final row in await _attachmentsDao.getPendingUploads()) row.id,
+    };
+    return AccountSwitchWipeInfo(
+      notes: (await _notesDao.getActive()).length,
+      folders: (await _foldersDao.getActive()).length,
+      attachments: (await _attachmentsDao.getAllActive()).length,
+      unsynced:
+          (await _notesDao.listDirty()).length +
+          (await _foldersDao.listDirty()).length +
+          dirtyAttachmentIds.length,
+    );
+  }
+
+  /// Login interattivo. Ritorna `true` se l'autenticazione è riuscita e la
+  /// sessione è stata salvata; l'esito della sync iniziale è nello stato
+  /// (`lastSyncMessageKind`), non in questo valore (UX-05).
+  ///
+  /// DATA-01/UX-01: se il login cambierebbe identità e cancellerebbe dati
+  /// locali, [confirmAccountSwitch] viene interpellato DOPO l'autenticazione
+  /// (solo allora si conosce la nuova identità) ma PRIMA di qualsiasi
+  /// cancellazione, con i conteggi. Senza callback, o con risposta negativa,
+  /// il login è annullato: dati e sessione precedente restano intatti
+  /// (annullare non è un logout). SEC-03: `state.serverUrl`/`isAuthenticated`
+  /// non vengono sovrascritti prima del successo.
   Future<bool> login({
     required String serverUrl,
     required String username,
     required String password,
+    AccountSwitchConfirmation? confirmAccountSwitch,
   }) async {
     // Se il login parte mentre `_init` sta ancora leggendo le credenziali
     // salvate, senza questa attesa `_init` potrebbe applicare per ultimo lo
@@ -1070,18 +1338,27 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (!mounted) return false;
     final generation = ++_sessionGeneration;
     final normalizedUrl = _normalizedServerUrl(serverUrl);
-    state = state.copyWith(
-      isSyncing: true,
-      lastError: () => null,
-      serverUrl: normalizedUrl,
-    );
+    final wasAuthenticated = state.isAuthenticated;
+    final wasOnline = state.isOnline;
+    // Solo il flag di attività: serverUrl/isAuthenticated/username restano
+    // quelli della sessione precedente finché il login non riesce (SEC-03),
+    // così un fallimento o un annullamento non li lascia incoerenti con le
+    // credenziali salvate.
+    state = state.copyWith(isSyncing: true, lastError: () => null);
+
+    // Vero da quando il login ha iniziato a distruggere/sostituire lo stato
+    // precedente (wipe o salvataggio della nuova sessione): da lì in poi un
+    // fallimento deve chiudere la sessione, perché quella vecchia non è più
+    // coerente coi dati locali. Prima, un fallimento la preserva.
+    var destructiveStarted = false;
+    var abortedByUser = false;
 
     try {
       // Login interattivo: budget complessivo di 10 s. Gli errori transitori
       // (timeout, rete, 429/500/503/504) vengono ritentati finché c'è tempo;
       // credenziali errate e altri errori definitivi si fermano subito.
       final response = await _loginWithRetry(
-        serverUrl: serverUrl,
+        serverUrl: normalizedUrl,
         username: username,
         password: password,
       );
@@ -1115,7 +1392,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // azzera, perché un push cross-account è peggio della perdita di dati
         // locali non attribuibili.
         final hasLocalData =
-            await _notesDao.hasAny() || await _foldersDao.hasAny();
+            await _notesDao.hasAny() ||
+            await _foldersDao.hasAny() ||
+            (await _attachmentsDao.getAllActive()).isNotEmpty;
         final legacyWithoutOwner =
             previousIdentity == null &&
             (previousUserId == null || previousUserId.isEmpty) &&
@@ -1130,6 +1409,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
                             normalizedUrl)) ||
                 legacyWithoutOwner);
         if (switchedByIdentity || switchedByLegacy) {
+          // DATA-01: prima del wipe, se c'è qualcosa da perdere, conferma
+          // esplicita con conteggi. Fail-closed: senza callback si annulla.
+          final counts = await _localDataCounts();
+          if (!_isCurrentSession(generation)) return false;
+          // Anche una libreria di sole cancellazioni dirty non
+          // sincronizzate merita conferma: azzerarla senza dirlo farebbe
+          // «risorgere» le note dagli altri dispositivi (review-02 P2-8).
+          if (counts.total > 0 || counts.unsynced > 0) {
+            final confirmed =
+                confirmAccountSwitch != null &&
+                await confirmAccountSwitch(counts);
+            if (!_isCurrentSession(generation)) return false;
+            if (!confirmed) {
+              abortedByUser = true;
+              return false;
+            }
+          }
+          destructiveStarted = true;
           await _resetForAccountSwitch(newIdentity);
         } else {
           await _syncMetaDao.setAccountIdentity(newIdentity);
@@ -1139,6 +1436,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // Una sola scrittura atomica: token, refresh, URL e identità sono
         // sempre abbinati. Se il processo muore qui, o la sessione vecchia o
         // quella nuova è integra, mai un misto delle due.
+        destructiveStarted = true;
         await _secureStorage.saveSession(
           StoredSession(
             token: response.token,
@@ -1157,7 +1455,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         await _saveTokenExpiry(response.expiresAt);
         if (!_isCurrentSession(generation)) return false;
 
+        _clearFullResyncGate(resetDeletionWindow: true);
         state = state.copyWith(
+          serverUrl: normalizedUrl,
           isAuthenticated: true,
           isOnline: true,
           username: () => response.username,
@@ -1167,34 +1467,65 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         _rememberOnline(true);
         return true;
       });
-      if (!applied) return false;
+      if (!applied) {
+        if (abortedByUser && _isCurrentSession(generation)) {
+          // Annullamento ≠ logout: sessione precedente e dati intatti.
+          _resyncRequested = false;
+          state = state.copyWith(
+            isSyncing: false,
+            lastError: () => null,
+            lastSyncMessage: () => 'Accesso annullato: dati locali conservati.',
+            lastSyncMessageKind: () => SyncMessageKind.warning,
+          );
+          if (wasAuthenticated) _startConnectivityWatchdog();
+        }
+        return false;
+      }
 
       _startConnectivityWatchdog();
 
-      // Fetch remote settings & run initial sync
+      // Fetch remote settings & run initial sync. L'esito della sync resta
+      // visibile in lastSyncMessageKind: la UI non deve annunciare
+      // «sincronizzazione completata» se questo giro è fallito (UX-05).
       await fetchRemoteUserSettings();
       await triggerSync();
 
       return _isCurrentSession(generation);
     } catch (e) {
       if (_isCurrentSession(generation)) {
-        // Un login fallito non deve lasciare credenziali (neppure parziali o
-        // di un account precedente) che potrebbero essere inviate al nuovo
-        // server: si cancella l'intera sessione, non solo lo stato in RAM.
-        await _withSessionWriteLock(() async {
-          if (_sessionGeneration != generation) return;
-          await _clearAuthCredentials();
-        });
-        // Se il server ha risposto (401, 429, 500...) siamo Online anche se il
-        // login è fallito; Offline solo quando la richiesta non è arrivata.
-        final nextOnline = _serverRespondedTo(e);
-        state = state.copyWith(
-          isAuthenticated: false,
-          isOnline: nextOnline,
-          isSyncing: false,
-          lastError: () => _loginErrorMessage(e),
-        );
-        _rememberOnline(nextOnline);
+        _resyncRequested = false;
+        if (destructiveStarted) {
+          // Wipe/salvataggio già iniziati: la vecchia sessione non è più
+          // coerente coi dati locali e non deve restare riutilizzabile (né
+          // inviabile al nuovo server): si cancella l'intera sessione.
+          await _withSessionWriteLock(() async {
+            if (_sessionGeneration != generation) return;
+            await _clearAuthCredentials();
+          });
+          final nextOnline = _serverRespondedTo(e);
+          state = state.copyWith(
+            serverUrl: normalizedUrl,
+            isAuthenticated: false,
+            isOnline: nextOnline,
+            isSyncing: false,
+            username: () => null,
+            lastError: () => _loginErrorMessage(e),
+          );
+          _rememberOnline(nextOnline);
+        } else {
+          // Fallimento prima di toccare alcunché (credenziali errate, rete,
+          // conferma non ottenuta): la sessione precedente resta valida.
+          final nextOnline = wasAuthenticated
+              ? wasOnline
+              : _serverRespondedTo(e);
+          state = state.copyWith(
+            isSyncing: false,
+            isOnline: nextOnline,
+            lastError: () => _loginErrorMessage(e),
+          );
+          if (!wasAuthenticated) _rememberOnline(nextOnline);
+          if (wasAuthenticated) _startConnectivityWatchdog();
+        }
       }
       return false;
     }
@@ -1216,7 +1547,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final session = await _secureStorage.getSession();
     final token = session?.token;
     final refreshToken = session?.refreshToken;
-    final url = state.serverUrl;
+    // SEC-03: access+refresh token vanno solo al server della sessione,
+    // mai a un URL divergente presente nello stato in RAM.
+    final url = session?.serverUrl ?? '';
     if (token != null && token.isNotEmpty && url.isNotEmpty) {
       await _apiService.logout(
         baseUrl: url,
@@ -1240,11 +1573,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     _noteMutationDebounceTimer?.cancel();
     _stopConnectivityWatchdog();
 
-    final url = state.serverUrl;
+    // SEC-03: destinazione dal record di sessione, non dallo stato in RAM.
+    final url = (await _secureStorage.getSession())?.serverUrl ?? '';
     var revoked = false;
     if (url.isNotEmpty) {
       try {
         revoked = await _authorizedRequest(
+          expectedServerUrl: url,
           (token) => _apiService.logoutAll(baseUrl: url, token: token),
         );
       } catch (_) {
@@ -1262,6 +1597,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   }
 
   Future<void> _finishLogout(int generation) async {
+    _clearFullResyncGate(resetDeletionWindow: true);
     // Se nel frattempo è partito un nuovo login, non cancellare le sue
     // credenziali appena scritte: la sessione nuova vince.
     await _withSessionWriteLock(() async {
@@ -1275,6 +1611,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     await SessionStateService.clear();
     state = state.copyWith(
       isAuthenticated: false,
+      isSyncing: false,
       username: () => null,
       lastSyncMessage: () => null,
       lastSyncMessageKind: () => null,
@@ -1539,6 +1876,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     try {
       final version = await _authorizedRequest(
+        expectedServerUrl: serverUrl,
         (token) => _withNetworkRetry(
           () => _apiService.resetOrdering(baseUrl: serverUrl, token: token),
         ),
@@ -1652,8 +1990,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   ///     perdevano modifiche o si rispedivano righe inutilmente.
   ///  2. Le invia con POST /api/v1/sync insieme al cursore (`server_time`
   ///     dell'ultima sync riuscita, usato dal server solo per la pull).
-  ///  3. Segna pulite le righe inviate, ma solo se non modificate di nuovo
-  ///     nel frattempo (`markSynced`), poi applica la risposta del server.
+  ///  3. Applica la risposta del server (le note PRIMA di `markSynced`, così
+  ///     una riga pushata e scartata in LWW genera la copia di conflitto
+  ///     DATA-02), poi segna pulite le righe inviate non ri-modificate.
   ///  4. Con `full_resync` elimina le righe pulite sconosciute al server;
   ///     elimina sempre i tombstone locali già confermati.
   ///  5. Salva `server_time` come nuovo cursore SOLO a sync completata: su
@@ -1741,6 +2080,303 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
+  /// Controlli di plausibilità sulla risposta, PRIMA di applicare alcunché
+  /// (caps, markSynced, LWW, ordering, cursore): se la risposta è anomala,
+  /// lo stato locale resta esattamente com'era e il cursore non avanza.
+  ///
+  /// SEC-05: `server_time` non può regredire sotto il cursore inviato né
+  /// stare oltre [_serverTimeMaxFutureMs] nel futuro.
+  ///
+  /// DATA-04/SEC-06: un `full_resync` che eliminerebbe più di metà delle
+  /// righe pulite locali di una categoria (o più di
+  /// [_fullResyncMaxDeleteAbsolute] in totale) richiede conferma esplicita
+  /// ([acceptPendingFullResync]). Le righe appena pushate contano come
+  /// pulite: `markSynced` le renderebbe cancellabili da questo stesso giro
+  /// se il server non le elencasse. Le righe dirty non pushate sopravvivono
+  /// a `deleteCleanNotIn` e non contano. Gli allegati contano solo se la
+  /// risposta contiene la chiave (altrimenti non vengono toccati).
+  ///
+  /// Solo le righe remote ATTIVE contano come «presenti sul server»: un
+  /// tombstone remoto elimina la riga locale attiva quanto la sua assenza
+  /// (review-02 P2-1), quindi elencare tutto come cancellato non aggira
+  /// la guardia. Le eliminazioni di giri sotto soglia si sommano inoltre
+  /// nella finestra cumulativa [_FullResyncDeletionWindow], così una
+  /// sequenza di giri al 50% non svuota la libreria senza conferma.
+  /// Residuo dichiarato: un DELTA con tombstone di massa non passa da
+  /// questa guardia (sono cancellazioni esplicite del protocollo, non uno
+  /// stato completo anomalo); resta il comportamento preesistente.
+  Future<void> _guardSyncResponse({
+    required SyncResponse response,
+    required int cursor,
+    required String serverUrl,
+    required List<FolderRow> dirtyFolders,
+    required List<NoteRow> dirtyNotes,
+    required List<AttachmentRow> dirtyAttachments,
+  }) async {
+    if (response.serverTime < cursor) {
+      throw const SyncApiException(
+        'Il server ha restituito un cursore di sincronizzazione precedente '
+            'a quello inviato: risposta rifiutata, dati locali conservati.',
+        502,
+        [],
+        'server_time_regression',
+      );
+    }
+    if (response.serverTime >
+        DateTime.now().millisecondsSinceEpoch + _serverTimeMaxFutureMs) {
+      throw const SyncApiException(
+        'Il server ha restituito un orario troppo nel futuro: risposta '
+            'rifiutata, dati locali conservati. Controlla l\'orologio del '
+            'dispositivo e del server.',
+        502,
+        [],
+        'server_time_future',
+      );
+    }
+
+    if (!response.fullResync) {
+      // Il server è tornato a risposte normali: nessun blocco pendente.
+      _clearFullResyncGate();
+      return;
+    }
+
+    // Impronta di una riga locale attiva: lega l'accettazione alla
+    // versione mostrata (P1-3), non solo al suo id.
+    String fingerprint(List<Object?> fields) =>
+        sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+
+    ({
+      int toDelete,
+      int clean,
+      Map<String, String> deletions,
+    })
+    category(
+      Map<String, String> activeFingerprints,
+      Set<String> dirtyIds,
+      Set<String> pushedActiveIds,
+      Set<String> serverActiveIds,
+    ) {
+      final effectiveClean = activeFingerprints.keys.toSet()
+        ..removeAll(dirtyIds)
+        ..addAll(pushedActiveIds.intersection(activeFingerprints.keys.toSet()));
+      final deletions = <String, String>{
+        for (final id in effectiveClean)
+          if (!serverActiveIds.contains(id)) id: activeFingerprints[id]!,
+      };
+      return (
+        toDelete: deletions.length,
+        clean: effectiveClean.length,
+        deletions: deletions,
+      );
+    }
+
+    final notes = category(
+      {
+        for (final row in await _notesDao.getActive())
+          row.id: fingerprint([
+            row.title,
+            row.content,
+            row.folderId,
+            row.isFavorite,
+            row.isPinned,
+            row.orderIndex,
+            row.createdAt,
+            row.updatedAt,
+          ]),
+      },
+      {for (final row in await _notesDao.listDirty()) row.id},
+      {
+        for (final row in dirtyNotes)
+          if (row.deletedAt == null) row.id,
+      },
+      // Solo attive: un tombstone remoto è un'eliminazione effettiva.
+      {
+        for (final row in response.notes)
+          if (row.deletedAt == null) row.id,
+      },
+    );
+    final folders = category(
+      {
+        for (final row in await _foldersDao.getActive())
+          row.id: fingerprint([row.name, row.parentId, row.updatedAt]),
+      },
+      {for (final row in await _foldersDao.listDirty()) row.id},
+      {
+        for (final row in dirtyFolders)
+          if (row.deletedAt == null) row.id,
+      },
+      {
+        for (final row in response.folders)
+          if (row.deletedAt == null) row.id,
+      },
+    );
+    final remoteAttachments = response.attachments;
+    final attachments = remoteAttachments == null
+        ? (toDelete: 0, clean: 0, deletions: const <String, String>{})
+        : category(
+            {
+              for (final row in await _attachmentsDao.getAllActive())
+                row.id: fingerprint([
+                  row.name,
+                  row.folderId,
+                  row.kind,
+                  row.mime,
+                  row.sizeBytes,
+                  row.sha256,
+                  row.isFavorite,
+                  row.isPinned,
+                  row.createdAt,
+                  row.updatedAt,
+                ]),
+            },
+            {
+              for (final row in await _attachmentsDao.getDirtyForPush()) row.id,
+              for (final row in await _attachmentsDao.getPendingUploads())
+                row.id,
+            },
+            {
+              for (final row in dirtyAttachments)
+                if (row.deletedAt == null) row.id,
+            },
+            {
+              for (final row in remoteAttachments)
+                if (row.deletedAt == null) row.id,
+            },
+          );
+
+    final info = FullResyncConfirmation(
+      notesToDelete: notes.toDelete,
+      cleanNotes: notes.clean,
+      foldersToDelete: folders.toDelete,
+      cleanFolders: folders.clean,
+      attachmentsToDelete: attachments.toDelete,
+      cleanAttachments: attachments.clean,
+      noteDeletions: notes.deletions,
+      folderDeletions: folders.deletions,
+      attachmentDeletions: attachments.deletions,
+    );
+
+    bool overFraction(
+      ({int toDelete, int clean, Map<String, String> deletions}) c,
+    ) => c.clean > 0 && c.toDelete > c.clean * _fullResyncMaxDeleteFraction;
+    final blocked =
+        overFraction(notes) ||
+        overFraction(folders) ||
+        overFraction(attachments) ||
+        info.totalToDelete > _fullResyncMaxDeleteAbsolute ||
+        _fullResyncCumulativeBlocked('notes', notes.clean, notes.toDelete) ||
+        _fullResyncCumulativeBlocked(
+          'folders',
+          folders.clean,
+          folders.toDelete,
+        ) ||
+        _fullResyncCumulativeBlocked(
+          'attachments',
+          attachments.clean,
+          attachments.toDelete,
+        );
+    if (!blocked) {
+      // Giro accettato esplicitamente e ora sotto soglia: le eliminazioni
+      // confermate non entrano nella finestra cumulativa.
+      final accepted = _fullResyncAccepted;
+      if (accepted != null && accepted.coversDeletionsOf(info)) {
+        _clearFullResyncGate(resetDeletionWindow: true);
+        return;
+      }
+      // Giro sotto soglia: le sue eliminazioni entrano nella finestra
+      // cumulativa, così il prossimo giro non riparte da zero. Anche
+      // un'accettazione precedente è consumata: non deve restare valida
+      // per un blocco futuro con lo stesso cursore.
+      _recordFullResyncDeletions('notes', notes.clean, notes.toDelete);
+      _recordFullResyncDeletions('folders', folders.clean, folders.toDelete);
+      _recordFullResyncDeletions(
+        'attachments',
+        attachments.clean,
+        attachments.toDelete,
+      );
+      _clearFullResyncGate();
+      return;
+    }
+
+    // Accettazione esplicita dell'utente: valida una volta sola, per lo
+    // stesso server e lo stesso cursore del blocco, e solo se elimina
+    // righe già mostrate in quella conferma e non modificate da allora
+    // (P1-3). Altrimenti è scaduta e si ri-blocca con i nuovi conteggi.
+    final accepted = _fullResyncAccepted;
+    if (accepted != null &&
+        accepted.coversDeletionsOf(info) &&
+        _fullResyncAcceptedCursor == cursor &&
+        _normalizedServerUrl(_fullResyncAcceptedServerUrl ?? '') ==
+            _normalizedServerUrl(serverUrl)) {
+      _clearFullResyncGate(resetDeletionWindow: true);
+      return;
+    }
+    _fullResyncAccepted = null;
+    _fullResyncAcceptedCursor = null;
+    _fullResyncAcceptedServerUrl = null;
+    _pendingFullResync = info;
+    // Nessun giro di recupero automatico: riprovare senza conferma
+    // riprodurrebbe lo stesso blocco (e un nuovo push) in loop.
+    _resyncRequested = false;
+    throw SyncApiException(
+      'Sincronizzazione sospesa: il server dichiara un archivio molto più '
+          'piccolo di quello locale e applicarlo eliminerebbe '
+          '${info.notesToDelete} note, ${info.foldersToDelete} cartelle e '
+          '${info.attachmentsToDelete} allegati da questo dispositivo. '
+          'Dati locali conservati: conferma richiesta nelle impostazioni.',
+      502,
+      const [],
+      'full_resync_confirmation_required',
+    );
+  }
+
+  /// Vero se le eliminazioni di questo giro, sommate a quelle già
+  /// applicate nella finestra cumulativa della categoria, superano metà
+  /// delle righe pulite esistenti all'inizio della finestra (o la soglia
+  /// assoluta): è il bypass «un giro al 50% alla volta» di P2-1.
+  bool _fullResyncCumulativeBlocked(
+    String category,
+    int clean,
+    int toDelete,
+  ) {
+    if (toDelete == 0) return false;
+    final now = DateTime.now();
+    var window = _fullResyncWindows[category];
+    if (window == null ||
+        now.difference(window.startedAt) > _fullResyncWindow) {
+      window = _FullResyncDeletionWindow(clean, now);
+      _fullResyncWindows[category] = window;
+      return false;
+    }
+    if (window.deleted == 0) {
+      // Nessuna eliminazione ancora: la baseline segue la libreria attuale
+      // e la finestra riparte da ora.
+      window.baselineClean = clean;
+      window.startedAt = now;
+      return false;
+    }
+    final cumulative = window.deleted + toDelete;
+    return cumulative > window.baselineClean * _fullResyncMaxDeleteFraction ||
+        cumulative > _fullResyncMaxDeleteAbsolute;
+  }
+
+  /// Registra le eliminazioni di un giro sotto soglia nella finestra
+  /// cumulativa della categoria.
+  void _recordFullResyncDeletions(String category, int clean, int toDelete) {
+    if (toDelete == 0) return;
+    final now = DateTime.now();
+    var window = _fullResyncWindows[category];
+    if (window == null ||
+        now.difference(window.startedAt) > _fullResyncWindow) {
+      window = _FullResyncDeletionWindow(clean, now);
+      _fullResyncWindows[category] = window;
+    } else if (window.deleted == 0) {
+      window.baselineClean = clean;
+      window.startedAt = now;
+    }
+    window.deleted += toDelete;
+  }
+
   Future<bool> _runSync() async {
     // Sessione e URL vanno catturati PRIMA di ogni await: se nel frattempo
     // l'utente cambia account, questa sync non deve applicare la risposta
@@ -1806,6 +2442,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         final SyncResponse response;
         try {
           response = await _authorizedRequest(
+            expectedServerUrl: serverUrl,
             (token) => _withNetworkRetry(
               () => _apiService.sync(
                 baseUrl: serverUrl,
@@ -1850,6 +2487,21 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             return false;
           }
 
+          // DATA-04/SEC-05/SEC-06: plausibilità PRIMA di applicare alcunché
+          // (caps, markSynced, LWW, ordering, cursore). Se scatta, nessuna
+          // parte della risposta è stata applicata e il cursore è fermo.
+          await _guardSyncResponse(
+            response: response,
+            cursor: cursor,
+            serverUrl: serverUrl,
+            dirtyFolders: dirtyFolders,
+            dirtyNotes: dirtyNotes,
+            dirtyAttachments: dirtyAttachments,
+          );
+          if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
+            return false;
+          }
+
           // Y-14: capability annunciate dal server in QUESTA risposta (assenti
           // = server senza caps: nessuna funzione opzionale).
           _rememberServerCaps(serverUrl, response.caps);
@@ -1861,13 +2513,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             _resyncRequested = true;
           }
 
-          // 1) Righe inviate -> pulite (solo se identiche alla copia spedita,
-          //    anche a parità di millisecondo). 2) Applica la risposta (che
-          //    include anche la versione del server per i conflitti persi).
-          //    Ordine importante: markSynced prima, così l'eco del server
-          //    sostituisce le righe non ri-modificate.
+          // Ordine importante (review-02 P1-1): le NOTE si applicano PRIMA
+          // di markSynced. La riga appena pushata e scartata dal server in
+          // LWW è ancora `dirty` solo finché markSynced non la pulisce: è
+          // quel flag che fa nascere la copia di conflitto DATA-02 nel DAO.
+          // Con markSynced prima, l'eco remota più recente sovrascriveva la
+          // versione locale in silenzio. Per cartelle/allegati (nessuna
+          // copia di conflitto) resta l'ordine precedente.
           await _foldersDao.markSynced(dirtyFolders);
-          await _notesDao.markSynced(dirtyNotes);
           await _attachmentsDao.markSynced(dirtyAttachments);
 
           if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
@@ -1877,9 +2530,36 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           await _foldersDao.applyRemoteLWWBatch(
             response.folders.map(_fromFolderDto).toList(),
           );
-          await _notesDao.applyRemoteLWWBatch(
-            response.notes.map(_fromNoteDto).toList(),
-          );
+          // Eccezione all'ordine: l'ECO del push (stesso titolo/contenuto,
+          // timestamp non più recente) si marca pulita prima, così una
+          // normalizzazione del server a pari timestamp (metadati, clamp
+          // dell'orologio) viene applicata come prima. markSynced confronta
+          // l'intera riga spedita: una modifica durante il round-trip non
+          // viene pulita e resta protetta dal ramo dirty del DAO.
+          final pushedNotesById = {
+            for (final row in dirtyNotes) row.id: row,
+          };
+          final echoNotes = <NoteRow>[];
+          for (final dto in response.notes) {
+            final pushed = pushedNotesById[dto.id];
+            if (pushed != null &&
+                dto.updatedAt <= pushed.updatedAt &&
+                dto.title == pushed.title &&
+                dto.content == pushed.content &&
+                dto.deletedAt == pushed.deletedAt) {
+              echoNotes.add(pushed);
+            }
+          }
+          await _notesDao.markSynced(echoNotes);
+          final conflictCopyIds = await _notesDao
+              .applyRemoteLWWBatchWithConflictCopyIds(
+                response.notes.map(_fromNoteDto).toList(),
+              );
+          // Ora le righe pushate non ri-modificate e non sostituite dal
+          // remoto diventano pulite; quelle sostituite lo sono già, e una
+          // modifica avvenuta durante il round-trip resta dirty (il
+          // confronto di markSynced è sull'intera riga spedita).
+          await _notesDao.markSynced(dirtyNotes);
           // `null` = la risposta non conteneva la chiave (server senza la
           // funzione): non si tocca nulla, nemmeno con full_resync.
           final remoteAttachments = response.attachments;
@@ -1927,29 +2607,6 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           }
 
           if (response.fullResync) {
-            // Un full_resync VUOTO su un dispositivo che ha dati locali è
-            // quasi sempre una risposta anomala (server appena inizializzato,
-            // errore di account, backup parziale): cancellare tutto in blocco
-            // sarebbe irreversibile. Si conserva il locale e si segnala
-            // l'anomalia; il cursore non avanza, quindi il prossimo giro
-            // riproverà.
-            if (response.folders.isEmpty &&
-                response.notes.isEmpty &&
-                (await _foldersDao.getActive()).isNotEmpty) {
-              throw const SyncApiException(
-                'Il server ha restituito un archivio vuoto: dati locali conservati.',
-                502,
-              );
-            }
-            if (response.folders.isEmpty &&
-                response.notes.isEmpty &&
-                (await _notesDao.getActive()).isNotEmpty) {
-              throw const SyncApiException(
-                'Il server ha restituito un archivio vuoto: dati locali conservati.',
-                502,
-              );
-            }
-
             // Cursore più vecchio della retention dei tombstone del server:
             // la risposta è lo stato completo. Le righe pulite che il server
             // non elenca sono state eliminate mentre eravamo offline.
@@ -1994,10 +2651,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             if (response.folders.isNotEmpty) {
               await _ref.read(folderProvider.notifier).refreshFromDb();
             }
-            if (response.notes.isNotEmpty) {
-              await _ref
-                  .read(notesProvider.notifier)
-                  .applyRemoteChanges(response.notes.map((n) => n.id));
+            if (response.notes.isNotEmpty || conflictCopyIds.isNotEmpty) {
+              // Anche gli id delle copie di conflitto: non sono nella
+              // risposta, e senza includerli la copia resterebbe invisibile
+              // (niente lista, niente avviso) fino a un refresh completo.
+              await _ref.read(notesProvider.notifier).applyRemoteChanges([
+                for (final n in response.notes) n.id,
+                ...conflictCopyIds,
+              ]);
             }
           }
 
@@ -2067,6 +2728,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // 502 = risposta 200 non decodificabile: il server ha risposto, quindi
       // non è offline; il messaggio deve dire che il problema è la risposta.
       final isBadResponse = e is SyncApiException && e.statusCode == 502;
+      // Blocchi di plausibilità locali (DATA-04/SEC-05/SEC-06): il messaggio
+      // dell'eccezione porta già conteggi/motivo espliciti e va mostrato
+      // com'è; il full_resync in attesa di conferma è un avviso, non un
+      // errore, e non deve innescare retry automatici.
+      final isFullResyncBlocked =
+          e is SyncApiException &&
+          e.code == 'full_resync_confirmation_required';
+      final isServerTimeInvalid =
+          e is SyncApiException &&
+          (e.code == 'server_time_regression' ||
+              e.code == 'server_time_future');
+      if (isFullResyncBlocked || isServerTimeInvalid) {
+        _resyncRequested = false;
+      }
       // Un errore di SQLite locale non dice nulla sulla raggiungibilità del
       // server: prima veniva mostrato come "server non raggiungibile".
       final isLocalDbError = e is DatabaseException;
@@ -2107,8 +2782,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             : state.isAuthenticated,
         isOnline: nextOnline,
         isSyncing: false,
-        lastError: () => e is SyncApiException ? e.message : e.toString(),
-        lastSyncMessage: () => isBlocked
+        lastError: () => isFullResyncBlocked || isServerTimeInvalid
+            ? null
+            : e is SyncApiException
+            ? e.message
+            : e.toString(),
+        lastSyncMessage: () => isFullResyncBlocked || isServerTimeInvalid
+            ? e.message
+            : isBlocked
             ? 'Account bloccato: contatta l\'amministratore'
             : isAuthError
             ? 'Sessione scaduta: effettua nuovamente l\'accesso'
@@ -2125,7 +2806,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             : e is SyncApiException && e.statusCode != null
             ? 'Sincronizzazione non riuscita: errore del server'
             : 'Sincronizzazione non riuscita: server non raggiungibile',
-        lastSyncMessageKind: () => SyncMessageKind.error,
+        lastSyncMessageKind: () => isFullResyncBlocked
+            ? SyncMessageKind.warning
+            : SyncMessageKind.error,
       );
       _rememberOnline(nextOnline);
       if (isAuthError || isBlocked) {
@@ -2226,6 +2909,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final settingsRevision = _ref.read(settingsProvider.notifier).revision;
     try {
       final remoteSettings = await _authorizedRequest(
+        expectedServerUrl: serverUrl,
         (token) => _withNetworkRetry(
           () => _apiService.getUserSettings(baseUrl: serverUrl, token: token),
         ),
@@ -2266,6 +2950,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     try {
       await _authorizedRequest(
+        expectedServerUrl: serverUrl,
         (token) => _withNetworkRetry(
           () => _apiService.updateUserSettings(
             baseUrl: serverUrl,

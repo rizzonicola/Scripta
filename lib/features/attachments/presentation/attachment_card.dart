@@ -15,6 +15,7 @@ import '../../notes/providers/notes_provider.dart';
 import '../models/attachment_model.dart';
 import '../providers/attachment_services_provider.dart';
 import '../providers/attachments_provider.dart';
+import '../services/attachment_store.dart';
 import '../services/attachment_transfer_service.dart';
 import 'attachment_actions.dart';
 import 'attachment_open.dart';
@@ -115,6 +116,8 @@ class AttachmentCard extends ConsumerWidget {
     final theme = Theme.of(context);
     final s = AttachmentStrings.of(context);
     final a = attachment;
+    // ATT-16: mai nome grezzo (controllo/bidi) in lista e semantics.
+    final displayName = attachmentDisplayName(a.name);
     final isPdf = a.kind == AttachmentKind.pdf;
     final kindLabel = isPdf ? s.kindPdf : s.kindImage;
     final transfer = ref.watch(
@@ -140,7 +143,10 @@ class AttachmentCard extends ConsumerWidget {
     return Semantics(
       container: true,
       button: true,
-      label: s.semanticsLabel(kindLabel, a.name),
+      label:
+          s.semanticsLabel(kindLabel, displayName) +
+          (a.isFavorite ? ', ${ds.metadataFavorite}' : '') +
+          (a.isPinned ? ', ${ds.metadataPinned}' : ''),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
         child: Material(
@@ -186,7 +192,7 @@ class AttachmentCard extends ConsumerWidget {
                             ],
                             Expanded(
                               child: Text(
-                                a.name,
+                                displayName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleMedium?.copyWith(
@@ -314,7 +320,8 @@ class _StatusLine extends ConsumerWidget {
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 6),
-              minimumSize: const Size(0, 24),
+              // UX-08: target touch minimo 44dp anche in riga di stato.
+              minimumSize: const Size(44, 44),
             ),
             onPressed: () => ref
                 .read(attachmentsProvider.notifier)

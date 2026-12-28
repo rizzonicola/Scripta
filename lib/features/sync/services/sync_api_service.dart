@@ -6,9 +6,11 @@ import 'dart:ui' show Locale;
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
+
 import '../models/sync_models.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/utils/http_guard.dart';
 import '../../../core/utils/server_url.dart';
 
 class SyncApiException implements Exception {
@@ -140,8 +142,7 @@ class SyncApiService {
       _client = client ?? http.Client(),
       _timeouts = timeouts,
       _localizations =
-          localizations ??
-          (() => lookupAppLocalizations(const Locale('it')));
+          localizations ?? (() => lookupAppLocalizations(const Locale('it')));
 
   AppLocalizations get _l10n => _localizations();
 
@@ -251,18 +252,69 @@ class SyncApiService {
     return compute(_encodeSyncRequest, request);
   }
 
+  /// Messaggio per un redirect rifiutato (SEC-01): i redirect non vengono
+  /// mai seguiti, perché potrebbero portare credenziali e note verso
+  /// un'altra origine o in chiaro. Di solito significa URL del server o
+  /// proxy da correggere (es. schema/host/percorso sbagliati).
+  static const String redirectRefusedMessage =
+      'Il server ha risposto con un redirect, che non viene seguito per '
+      'sicurezza: verifica l\'URL del server e la configurazione del proxy.';
+
+  /// Invia una richiesta con le guardie di trasporto (SEC-01/SEC-02):
+  /// nessun redirect seguito, tetto sui byte del corpo (256 KiB, errori
+  /// troncati a 64 KiB) e scadenza che interrompe davvero la lettura.
+  /// [TimeoutException] e gli errori di trasporto restano tali, così i
+  /// chiamanti mantengono la loro classificazione.
+  Future<http.Response> _send(
+    http.BaseRequest request, {
+    required Duration timeout,
+    bool discardBody = false,
+  }) async {
+    try {
+      return await guardedSend(
+        _client,
+        request,
+        timeout: timeout,
+        discardBody: discardBody,
+      );
+    } on HttpRedirectException catch (e) {
+      throw SyncApiException(
+        redirectRefusedMessage,
+        e.statusCode,
+        const [],
+        'redirect_refused',
+      );
+    } on HttpBodyTooLargeException {
+      throw SyncApiException(
+        invalidServerResponseMessage,
+        502,
+        const [],
+        'response_too_large',
+      );
+    }
+  }
+
+  static http.Request _request(
+    String method,
+    Uri uri, {
+    Map<String, String>? headers,
+    String? body,
+  }) {
+    final request = http.Request(method, uri);
+    if (headers != null) request.headers.addAll(headers);
+    if (body != null) request.body = body;
+    return request;
+  }
+
   String _cleanUrl(String baseUrl) {
     try {
       return cleanServerUrl(baseUrl);
     } on ServerUrlException catch (e) {
-      throw SyncApiException(
-        switch (e.problem) {
-          ServerUrlProblem.scheme => _l10n.syncErrorUrlScheme,
-          ServerUrlProblem.components => _l10n.syncErrorUrlComponents,
-          ServerUrlProblem.insecure => _l10n.syncErrorUrlInsecure,
-        },
-        400,
-      );
+      throw SyncApiException(switch (e.problem) {
+        ServerUrlProblem.scheme => _l10n.syncErrorUrlScheme,
+        ServerUrlProblem.components => _l10n.syncErrorUrlComponents,
+        ServerUrlProblem.insecure => _l10n.syncErrorUrlInsecure,
+      }, 400);
     }
   }
 
@@ -271,9 +323,13 @@ class SyncApiService {
     try {
       final clean = _cleanUrl(baseUrl); // URL non valido -> catch -> false
       final uri = Uri.parse('$clean/healthz');
-      final response = await _client
-          .get(uri)
-          .timeout(const Duration(seconds: 4));
+      // Il corpo non serve: non viene accumulato (SEC-02) e un redirect
+      // conta come server non raggiungibile all'URL configurato.
+      final response = await _send(
+        _request('GET', uri),
+        timeout: const Duration(seconds: 4),
+        discardBody: true,
+      );
       return response.statusCode == 200;
     } catch (_) {
       return false;
@@ -307,13 +363,19 @@ class SyncApiService {
     required String timeoutMessage,
   }) async {
     try {
-      return await _client
-          .post(
-            uri,
-            headers: _headers(contentType: 'application/json'),
-            body: json.encode(payload),
-          )
-          .timeout(_authTimeout);
+      return await _send(
+        _request(
+          'POST',
+          uri,
+          headers: _headers(contentType: 'application/json'),
+          body: json.encode(payload),
+        ),
+        timeout: _authTimeout,
+      );
+    } on SyncApiException {
+      // Redirect rifiutato / corpo oltre il tetto: errore esplicito, non
+      // un generico problema di connessione.
+      rethrow;
     } on TimeoutException {
       throw SyncApiException(timeoutMessage);
     } on Exception {
@@ -412,11 +474,9 @@ class SyncApiService {
     final clean = _cleanUrl(baseUrl);
     final uri = Uri.parse('$clean/api/v1/auth/refresh');
 
-    final response = await _postAuth(
-      uri,
-      {'refresh_token': refreshToken},
-      timeoutMessage: _l10n.syncErrorRefreshTimeout,
-    );
+    final response = await _postAuth(uri, {
+      'refresh_token': refreshToken,
+    }, timeoutMessage: _l10n.syncErrorRefreshTimeout);
 
     if (response.statusCode == 200) {
       return _parseAuthResponse(response, requireRefreshToken: true);
@@ -436,18 +496,21 @@ class SyncApiService {
     try {
       final clean = _cleanUrl(baseUrl);
       final hasRefresh = refreshToken != null && refreshToken.isNotEmpty;
-      await _client
-          .post(
-            Uri.parse('$clean/api/v1/auth/logout'),
-            headers: _headers(
-              token: token,
-              contentType: hasRefresh ? 'application/json' : null,
-            ),
-            body: hasRefresh
-                ? json.encode({'refresh_token': refreshToken})
-                : null,
-          )
-          .timeout(_logoutTimeout);
+      await _send(
+        _request(
+          'POST',
+          Uri.parse('$clean/api/v1/auth/logout'),
+          headers: _headers(
+            token: token,
+            contentType: hasRefresh ? 'application/json' : null,
+          ),
+          body: hasRefresh
+              ? json.encode({'refresh_token': refreshToken})
+              : null,
+        ),
+        timeout: _logoutTimeout,
+        discardBody: true,
+      );
     } catch (_) {
       // Ignorato: il token verrà comunque scartato localmente.
     }
@@ -462,12 +525,15 @@ class SyncApiService {
   }) async {
     try {
       final clean = _cleanUrl(baseUrl);
-      final response = await _client
-          .post(
-            Uri.parse('$clean/api/v1/auth/logout-all'),
-            headers: _headers(token: token),
-          )
-          .timeout(_authTimeout);
+      final response = await _send(
+        _request(
+          'POST',
+          Uri.parse('$clean/api/v1/auth/logout-all'),
+          headers: _headers(token: token),
+        ),
+        timeout: _authTimeout,
+        discardBody: true,
+      );
       return response.statusCode == 200;
     } catch (_) {
       return false;
@@ -482,12 +548,14 @@ class SyncApiService {
     final clean = _cleanUrl(baseUrl);
     final uri = Uri.parse('$clean/api/v1/user/settings');
 
-    final response = await _client
-        .get(
-          uri,
-          headers: _headers(token: token, contentType: 'application/json'),
-        )
-        .timeout(_settingsTimeout);
+    final response = await _send(
+      _request(
+        'GET',
+        uri,
+        headers: _headers(token: token, contentType: 'application/json'),
+      ),
+      timeout: _settingsTimeout,
+    );
 
     if (response.statusCode == 200) {
       final decoded = json.decode(bodyText(response)) as Map<String, dynamic>;
@@ -505,13 +573,15 @@ class SyncApiService {
     final clean = _cleanUrl(baseUrl);
     final uri = Uri.parse('$clean/api/v1/user/settings');
 
-    final response = await _client
-        .put(
-          uri,
-          headers: _headers(token: token, contentType: 'application/json'),
-          body: json.encode(settings.toJson()),
-        )
-        .timeout(_settingsTimeout);
+    final response = await _send(
+      _request(
+        'PUT',
+        uri,
+        headers: _headers(token: token, contentType: 'application/json'),
+        body: json.encode(settings.toJson()),
+      ),
+      timeout: _settingsTimeout,
+    );
 
     if (response.statusCode == 200) {
       final decoded = json.decode(bodyText(response)) as Map<String, dynamic>;
@@ -637,9 +707,10 @@ class SyncApiService {
     final clean = _cleanUrl(baseUrl);
     final uri = Uri.parse('$clean/api/v1/ordering/reset');
 
-    final response = await _client
-        .post(uri, headers: _headers(token: token))
-        .timeout(_settingsTimeout);
+    final response = await _send(
+      _request('POST', uri, headers: _headers(token: token)),
+      timeout: _settingsTimeout,
+    );
 
     if (response.statusCode == 200) {
       final decoded = json.decode(bodyText(response)) as Map<String, dynamic>;
@@ -694,17 +765,38 @@ class SyncApiService {
       t.total,
       () => fail(t.total, 'tempo totale superato'),
     );
-    final request = _ProgressRequest(
-      'POST',
-      uri,
-      body,
-      onChunk: () => arm(t.idle, 'invio fermo'),
-      onUploaded: () => arm(t.serverWait, 'nessuna risposta dal server'),
-    )..headers.addAll(headers);
+    final request =
+        _ProgressRequest(
+            'POST',
+            uri,
+            body,
+            onChunk: () => arm(t.idle, 'invio fermo'),
+            onUploaded: () => arm(t.serverWait, 'nessuna risposta dal server'),
+          )
+          ..headers.addAll(headers)
+          // SEC-01: mai seguire redirect con note e Bearer a bordo.
+          ..followRedirects = false
+          ..maxRedirects = 0;
     arm(t.connect, 'connessione');
 
     final work = () async {
       final streamed = await _client.send(request);
+      if (finished) {
+        // Watchdog/scadenza già scattati mentre si attendevano gli header
+        // (R-08): il chiamante ha già il TimeoutException e può ritentare;
+        // questo corpo non deve essere accumulato da nessuno in background.
+        unawaited(streamed.stream.listen(null).cancel());
+        throw TimeoutException('Sync senza progressi: risposta tardiva');
+      }
+      if (isHttpRedirectStatus(streamed.statusCode)) {
+        await streamed.stream.listen(null).cancel();
+        throw SyncApiException(
+          redirectRefusedMessage,
+          streamed.statusCode,
+          const [],
+          'redirect_refused',
+        );
+      }
       arm(t.idle, 'risposta ferma');
       final declared = streamed.contentLength;
       if (declared != null && declared > maxSyncResponseBytes) {
@@ -716,6 +808,9 @@ class SyncApiService {
       var receivedBytes = 0;
       subscription = streamed.stream.listen(
         (chunk) {
+          // Scadenza già scattata: fail() ha annullato la sottoscrizione,
+          // ma un chunk già in coda non deve riprendere ad accumulare.
+          if (finished) return;
           if (receivedBytes + chunk.length > maxSyncResponseBytes) {
             unawaited(subscription?.cancel());
             if (!received.isCompleted) {
@@ -757,24 +852,13 @@ class SyncApiService {
   }
 
   String _extractError(String body, String fallback) {
-    try {
-      final decoded = json.decode(body) as Map<String, dynamic>;
-      if (decoded.containsKey('error')) {
-        return decoded['error'].toString();
-      }
-    } catch (_) {}
-    return fallback;
+    // SEC-13: il testo del server finisce in UI: sanificato e troncato,
+    // mai verbatim senza tetto. L'estrazione è tollerante al corpo
+    // troncato al tetto degli errori (R-15).
+    return extractServerError(body).message ?? fallback;
   }
 
-  String? _extractErrorCode(String body) {
-    try {
-      final decoded = json.decode(body) as Map<String, dynamic>;
-      final code = decoded['code'];
-      return code is String && code.isNotEmpty ? code : null;
-    } catch (_) {
-      return null;
-    }
-  }
+  String? _extractErrorCode(String body) => extractServerError(body).code;
 
   Never _apiError(http.Response response, String fallback) {
     final body = bodyText(response);

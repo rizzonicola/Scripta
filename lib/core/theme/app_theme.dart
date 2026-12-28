@@ -158,6 +158,12 @@ class AppTheme {
     );
 
     const onAccent = Color(0xFF0F172A);
+    // Testo/icona sopra `primary`: scuro sulle palette con primario luminoso,
+    // bianco quando il primario è scuro (Warm Paper dopo UX-06: bianco
+    // 6.20:1, scuro 2.88:1). Soglia: luminanza sotto cui il bianco è AA.
+    final onPrimary = palette.primary.computeLuminance() < 0.183
+        ? Colors.white
+        : onAccent;
     // Il testo sopra l'errore segue la luminanza del rosso, non il brightness
     // della palette, così il contrasto resta AA. ScriptaThemeExtension.dangerColor
     // legge da qui.
@@ -178,7 +184,7 @@ class AppTheme {
         ColorScheme(
           brightness: palette.brightness,
           primary: palette.primary,
-          onPrimary: onAccent,
+          onPrimary: onPrimary,
           secondary: palette.accent,
           onSecondary: onAccent,
           error: errorColor,
@@ -315,7 +321,7 @@ class AppTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: _buttonStyle(palette, textTheme).copyWith(
-          minimumSize: const WidgetStatePropertyAll(Size(40, 36)),
+          minimumSize: const WidgetStatePropertyAll(Size(44, 44)),
           padding: const WidgetStatePropertyAll(
             EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           ),
@@ -365,7 +371,7 @@ class AppTheme {
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return onAccent;
+            return onPrimary;
           }
           return palette.textMuted;
         }),
@@ -403,7 +409,7 @@ class AppTheme {
           }
           return Colors.transparent;
         }),
-        checkColor: const WidgetStatePropertyAll(onAccent),
+        checkColor: WidgetStatePropertyAll(onPrimary),
         side: BorderSide(color: palette.border, width: 1.5),
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(4)),
@@ -487,7 +493,7 @@ class AppTheme {
     TextTheme textTheme,
   ) {
     return ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(Size(48, 40)),
+      minimumSize: const WidgetStatePropertyAll(Size(48, 44)),
       padding: const WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       ),

@@ -44,7 +44,7 @@ class AppThemePalettes {
     accent: Color(0xFF0D9488),
     textPrimary: Color(0xFFF1F5F9),
     textSecondary: Color(0xFF94A3B8),
-    textMuted: Color(0xFF64748B),
+    textMuted: Color(0xFF8995A7),
   );
 
   // 2. OLED Pure Black
@@ -60,7 +60,7 @@ class AppThemePalettes {
     accent: Color(0xFF14B8A6),
     textPrimary: Color(0xFFFFFFFF),
     textSecondary: Color(0xFF9CA3AF),
-    textMuted: Color(0xFF6B7280),
+    textMuted: Color(0xFF7B828E),
   );
 
   // 3. Nord Frost
@@ -76,7 +76,7 @@ class AppThemePalettes {
     accent: Color(0xFF8FBCBB),
     textPrimary: Color(0xFFECEFF4),
     textSecondary: Color(0xFFD8DEE9),
-    textMuted: Color(0xFF4C566A),
+    textMuted: Color(0xFFABB0B9),
   );
 
   // 4. Midnight Iris
@@ -92,7 +92,7 @@ class AppThemePalettes {
     accent: Color(0xFF818CF8),
     textPrimary: Color(0xFFF5F3FF),
     textSecondary: Color(0xFFA79EC4),
-    textMuted: Color(0xFF70678F),
+    textMuted: Color(0xFF8E87A7),
   );
 
   // 5. Pine & Sage
@@ -108,7 +108,7 @@ class AppThemePalettes {
     accent: Color(0xFF10B981),
     textPrimary: Color(0xFFECFDF5),
     textSecondary: Color(0xFF86A597),
-    textMuted: Color(0xFF536D61),
+    textMuted: Color(0xFF85978F),
   );
 
   // 6. Warm Espresso
@@ -124,7 +124,7 @@ class AppThemePalettes {
     accent: Color(0xFFD97706),
     textPrimary: Color(0xFFFFFBEB),
     textSecondary: Color(0xFFA89F91),
-    textMuted: Color(0xFF756C5F),
+    textMuted: Color(0xFF958E84),
   );
 
   // 7. Scripta Clean Light (Default Light)
@@ -140,7 +140,7 @@ class AppThemePalettes {
     accent: Color(0xFF14B8A6),
     textPrimary: Color(0xFF0F172A),
     textSecondary: Color(0xFF475569),
-    textMuted: Color(0xFF94A3B8),
+    textMuted: Color(0xFF66707F),
   );
 
   // 8. Warm Paper / Solarized
@@ -152,11 +152,11 @@ class AppThemePalettes {
     surface: Color(0xFFEEE8D5),
     surfaceElevated: Color(0xFFE4DEC9),
     border: Color(0xFFD3C7AE),
-    primary: Color(0xFF2AA198), // Solarized Teal
+    primary: Color(0xFF1C6C66), // Solarized Teal scurito (UX-06: 2.58->5.06:1 su surface come testo/link)
     accent: Color(0xFFB58900),
     textPrimary: Color(0xFF073642),
-    textSecondary: Color(0xFF586E75),
-    textMuted: Color(0xFF839496),
+    textSecondary: Color(0xFF485A60), // UX-06: 4.39->5.90:1 su surface
+    textMuted: Color(0xFF586364),
   );
 
   static const List<AppThemePalette> all = [
@@ -202,9 +202,12 @@ extension ScriptaThemeExtension on ThemeData {
   /// `ColorScheme.error`, così Material e i widget custom non divergono.
   Color get dangerColor => colorScheme.error;
 
-  /// Testo secondario con contrasto AA anche nelle palette chiare.
-  Color get mutedTextColor => colorScheme.onSurface.withValues(alpha: 0.68);
+  /// Testo secondario con contrasto AA (>=4.5:1 su `surface`) in tutte le
+  /// palette, Warm Paper inclusa (UX-06: alpha 0.68 dava 4.44:1 lì).
+  Color get mutedTextColor => colorScheme.onSurface.withValues(alpha: 0.72);
 
-  /// Testo terziario: abbastanza scuro da restare leggibile, ma più quieto.
-  Color get subtleTextColor => colorScheme.onSurface.withValues(alpha: 0.58);
+  /// Testo terziario: più quieto del secondario ma leggibile (UX-06:
+  /// alpha 0.58 dava 3.40:1 in Warm Paper e 4.41:1 in Scripta Light;
+  /// 0.66 porta Light a 5.75:1 e Warm Paper a 4.18:1 su `surface`).
+  Color get subtleTextColor => colorScheme.onSurface.withValues(alpha: 0.66);
 }

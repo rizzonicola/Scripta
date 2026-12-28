@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../features/export/services/export_service.dart';
+import '../../attachments/providers/attachments_provider.dart';
+import '../../notes/providers/notes_provider.dart';
 import '../../sync/providers/sync_provider.dart';
 import '../models/folder_node.dart';
 import '../providers/folder_provider.dart';
@@ -127,13 +129,39 @@ void showDeleteFolderDialog(
   FolderNode node,
 ) {
   final l10n = AppLocalizations.of(context);
+  // UX-03: la conferma dice cosa si perde davvero. Conteggi dallo stato in
+  // memoria (stessa fonte della cascade): note e allegati nella cartella e
+  // nelle sottocartelle.
+  final subtreeIds = <String>{};
+  void collect(FolderNode n) {
+    subtreeIds.add(n.id);
+    n.children.forEach(collect);
+  }
+
+  collect(node);
+  final noteCount = ref
+      .read(notesProvider)
+      .notes
+      .where((n) => subtreeIds.contains(n.folderId))
+      .length;
+  final attachmentCount = ref
+      .read(attachmentsProvider)
+      .items
+      .where((a) => subtreeIds.contains(a.folderId))
+      .length;
 
   showDialog(
     context: context,
     builder: (dialogCtx) {
       return AlertDialog(
         title: Text(l10n.deleteFolder),
-        content: Text(l10n.deleteFolderConfirmation),
+        content: Text(
+          l10n.deleteFolderConfirmationWithCounts(
+            node.name,
+            noteCount,
+            attachmentCount,
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(),
@@ -155,7 +183,7 @@ void showDeleteFolderDialog(
               ref.read(syncProvider.notifier).onFolderStructureChanged();
               Navigator.of(dialogCtx).pop();
             },
-            child: Text(l10n.confirm),
+            child: Text(l10n.delete),
           ),
         ],
       );

@@ -2,11 +2,15 @@ name: scripta
 description: "Scripta - Minimal, Markdown-First, highly customizable note-taking application."
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.3.3+403
+version: 1.3.4+404
 
 environment:
-  sdk: '>=3.13.0 <4.0.0'
-  flutter: ">=3.47.0"
+  # Minimi allineati al pubspec.lock committato (TEST-09/BUILD-14): il
+  # lock richiede Dart >=3.14 / Flutter >=3.50, quindi dichiarare minimi
+  # piu' bassi prometteva una build da sorgente che pub get rifiuta.
+  # Il pin esatto di CI resta .fvmrc (Flutter 3.50.3).
+  sdk: '>=3.14.0 <4.0.0'
+  flutter: ">=3.50.0"
 
 dependencies:
   flutter:
@@ -15,7 +19,9 @@ dependencies:
     sdk: flutter
   # Material e Cupertino sono stati estratti dal framework in Flutter 3.50.
   # Versioni esatte: le release frequenti possono cambiare l'aspetto; si
-  # aggiornano deliberatamente, verificando le differenze con test visivi.
+  # aggiornano solo deliberatamente, con controllo visivo manuale
+  # dell'app prima/dopo (non esistono golden test che lo facciano in
+  # automatico). Dependabot li ignora apposta: vedi .github/dependabot.yml.
   material_ui: 1.11.1
   cupertino_ui: 1.0.0
   intl: ^0.20.3
@@ -86,9 +92,9 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 
 dependency_overrides:
-  # Override Android mantenuti temporaneamente. Il piano richiede una prova
-  # APK release installato (con minificazione/R8 effettivamente attiva) prima
-  # di rimuovere ciascun pin. Il terzo agente deve testare separatamente:
+  # Override Android mantenuti temporaneamente. Prima di rimuovere
+  # ciascun pin serve una prova con APK release installato (con
+  # minificazione/R8 effettivamente attiva), testando separatamente:
   # - path_provider_android 2.3.1 (JNI; la 2.3.1 evita il vecchio PathUtils);
   # - url_launcher_android 6.3.35 (binding Kotlin/Pigeon aggiornati);
   # - shared_preferences_android 2.5.5 (consumer R8 rules e Pigeon/JNI aggiornati).

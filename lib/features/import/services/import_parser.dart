@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:path/path.dart' as p;
 
 import '../../../core/services/backup_manifest.dart';
-import '../../export/services/export_archive.dart' show sanitizeFileName, uncatalogedFolderName;
+import '../../export/services/export_archive.dart'
+    show sanitizeFileName, uncatalogedFolderName;
 
 // Traduzione PURA (nessuna UI, nessun I/O, nessun provider) di ciò che
 // l'importazione trova — percorsi di voci ZIP o di file su disco, testo dei
@@ -45,12 +48,38 @@ class ImportEntry {
   /// preferito, pin, ordine) e per il titolo originale.
   final BackupNote? manifestNote;
 
+  /// `true` se il file non era UTF-8 valido e alcuni byte sono stati
+  /// sostituiti con U+FFFD in lettura (DATA-23). La nota viene importata
+  /// comunque — meglio un carattere distrutto che una nota persa — ma il
+  /// riepilogo deve dirlo, perché una volta sincronizzata la sostituzione
+  /// è irreversibile.
+  final bool hadInvalidUtf8;
+
+  /// `true` se la nota esisteva solo nel manifest e il suo file Markdown
+  /// mancava dallo ZIP (archivio danneggiato o modificato a mano): il
+  /// contenuto viene recuperato dal manifest invece di far sparire la
+  /// nota in silenzio (DATA-09).
+  final bool fromManifestOnly;
+
   const ImportEntry({
     required this.folderPathSegments,
     required this.fileName,
     required this.rawContent,
     this.manifestNote,
+    this.hadInvalidUtf8 = false,
+    this.fromManifestOnly = false,
   });
+}
+
+/// Allegato estratto da un backup: metadati del manifest e, se presente
+/// nello ZIP, il contenuto del blob. [bytes] `null` significa che il
+/// backup conteneva solo i metadati (file mai scaricato sul dispositivo
+/// che ha esportato, o blob mancante dall'archivio).
+class ImportAttachment {
+  final BackupAttachment meta;
+  final Uint8List? bytes;
+
+  const ImportAttachment({required this.meta, this.bytes});
 }
 
 /// Esito dell'estrazione di un backup: note, cartelle vuote da ricreare e
@@ -61,10 +90,28 @@ class ImportBundle {
   final List<String> emptyFolderPaths;
   final Map<String, Object?>? settings;
 
+  /// Allegati del backup (vuoto per backup vecchi e import da cartella).
+  final List<ImportAttachment> attachments;
+
+  /// Gerarchia cartelle dichiarata dal manifest (id/parentId/nome veri).
+  /// Quando è presente, il commit la usa per ricostruire la struttura
+  /// invece di dedurla dai percorsi ZIP: è ciò che tiene distinte due
+  /// cartelle sorelle omonime e conserva i nomi originali (DATA-10).
+  final List<BackupFolder> manifestFolders;
+
+  /// Problemi non fatali riscontrati in estrazione (note recuperate dal
+  /// solo manifest, file ignorati, voci allegato malformate, testo non
+  /// UTF-8...). Vanno mostrati all'utente nel riepilogo: un import che
+  /// scarta qualcosa in silenzio è indistinguibile da un import riuscito.
+  final List<String> warnings;
+
   const ImportBundle({
     required this.entries,
     this.emptyFolderPaths = const [],
     this.settings,
+    this.attachments = const [],
+    this.manifestFolders = const [],
+    this.warnings = const [],
   });
 }
 
@@ -96,6 +143,8 @@ List<ImportEntry> nestImportEntriesUnderFolder(
         fileName: entry.fileName,
         rawContent: entry.rawContent,
         manifestNote: entry.manifestNote,
+        hadInvalidUtf8: entry.hadInvalidUtf8,
+        fromManifestOnly: entry.fromManifestOnly,
       ),
   ];
 }

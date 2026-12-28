@@ -187,13 +187,20 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
     Stream<List<int>> source,
     String fileName, {
     String? folderId,
+    int? maxBytes,
   }) async {
     final IngestResult result;
     try {
+      // Budget dell'operazione (R-07) e limite per file: vale il minore.
+      // ingestStream conta i byte durante la lettura, quindi un file
+      // cresciuto dopo il controllo preliminare viene comunque fermato.
+      final limit = maxBytes == null || maxBytes > _transfer.maxFileBytes
+          ? _transfer.maxFileBytes
+          : maxBytes;
       result = await _store.ingestStream(
         source: source,
         fileName: fileName,
-        maxBytes: _transfer.maxFileBytes,
+        maxBytes: limit,
       );
     } on AttachmentTooLargeException {
       return AttachmentAddResult.tooLarge;
@@ -291,15 +298,27 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
   }
 
   /// Alias esplicito per il drag & drop (stesso comportamento di [addFromPath]).
-  Future<bool> addFromDroppedPath(String path, {String? folderId}) =>
-      addFromPath(path, folderId: folderId);
+  Future<bool> addFromDroppedPath(
+    String path, {
+    String? folderId,
+    int? maxBytes,
+  }) => addFromPath(path, folderId: folderId, maxBytes: maxBytes);
 
   @override
-  Future<bool> addFromPath(String path, {String? folderId}) async {
+  Future<bool> addFromPath(
+    String path, {
+    String? folderId,
+    int? maxBytes,
+  }) async {
+    // Contratto AttachmentIngestor (ATT-02/R-10): se il percorso è
+    // diventato un symlink dopo il gate del processor, non seguirlo.
+    final type = await FileSystemEntity.type(path, followLinks: false);
+    if (type != FileSystemEntityType.file) return false;
     final result = await _addFromStream(
       File(path).openRead(),
       p.basename(path),
       folderId: folderId,
+      maxBytes: maxBytes,
     );
     return result == AttachmentAddResult.added;
   }

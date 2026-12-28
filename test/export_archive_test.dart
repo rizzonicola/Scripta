@@ -174,7 +174,9 @@ void main() {
           folders: const <ExportFolder>[],
           notes: [
             _note('1111111', 'Senza', content: 'corpo'),
-            _note('2222222', 'Con', content: '# Già presente\n\ncorpo'),
+            // Non "Con": è un nome riservato Windows (DATA-23) e il file
+            // diventerebbe "Con_.md", fuori dall'oggetto di questo test.
+            _note('2222222', 'ConTitolo', content: '# Già presente\n\ncorpo'),
           ],
           settings: null,
         ));
@@ -182,7 +184,7 @@ void main() {
         final entries = _entries(result);
         expect(entries['$uncatalogedFolderName/Senza.md'], '# Senza\n\ncorpo');
         expect(
-          entries['$uncatalogedFolderName/Con.md'],
+          entries['$uncatalogedFolderName/ConTitolo.md'],
           '# Già presente\n\ncorpo',
         );
       },

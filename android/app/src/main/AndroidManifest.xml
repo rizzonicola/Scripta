@@ -1,5 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cc.poppi.scripta">
+<!-- Niente attributo package: l'identita' e' namespace/applicationId in
+     android/app/build.gradle.kts (l'attributo nel manifest e' deprecato
+     da AGP 7 e puo' divergere in silenzio). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
    <uses-permission android:name="android.permission.INTERNET"/>
    <!--
      Backup disattivato: con allowBackup=true (default) i dati dell'app
@@ -14,7 +16,25 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:requestLegacyExternalStorage="false"
         android:icon="@mipmap/ic_launcher">
+        <!--
+          BUILD-13, attributi espliciti sopra:
+          - usesCleartextTraffic=false + networkSecurityConfig: HTTP in
+            chiaro vietato per il traffico nativo, eccezione solo
+            loopback (localhost/127.0.0.1) in res/xml/
+            network_security_config.xml. Il traffico dart:io non passa
+            da questa config: la sync resta protetta dalla validazione
+            HTTPS-only (http solo loopback) in server_url.dart, quindi
+            il server locale http://127.0.0.1 continua a funzionare.
+          - requestLegacyExternalStorage=false: scoped storage dichiarato,
+            nessun accesso legacy allo storage condiviso.
+          - debuggable NON dichiarato di proposito: lo imposta AGP per
+            build type (true in debug, false in release); fissarlo qui
+            rischia di rompere le build debug locali.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

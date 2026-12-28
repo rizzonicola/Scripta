@@ -67,8 +67,9 @@ class TransferProgress {
 
 /// Esegue una richiesta autenticata verso il server (rinnovo token su 401
 /// incluso). Fornita dal `SyncNotifier` (`authorizedCall`).
-typedef AuthorizedCall =
-    Future<T> Function<T>(Future<T> Function(String baseUrl, String token) request);
+typedef AuthorizedCall = Future<T> Function<T>(
+  Future<T> Function(String baseUrl, String token) request,
+);
 
 // Segnali interni di controllo del flusso di upload/download.
 abstract class _Signal implements Exception {
@@ -136,14 +137,23 @@ class AttachmentTransferService {
 
   static const int _maxChunkAttempts = 5;
   static const int _maxRealigns = 3;
+
+  /// Ack parziali consecutivi tollerati (R-01): un server che conferma
+  /// pochi byte a giro (es. +1) farebbe durare l'upload `size` richieste
+  /// bloccando la coda seriale; oltre questo numero si rinuncia come per
+  /// un errore di rete. Un ack pieno azzera il conteggio.
+  static const int _maxPartialAcks = 32;
   static const int _maxSessionRestarts = 2;
   static const int _maxParallelDownloads = 2;
   static const Duration _quotaPauseDuration = Duration(minutes: 5);
   static const Duration _downloadCooldown = Duration(seconds: 60);
 
   /// Limite di dimensione per file: quello del server se già noto, altrimenti
-  /// il valore di ripiego del contratto.
-  int get maxFileBytes => _config?.maxFileBytes ?? kAttachmentMaxBytesFallback;
+  /// il valore di ripiego del contratto. Mai oltre il tetto assoluto locale
+  /// (ATT-01/10), anche se il server annuncia di più.
+  int get maxFileBytes => clampAttachmentMaxBytes(
+    _config?.maxFileBytes ?? kAttachmentMaxBytesFallback,
+  );
 
   /// Stato di avanzamento per id allegato (solo trasferimenti attivi o in
   /// errore). La UI lo legge con `ValueListenableBuilder`/provider.
@@ -158,10 +168,12 @@ class AttachmentTransferService {
   DateTime? _quotaPausedAt;
 
   final Map<String, _Job> _jobs = {};
+
   /// Download attivi per hash: due righe possono condividere lo stesso file
   /// (dedupe dello store) e non devono scrivere lo stesso `.part` in parallelo.
   final Set<String> _downloadingShas = {};
   final List<String> _downloadQueue = [];
+
   /// Falliti in modo DEFINITIVO per la sessione (file mancante sul server,
   /// corrotto, annullato dall'utente): non si riprovano da soli.
   final Set<String> _failedThisSession = {};
@@ -277,14 +289,17 @@ class AttachmentTransferService {
 
   Future<void> _runUploads(int gen) async {
     final paused = _quotaPausedAt;
-    if (paused != null && DateTime.now().difference(paused) < _quotaPauseDuration) {
+    if (paused != null &&
+        DateTime.now().difference(paused) < _quotaPauseDuration) {
       return;
     }
     List<AttachmentRow> pending;
     try {
       pending = await _dao.getPendingUploads();
     } catch (e) {
-      debugPrint('AttachmentTransferService: lettura upload falliti (${e.runtimeType})');
+      debugPrint(
+        'AttachmentTransferService: lettura upload falliti (${e.runtimeType})',
+      );
       return;
     }
     for (final row in pending) {
@@ -296,7 +311,12 @@ class AttachmentTransferService {
         await _upload(row, gen);
       } on _QuotaPause {
         _quotaPausedAt = DateTime.now();
-        _emitError(row.id, row.sizeBytes, TransferDirection.upload, TransferError.quota);
+        _emitError(
+          row.id,
+          row.sizeBytes,
+          TransferDirection.upload,
+          TransferError.quota,
+        );
         _onQuotaExceeded?.call();
         return; // pausa: nessun altro upload ora
       } on _Cancelled {
@@ -305,11 +325,23 @@ class AttachmentTransferService {
         _emitError(row.id, row.sizeBytes, TransferDirection.upload, e.error);
       } on _PermanentFailure {
         if (gen == _generation) await _dao.markRejected(row.id);
-        _emitError(row.id, row.sizeBytes, TransferDirection.upload, TransferError.rejected);
+        _emitError(
+          row.id,
+          row.sizeBytes,
+          TransferDirection.upload,
+          TransferError.rejected,
+        );
         _onChanged?.call();
       } catch (e) {
-        debugPrint('AttachmentTransferService: upload interrotto (${e.runtimeType})');
-        _emitError(row.id, row.sizeBytes, TransferDirection.upload, TransferError.network);
+        debugPrint(
+          'AttachmentTransferService: upload interrotto (${e.runtimeType})',
+        );
+        _emitError(
+          row.id,
+          row.sizeBytes,
+          TransferDirection.upload,
+          TransferError.network,
+        );
       }
     }
   }
@@ -363,14 +395,30 @@ class AttachmentTransferService {
     _jobs[row.id] = job;
     try {
       if (!isValidSha256(row.sha256)) throw const _PermanentFailure();
+      // Metadati non validi/coerenti (ATT-01/03): non si carica nulla.
+      if (!isValidAttachmentSize(row.sizeBytes) ||
+          !attachmentKindMimeCoherent(row.kind, row.mime)) {
+        throw const _PermanentFailure();
+      }
       final file = await _store.fileFor(row.sha256);
-      if (!await file.exists()) {
+      // exists() dello store rifiuta i symlink (ATT-07): un link piantato
+      // non viene mai letto né caricato sul server.
+      if (!await _store.exists(row.sha256)) {
         // Nessun file locale da caricare: non recuperabile da qui.
         throw const _PermanentFailure();
       }
       final size = row.sizeBytes;
+      // Il blob locale deve corrispondere alla riga (ATT-08): dimensione e
+      // firma MIME verificate prima di fidarsi, altrimenti si caricherebbero
+      // byte diversi da quelli dichiarati.
+      if (await _store.length(row.sha256) != size ||
+          await _store.sniffStoredMime(row.sha256) != row.mime) {
+        throw const _GiveUp(TransferError.corrupted);
+      }
       final cfg = await _guard(_getConfig);
-      if (size > cfg.maxFileBytes) throw const _PermanentFailure();
+      if (size > clampAttachmentMaxBytes(cfg.maxFileBytes)) {
+        throw const _PermanentFailure();
+      }
 
       _emit(row.id, 0, size, TransferDirection.upload);
       var restarts = 0;
@@ -457,10 +505,19 @@ class AttachmentTransferService {
     var offset = startOffset;
     var realigns = 0;
     var attempt = 0;
+    var partialAcks = 0;
+    // Tetto assoluto ai giri PATCH (R-01), anche con ack parziali che
+    // alternano pieni e minimi: proporzionale ai blocchi necessari, con
+    // margine ampio per riallineamenti e ack parziali legittimi.
+    final maxRounds = (size ~/ math.max(1, chunk) + 2) * 8 + 64;
+    var rounds = 0;
     final raf = await file.open();
     try {
       while (true) {
         _check(job);
+        // Offset dal server mai fidati (ATT-10): negativo o oltre la
+        // dimensione ⇒ nuova sessione, mai setPosition fuori range.
+        if (offset < 0 || offset > size) throw const _RestartSession();
         if (offset >= size) {
           // Il server dichiara tutto ricevuto ma senza completamento: si
           // ricomincia con una nuova sessione (risponderà `exists`).
@@ -471,6 +528,9 @@ class AttachmentTransferService {
         if (bytes.isEmpty) throw const _PermanentFailure(); // file troncato
 
         try {
+          if (++rounds > maxRounds) {
+            throw const _GiveUp(TransferError.network);
+          }
           final sentAt = offset;
           final res = await _authorized<BlobPatchResult>(
             (baseUrl, token) => _api.patchChunk(
@@ -482,6 +542,30 @@ class AttachmentTransferService {
             ),
           );
           if (res.complete) return true;
+          final progress = res.newOffset - sentAt;
+          if (progress <= 0) {
+            // Ack a progresso zero (R-01): non azzerare i contatori come
+            // fosse un successo, o lo stesso blocco viene ri-PATCHato in
+            // un loop infinito. Conta come tentativo fallito, con
+            // riallineamento e backoff.
+            attempt++;
+            if (attempt >= _maxChunkAttempts) {
+              throw const _GiveUp(TransferError.network);
+            }
+            offset = await _realign(uploadId, offset);
+            await _delay(_backoff(attempt, null));
+            continue;
+          }
+          if (progress < bytes.length) {
+            // Ack parziale: progresso vero ma lento. Troppi di fila
+            // (variante +1 byte) equivalgono a un loop (R-01).
+            partialAcks++;
+            if (partialAcks > _maxPartialAcks) {
+              throw const _GiveUp(TransferError.network);
+            }
+          } else {
+            partialAcks = 0;
+          }
           offset = res.newOffset;
           realigns = 0;
           attempt = 0;
@@ -548,7 +632,9 @@ class AttachmentTransferService {
         try {
           await _downloadOne(id, gen);
         } catch (e) {
-          debugPrint('AttachmentTransferService: download interrotto (${e.runtimeType})');
+          debugPrint(
+            'AttachmentTransferService: download interrotto (${e.runtimeType})',
+          );
         }
       }
     }
@@ -575,6 +661,10 @@ class AttachmentTransferService {
         if (_isCoolingDown(row.id)) continue;
         if (available.contains(row.sha256)) continue;
         if (!isValidSha256(row.sha256)) continue;
+        // Mai auto-scaricare righe con dimensione/metadati non validi
+        // (ATT-01/03): restano visibili in lista ma non partono da sole.
+        if (!isValidAttachmentSize(row.sizeBytes)) continue;
+        if (!attachmentKindMimeCoherent(row.kind, row.mime)) continue;
         if (policy == AttachmentAutoDownload.small &&
             row.sizeBytes > kAttachmentAutoDownloadSmallBytes) {
           continue;
@@ -582,7 +672,9 @@ class AttachmentTransferService {
         if (seen.add(row.id)) result.add(row.id);
       }
     } catch (e) {
-      debugPrint('AttachmentTransferService: candidati download (${e.runtimeType})');
+      debugPrint(
+        'AttachmentTransferService: candidati download (${e.runtimeType})',
+      );
     }
     return result;
   }
@@ -592,9 +684,44 @@ class AttachmentTransferService {
     final row = await _dao.getById(id);
     if (row == null || row.isDeleted) return;
     if (!isValidSha256(row.sha256)) return;
-    if (await _store.exists(row.sha256)) {
-      _clearProgress(id);
+    // Rifiuto PRIMA di scaricare (ATT-01/03): dimensione fuori scala o
+    // kind/mime incoerenti non devono mai avviare un trasferimento.
+    if (!isValidAttachmentSize(row.sizeBytes) ||
+        !attachmentKindMimeCoherent(row.kind, row.mime)) {
+      _failedThisSession.add(id);
+      _emitError(
+        id,
+        row.sizeBytes > 0 ? row.sizeBytes : 0,
+        TransferDirection.download,
+        TransferError.corrupted,
+      );
+      _onChanged?.call();
       return;
+    }
+    if (await _store.exists(row.sha256)) {
+      // Fiducia limitata nel blob esistente (ATT-08, R-09): dimensione E
+      // firma MIME devono corrispondere alla riga; un blob sostituito a
+      // parità di dimensione ma di altro tipo non deve essere mostrato
+      // dal viewer col MIME dichiarato. L'hash completo resta fuori da
+      // questo controllo rapido per costo (fino a 1 GiB a ogni apertura):
+      // lo verificano ingest/promozione. Se qualcosa non torna,
+      // verifyFile elimina e si prosegue col download.
+      if (await _store.length(row.sha256) == row.sizeBytes &&
+          await _store.sniffStoredMime(row.sha256) == row.mime) {
+        _clearProgress(id);
+        return;
+      }
+      try {
+        await _store.verifyFile(
+          row.sha256,
+          row.sizeBytes,
+          expectedMime: row.mime,
+        );
+        _clearProgress(id);
+        return;
+      } on AttachmentCorruptedException {
+        // Blob locale rimosso: si scarica di nuovo qui sotto.
+      }
     }
     // Stesso file già in download per un'altra riga: si attende quel
     // trasferimento (lo stato "disponibile" è per hash, non per riga).
@@ -626,9 +753,16 @@ class AttachmentTransferService {
       );
       _onChanged?.call();
     } catch (e) {
-      debugPrint('AttachmentTransferService: download fallito (${e.runtimeType})');
+      debugPrint(
+        'AttachmentTransferService: download fallito (${e.runtimeType})',
+      );
       _downloadFailedAt[id] = DateTime.now();
-      _emitError(id, row.sizeBytes, TransferDirection.download, TransferError.network);
+      _emitError(
+        id,
+        row.sizeBytes,
+        TransferDirection.download,
+        TransferError.network,
+      );
       _onChanged?.call();
     } finally {
       _downloadingShas.remove(row.sha256);
@@ -641,15 +775,43 @@ class AttachmentTransferService {
   Future<void> _downloadWithRetry(AttachmentRow row, _Job job) async {
     final sha = row.sha256;
     final size = row.sizeBytes;
+    // Tetto di download (ATT-01, R-06): SOLO quello assoluto locale.
+    // `max_file_bytes` è un limite di upload: se l'admin lo abbassa dopo
+    // che un file legittimo è stato caricato, il blob esiste ancora sul
+    // server e deve restare scaricabile, non dichiarato "corrotto". Il
+    // tetto assoluto più il confronto con `size_bytes` già impediscono
+    // che un server ostile riempia il disco.
+    if (size > kAttachmentAbsoluteMaxBytes) {
+      throw const _GiveUp(TransferError.corrupted);
+    }
     for (var attempt = 0; attempt < 2; attempt++) {
       _check(job);
       final part = await _store.partFor(sha);
-      await part.parent.create(recursive: true);
+      await _store.ensureShardDir(sha);
 
-      var start = await part.exists() ? await part.length() : 0;
-      if (start > size) {
-        await part.delete();
-        start = 0;
+      // Un `.part` symlink non viene mai seguito in scrittura (ATT-07):
+      // si rimuove il link e si riparte da zero.
+      var start = 0;
+      final partType = await FileSystemEntity.type(
+        part.path,
+        followLinks: false,
+      );
+      if (partType == FileSystemEntityType.link) {
+        await Link(part.path).delete();
+      } else if (partType == FileSystemEntityType.file) {
+        start = await part.length();
+        if (start > size) {
+          await part.delete();
+          start = 0;
+        }
+      } else if (partType == FileSystemEntityType.directory) {
+        // Una directory vuota col nome del .part bloccherebbe questo blob
+        // per sempre (R-18): si rimuove; se non è vuota si rinuncia.
+        try {
+          await Directory(part.path).delete();
+        } catch (_) {
+          throw const _GiveUp(TransferError.corrupted);
+        }
       }
 
       if (start < size) {
@@ -661,36 +823,67 @@ class AttachmentTransferService {
             rangeStart: start,
           ),
         );
+        // Ricontrollo immediatamente prima dell'apertura (R-10): tra il
+        // controllo iniziale e la risposta di rete un link potrebbe
+        // essere stato piantato al posto del .part; aprirlo in append/
+        // write seguirebbe il bersaglio. Se è successo, si rimuove il
+        // link, si annulla questo stream e si riparte da zero.
+        final partTypeNow = await FileSystemEntity.type(
+          part.path,
+          followLinks: false,
+        );
+        final partVanished =
+            start > 0 &&
+            download.isPartial &&
+            partTypeNow != FileSystemEntityType.file;
+        if (partTypeNow == FileSystemEntityType.link ||
+            partTypeNow == FileSystemEntityType.directory ||
+            partVanished) {
+          await download.stream.listen(null).cancel();
+          try {
+            if (partTypeNow == FileSystemEntityType.link) {
+              await Link(part.path).delete();
+            } else if (partTypeNow == FileSystemEntityType.directory) {
+              await Directory(part.path).delete();
+            }
+          } catch (_) {
+            throw const _GiveUp(TransferError.corrupted);
+          }
+          if (attempt == 1) throw const _GiveUp(TransferError.corrupted);
+          continue;
+        }
         // 200 al posto di 206: il server ignora Range, si riparte da zero.
         final resume = start > 0 && download.isPartial;
         var written = resume ? start : 0;
-        final sink = part.openWrite(
+        // Scritture attese: backpressure reale (ATT-15) e fsync finale.
+        final raf = await part.open(
           mode: resume ? FileMode.append : FileMode.write,
         );
         try {
           _emit(row.id, written, size, TransferDirection.download);
           await for (final chunk in download.stream) {
             _check(job);
-            written += chunk.length;
-            // Un server ostile può ignorare `size_bytes` e continuare a
-            // inviare byte: fermarsi prima di riempire il disco.
-            if (written > size) {
+            // Un server ostile può ignorare `size_bytes` (già ricondotto
+            // entro il tetto) e continuare a inviare byte: fermarsi prima
+            // di scrivere oltre, senza accumulare il chunk.
+            if (written + chunk.length > size) {
               try {
-                await sink.close();
+                await raf.close();
               } catch (_) {}
               try {
                 await part.delete();
               } catch (_) {}
               throw const _GiveUp(TransferError.corrupted);
             }
-            sink.add(chunk);
+            await raf.writeFrom(chunk);
+            written += chunk.length;
             _emit(row.id, written, size, TransferDirection.download);
           }
-          await sink.flush();
-          await sink.close();
+          await raf.flush();
+          await raf.close();
         } catch (_) {
           try {
-            await sink.close();
+            await raf.close();
           } catch (_) {
             // Già chiuso.
           }
@@ -699,7 +892,8 @@ class AttachmentTransferService {
       }
 
       try {
-        await _store.verifyAndPromotePart(sha, size);
+        // Hash + dimensione + ri-sniff del MIME dichiarato (ATT-03).
+        await _store.verifyAndPromotePart(sha, size, expectedMime: row.mime);
         return;
       } on AttachmentCorruptedException {
         // verifyAndPromotePart ha già eliminato il .part.
