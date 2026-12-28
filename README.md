@@ -10,8 +10,8 @@
   <sub>No account · No telemetry · Works offline · Optional self-hosted sync</sub></p>
 
   <p>
-    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/Get%20it%20on-F--Droid-111111?style=for-the-badge&logo=fdroid&logoColor=white" alt="Get it on F-Droid" /></a>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-111111?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="64" /></a>
   </p>
 
 
@@ -80,8 +80,8 @@ Synchronization is deliberately separate from the local experience: the app neve
 ## 🚀 Download and install
 
 <p align="center">
-  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/Get%20it%20on-F--Droid-111111?style=for-the-badge&logo=fdroid&logoColor=white" alt="Get it on F-Droid" /></a>
-  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-111111?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" /></a>
+  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="64" /></a>
 </p>
 
 <p align="center"><strong>Android:</strong> install from F-Droid, or grab the APK from GitHub Releases.<br />
