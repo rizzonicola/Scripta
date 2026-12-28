@@ -1,17 +1,32 @@
 <div align="center">
 
-  <img src="icons/icon.svg" alt="Scripta" width="104" height="104" />
+  <img src="fastlane/metadata/android/en-US/images/featureGraphic.png" alt="Scripta — Your notes. Your device." width="100%" />
 
   <h1>Scripta</h1>
 
   <p><strong>A calmer place for your notes.</strong><br />
-  Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.</p>
+  Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.<br />
+  No account. No telemetry. Your notes stay on your device.</p>
 
   <p>
-    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/github/v/release/rizzonicola/Scripta?style=flat-square" alt="Latest release" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80" /></a>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="80" /></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/github/v/release/rizzonicola/Scripta?style=flat-square&color=00806E" alt="Latest release" /></a>
+    <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://img.shields.io/badge/F--Droid-cc.poppi.scripta-1976D2?style=flat-square" alt="Available on F-Droid" /></a>
     <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50.3-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50.3" /></a>
     <a href="#-supported-platforms"><img src="https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20desktop-2E7D32?style=flat-square" alt="Supported platforms" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="GPLv3 license" /></a>
+  </p>
+
+  <p>
+    <a href="#-screenshots">Screenshots</a> ·
+    <a href="#-why-scripta">Why Scripta</a> ·
+    <a href="#-download-and-install">Download</a> ·
+    <a href="#-optional-self-hosted-sync">Sync</a> ·
+    <a href="#-privacy-and-contact">Privacy</a>
   </p>
 
 </div>
@@ -34,22 +49,30 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 <p align="center"><sub>Desktop: the formatted reading view and the Markdown editor.</sub></p>
 
 <p align="center">
-  <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="23%" alt="Notes list on Android" /></a>
-  <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="23%" alt="Formatted reading view on Android" /></a>
-  <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="23%" alt="Instant search on Android" /></a>
-  <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="23%" alt="Themes and settings on Android" /></a>
+  <a href="docs/screenshots/framed/1.png"><img src="docs/screenshots/framed/1.png" width="23%" alt="Your notes. Your device." /></a>
+  <a href="docs/screenshots/framed/2.png"><img src="docs/screenshots/framed/2.png" width="23%" alt="Write in Markdown" /></a>
+  <a href="docs/screenshots/framed/3.png"><img src="docs/screenshots/framed/3.png" width="23%" alt="A beautiful reading view" /></a>
+  <a href="docs/screenshots/framed/4.png"><img src="docs/screenshots/framed/4.png" width="23%" alt="Find anything, instantly" /></a>
 </p>
 
-<p align="center"><sub>Android: your notes, the reading view, instant search and eight color themes.</sub></p>
+<p align="center">
+  <a href="docs/screenshots/framed/5.png"><img src="docs/screenshots/framed/5.png" width="23%" alt="Folders that nest" /></a>
+  <a href="docs/screenshots/framed/6.png"><img src="docs/screenshots/framed/6.png" width="23%" alt="Eight color themes" /></a>
+  <a href="docs/screenshots/framed/7.png"><img src="docs/screenshots/framed/7.png" width="23%" alt="Warm Paper, easy on the eyes" /></a>
+  <a href="docs/screenshots/framed/8.png"><img src="docs/screenshots/framed/8.png" width="23%" alt="Sync on your own server" /></a>
+</p>
+
+<p align="center"><sub>Android: local-first notes, Markdown writing, the reading view, instant search, nested folders, eight themes and optional self-hosted sync.</sub></p>
 
 ---
 
 ## ✨ Why Scripta
 
-- **Your words, your device.** Everything is stored locally in SQLite and works offline. No account is required, and there is no analytics, advertising or Google Play Services.
-- **Markdown without the friction.** A focused editor with a smart toolbar, formatting shortcuts and a rendered reading view that makes long notes a pleasure to revisit.
-- **One app, every screen.** A three-pane desktop workspace, a comfortable tablet layout and a single-pane mobile experience — all from the same native Flutter codebase.
-- **Sync only if you want it.** Connect Scripta to your own [self-hosted server](https://github.com/rizzonicola/Scripta-backend) for multi-device sync. No hosted service, no lock-in.
+| 🔒 Your words, your device | 🖋️ Markdown without the friction |
+|:---|:---|
+| Everything is stored locally in SQLite and works offline. No account is required, and there is no analytics, advertising or Google Play Services. | A focused editor with a smart toolbar, formatting shortcuts and a rendered reading view that makes long notes a pleasure to revisit. |
+| **📱 One app, every screen** | **🔄 Sync only if you want it** |
+| A three-pane desktop workspace, a comfortable tablet layout and a single-pane mobile experience — all from the same native Flutter codebase. | Connect Scripta to your own [self-hosted server](https://github.com/rizzonicola/Scripta-backend) for multi-device sync. No hosted service, no lock-in. |
 
 ---
 
@@ -97,7 +120,13 @@ Synchronization is deliberately separate from the local experience: the app neve
 
 ## 🚀 Download and install
 
-Download the latest build for your platform from the [Releases page](https://github.com/rizzonicola/Scripta/releases/latest).
+<p align="center">
+  <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80" /></a>
+  <a href="https://github.com/rizzonicola/Scripta/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-0B3B3F?style=for-the-badge&logo=github&logoColor=white" alt="Download from GitHub Releases" height="80" /></a>
+</p>
+
+<p align="center"><strong>Android:</strong> install from F-Droid, or grab the APK from GitHub Releases.<br />
+<strong>Linux, Windows, macOS and iOS:</strong> download the latest build from the <a href="https://github.com/rizzonicola/Scripta/releases/latest">Releases page</a>.</p>
 
 - **Android** — install the universal APK, or pick the split APK that matches your device architecture.
 - **Linux** — extract the tarball and run `./Scripta-linux-x64/scripta`, install the Flatpak bundle with `flatpak install Scripta.flatpak`, or run the AppImage (verify it against the published `.sha256` file first).
