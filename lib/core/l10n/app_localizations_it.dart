@@ -392,6 +392,17 @@ class AppLocalizationsIt extends AppLocalizations {
   String get connectLogin => 'Login / Connetti al Server';
 
   @override
+  String get lanHttpWarningTitle =>
+      'Connessione non cifrata sulla rete locale o VPN';
+
+  @override
+  String get lanHttpWarningMessage =>
+      'Questo server viene raggiunto in http:// sulla rete locale o VPN: password, token di accesso e note viaggiano non cifrati e possono essere letti da chiunque sulla stessa rete. Continua solo su una rete di cui ti fidi.';
+
+  @override
+  String get lanHttpConfirmAction => 'Connetti comunque';
+
+  @override
   String get disconnect => 'Disconnetti';
 
   @override
@@ -488,7 +499,8 @@ class AppLocalizationsIt extends AppLocalizations {
   String get syncErrorInvalidResponseShort => 'Risposta del server non valida';
 
   @override
-  String get syncErrorUrlScheme => 'URL del server non valido: usa https://';
+  String get syncErrorUrlScheme =>
+      'URL del server non valido: usa https:// (oppure http:// su rete privata locale)';
 
   @override
   String get syncErrorUrlComponents =>
@@ -496,7 +508,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get syncErrorUrlInsecure =>
-      'URL non sicuro: usa https:// (http è ammesso solo per localhost)';
+      'URL non sicuro: usa https:// (http è ammesso solo per localhost o rete privata locale)';
 
   @override
   String get syncErrorAuthTimeout =>

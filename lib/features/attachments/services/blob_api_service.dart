@@ -216,7 +216,8 @@ class BlobApiService {
     } on ServerUrlException catch (e) {
       throw BlobApiException(
         e.problem == ServerUrlProblem.insecure
-            ? 'Connessione non sicura non consentita'
+            ? 'Connessione non sicura non consentita: http è ammesso '
+                  'solo per localhost o rete privata locale'
             : 'URL del server non valido',
         400,
       );

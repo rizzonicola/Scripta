@@ -390,6 +390,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectLogin => 'Login / Connect to Server';
 
   @override
+  String get lanHttpWarningTitle =>
+      'Unencrypted connection on the local network or VPN';
+
+  @override
+  String get lanHttpWarningMessage =>
+      'This server is reached over http:// on your local network or VPN: your password, access token and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust.';
+
+  @override
+  String get lanHttpConfirmAction => 'Connect anyway';
+
+  @override
   String get disconnect => 'Disconnect';
 
   @override
@@ -486,7 +497,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncErrorInvalidResponseShort => 'Invalid server response';
 
   @override
-  String get syncErrorUrlScheme => 'Invalid server URL: use https://';
+  String get syncErrorUrlScheme =>
+      'Invalid server URL: use https:// (or http:// on a private local network)';
 
   @override
   String get syncErrorUrlComponents =>
@@ -494,7 +506,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncErrorUrlInsecure =>
-      'Insecure URL: use https:// (http is allowed only for localhost)';
+      'Insecure URL: use https:// (http is allowed only for localhost or a private local network)';
 
   @override
   String get syncErrorAuthTimeout => 'Timed out while connecting to the server';

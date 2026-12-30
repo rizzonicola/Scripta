@@ -1,6 +1,30 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/utils/server_url.dart';
 
+/// http verso [host] deve essere accettato (con la forma normalizzata).
+void expectHttpAccepted(String host) {
+  expect(
+    cleanServerUrl('http://$host:8080'),
+    'http://$host:8080',
+    reason: host,
+  );
+}
+
+/// http verso [host] deve essere rifiutato come non sicuro.
+void expectHttpInsecure(String host) {
+  expect(
+    () => cleanServerUrl('http://$host:8080'),
+    throwsA(
+      isA<ServerUrlException>().having(
+        (e) => e.problem,
+        'problem',
+        ServerUrlProblem.insecure,
+      ),
+    ),
+    reason: host,
+  );
+}
+
 void main() {
   test('normalizza le slash finali e accetta https', () {
     expect(
@@ -9,20 +33,201 @@ void main() {
     );
   });
 
-  test('http è ammesso solo verso il loopback', () {
+  test('http è ammesso verso il loopback, rifiutato verso host pubblici', () {
     expect(cleanServerUrl('http://localhost:8080'), 'http://localhost:8080');
     expect(cleanServerUrl('http://127.0.0.1:8080'), 'http://127.0.0.1:8080');
     expect(cleanServerUrl('http://[::1]:8080'), 'http://[::1]:8080');
+    // Forma espansa dello stesso loopback IPv6.
     expect(
-      () => cleanServerUrl('http://notes.example.com'),
-      throwsA(
-        isA<ServerUrlException>().having(
-          (e) => e.problem,
-          'problem',
-          ServerUrlProblem.insecure,
-        ),
-      ),
+      cleanServerUrl('http://[0:0:0:0:0:0:0:1]:8080'),
+      'http://[0:0:0:0:0:0:0:1]:8080',
     );
+    expectHttpInsecure('notes.example.com');
+    expectHttpInsecure('8.8.8.8');
+    // Solo 127.0.0.1 è loopback: il resto di 127/8 resta fuori.
+    expectHttpInsecure('127.0.0.2');
+    expectHttpInsecure('0.0.0.0');
+  });
+
+  group('http in rete privata IPv4: confini di ogni range', () {
+    test('10/8', () {
+      expectHttpAccepted('10.0.0.0');
+      expectHttpAccepted('10.255.255.255');
+      expectHttpInsecure('9.255.255.255');
+      expectHttpInsecure('11.0.0.0');
+    });
+
+    test('172.16/12', () {
+      expectHttpAccepted('172.16.0.0');
+      expectHttpAccepted('172.31.255.255');
+      expectHttpInsecure('172.15.255.255');
+      expectHttpInsecure('172.32.0.0');
+    });
+
+    test('192.168/16', () {
+      expectHttpAccepted('192.168.0.0');
+      expectHttpAccepted('192.168.255.255');
+      expectHttpInsecure('192.167.255.255');
+      expectHttpInsecure('192.169.0.0');
+    });
+
+    test('169.254/16 link-local', () {
+      expectHttpAccepted('169.254.0.0');
+      expectHttpAccepted('169.254.255.255');
+      expectHttpInsecure('169.253.255.255');
+      expectHttpInsecure('169.255.0.0');
+    });
+
+    test('100.64/10 CGNAT', () {
+      expectHttpAccepted('100.64.0.0');
+      expectHttpAccepted('100.127.255.255');
+      expectHttpInsecure('100.63.255.255');
+      expectHttpInsecure('100.128.0.0');
+    });
+
+    test('punto finale e maiuscole normalizzati anche in LAN', () {
+      expect(
+        cleanServerUrl('http://192.168.1.10.:8080'),
+        'http://192.168.1.10:8080',
+      );
+      expect(cleanServerUrl('HTTP://NAS.LOCAL.:8080'), 'http://nas.local:8080');
+    });
+  });
+
+  group('http in rete privata IPv6', () {
+    test('ULA fc00::/7 e link-local fe80::/10 dentro', () {
+      expectHttpAccepted('[fc00::1]');
+      expectHttpAccepted('[fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]');
+      expectHttpAccepted('[fd00::192.168.0.1]');
+      expectHttpAccepted('[fe80::1]');
+      expectHttpAccepted('[febf::1]');
+    });
+
+    test('fuori dai range', () {
+      expectHttpInsecure('[fbff::1]'); // appena sotto fc00::/7
+      expectHttpInsecure('[fe00::1]'); // tra ULA e link-local
+      expectHttpInsecure('[fe7f::1]'); // appena sotto fe80::/10
+      expectHttpInsecure('[fec0::1]'); // site-local deprecato, fuori
+      expectHttpInsecure('[2001:db8::1]'); // globale
+      expectHttpInsecure('[::]'); // non specificato
+      // IPv4-mapped: anche se l'IPv4 incorporato è privato o loopback,
+      // non è un indirizzo ULA/link-local.
+      expectHttpInsecure('[::ffff:192.168.0.1]');
+      expectHttpInsecure('[::ffff:127.0.0.1]');
+    });
+
+    test('zone id rifiutato, mai accettato in silenzio', () {
+      expectHttpInsecure('[fe80::1%eth0]');
+      expectHttpInsecure('[fe80::1%25eth0]');
+      expectHttpInsecure('[fd00::1%eth0]');
+    });
+  });
+
+  group('http verso hostname locali .local / .home.arpa / .ts.net', () {
+    test('suffissi veri con almeno un\'etichetta prima', () {
+      expectHttpAccepted('nas.local');
+      expectHttpAccepted('sub.nas.local');
+      expectHttpAccepted('server.home.arpa');
+      expectHttpAccepted('a.b.home.arpa');
+      expectHttpAccepted('my-server-1.local');
+      expectHttpAccepted('1234.local');
+      // MagicDNS Tailscale.
+      expectHttpAccepted('macchina.tailnet.ts.net');
+      expectHttpAccepted('macchina.ts.net');
+    });
+
+    test('suffissi simili ma diversi rifiutati', () {
+      expectHttpInsecure('evil-local.com');
+      expectHttpInsecure('local.evil.com');
+      expectHttpInsecure('foo.local.evil.com');
+      expectHttpInsecure('xhome.arpa');
+      expectHttpInsecure('home.arpa'); // nudo, senza etichetta
+      expectHttpInsecure('local'); // etichetta singola
+      expectHttpInsecure('.local'); // etichetta vuota prima del suffisso
+      expectHttpInsecure('a..local'); // etichetta vuota interna
+      expectHttpInsecure('nas.local..'); // doppio punto finale
+      expectHttpInsecure('-nas.local');
+      expectHttpInsecure('nas-.local');
+      expectHttpInsecure('nas_.local');
+      expectHttpInsecure('router.lan');
+      expectHttpInsecure('server.home');
+      expectHttpInsecure('10.0.0.1.nip.io');
+      // Falsi MagicDNS.
+      expectHttpInsecure('ts.net'); // nudo, senza etichetta
+      expectHttpInsecure('evilts.net');
+      expectHttpInsecure('ts.net.evil.com');
+      expectHttpInsecure('macchina.tailnet.ts.net.evil.com');
+      // netbird.cloud è un dominio pubblico registrabile: rifiutato di
+      // proposito, NetBird è coperto via IP dal range 100.64/10.
+      expectHttpInsecure('macchina.netbird.cloud');
+      expectHttpInsecure('netbird.cloud');
+    });
+  });
+
+  test('forme IPv4 ambigue rifiutate: solo 4 ottetti canonici', () {
+    // Uri.parse lascia queste forme verbatim nell'host, ma un resolver
+    // potrebbe interpretarle come indirizzi: nessuna deve passare.
+    for (final host in [
+      '2130706433', // 127.0.0.1 come intero singolo
+      '3232235521', // 192.168.0.1 come intero singolo
+      '0x7f000001', // esadecimale
+      '0xc0a80001',
+      '0x7f.1',
+      '0177.0.0.1', // ottale / zeri leading
+      '0300.0250.0.1', // 192.168.0.1 in ottale
+      '192.168.001.1',
+      '192.168.01.1',
+      '192.168.0.01',
+      '127.000.0.1',
+      '00.0.0.0',
+      '192.168.1', // forme corte
+      '192.168',
+      '10.1',
+      '127.1',
+      '256.168.0.1', // ottetto fuori range
+      '192.168.0.256',
+      '192.168.0.1.5', // 5 parti
+    ]) {
+      expectHttpInsecure(host);
+    }
+  });
+
+  test('https invariato: qualsiasi host valido, anche pubblico', () {
+    expect(
+      cleanServerUrl('https://notes.example.com:8443'),
+      'https://notes.example.com:8443',
+    );
+    expect(cleanServerUrl('https://8.8.8.8'), 'https://8.8.8.8');
+    expect(
+      cleanServerUrl('https://192.168.1.10:8443'),
+      'https://192.168.1.10:8443',
+    );
+    expect(cleanServerUrl('https://[2001:db8::1]'), 'https://[2001:db8::1]');
+  });
+
+  group('isLanHttpServerUrl (avviso UI)', () {
+    test('true solo per http non-loopback ammesso in LAN', () {
+      expect(isLanHttpServerUrl('http://192.168.1.10:8080'), isTrue);
+      expect(isLanHttpServerUrl('http://nas.local'), isTrue);
+      expect(isLanHttpServerUrl('http://server.home.arpa:8080'), isTrue);
+      expect(isLanHttpServerUrl('http://macchina.tailnet.ts.net:8080'), isTrue);
+      expect(isLanHttpServerUrl('http://[fd00::1]:8080'), isTrue);
+      expect(isLanHttpServerUrl('http://100.100.1.2:8080'), isTrue);
+    });
+
+    test('false per https, loopback, pubblici e forme ambigue', () {
+      expect(isLanHttpServerUrl('https://192.168.1.10:8443'), isFalse);
+      expect(isLanHttpServerUrl('http://localhost:8080'), isFalse);
+      expect(isLanHttpServerUrl('http://127.0.0.1:8080'), isFalse);
+      expect(isLanHttpServerUrl('http://[::1]:8080'), isFalse);
+      expect(isLanHttpServerUrl('http://notes.example.com'), isFalse);
+      expect(isLanHttpServerUrl('http://8.8.8.8'), isFalse);
+      expect(isLanHttpServerUrl('http://192.168.001.1'), isFalse);
+      expect(isLanHttpServerUrl('http://macchina.netbird.cloud'), isFalse);
+      expect(isLanHttpServerUrl('http://[fe80::1%eth0]'), isFalse);
+      expect(isLanHttpServerUrl(''), isFalse);
+      expect(isLanHttpServerUrl('non un url'), isFalse);
+    });
   });
 
   test('SEC-14: restituisce la forma normalizzata coerente', () {
@@ -82,6 +287,31 @@ void main() {
       }
     },
   );
+
+  test('porta overflow e percent-encoding non UTF-8: components, '
+      'mai FormatException', () {
+    // Uri.tryParse accetta questi URL, ma uri.port / uri.pathSegments
+    // lanciano FormatException alla lettura: cleanServerUrl deve
+    // tradurla, perché i chiamanti (UI inclusa) catturano solo
+    // ServerUrlException.
+    for (final url in [
+      'http://192.168.1.1:99999999999999999999',
+      'http://nas.local/%ff',
+      'http://nas.local/%c3%28',
+    ]) {
+      expect(
+        () => cleanServerUrl(url),
+        throwsA(
+          isA<ServerUrlException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerUrlProblem.components,
+          ),
+        ),
+        reason: url,
+      );
+    }
+  });
 
   test('rifiuta schemi e componenti non validi', () {
     expect(

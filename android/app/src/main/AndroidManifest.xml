@@ -26,9 +26,12 @@
             chiaro vietato per il traffico nativo, eccezione solo
             loopback (localhost/127.0.0.1) in res/xml/
             network_security_config.xml. Il traffico dart:io non passa
-            da questa config: la sync resta protetta dalla validazione
-            HTTPS-only (http solo loopback) in server_url.dart, quindi
-            il server locale http://127.0.0.1 continua a funzionare.
+            da questa config, e la config non può esprimere range di
+            rete privata: la protezione reale della sync è la
+            validazione Dart in server_url.dart (https ovunque, http
+            solo verso loopback o rete privata locale, con avviso UI).
+            Un server http://192.168.x.x o http://nas.local funziona
+            quindi via dart:io pur restando vietato al traffico nativo.
           - requestLegacyExternalStorage=false: scoped storage dichiarato,
             nessun accesso legacy allo storage condiviso.
           - debuggable NON dichiarato di proposito: lo imposta AGP per

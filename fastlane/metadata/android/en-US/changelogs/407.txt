@@ -1,0 +1,4 @@
+Version 1.3.7.
+
+- Sync over plain HTTP is now allowed to private-network addresses (LAN, and Tailscale, NetBird or WireGuard via their private IPs, plus .local, .home.arpa and .ts.net hostnames), with an explicit warning that the connection is not encrypted.
+- Internal #anchor links in the reading view now scroll to the matching heading.

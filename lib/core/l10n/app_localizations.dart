@@ -810,6 +810,24 @@ abstract class AppLocalizations {
   /// **'Login / Connect to Server'**
   String get connectLogin;
 
+  /// No description provided for @lanHttpWarningTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unencrypted connection on the local network or VPN'**
+  String get lanHttpWarningTitle;
+
+  /// No description provided for @lanHttpWarningMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This server is reached over http:// on your local network or VPN: your password, access token and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust.'**
+  String get lanHttpWarningMessage;
+
+  /// No description provided for @lanHttpConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect anyway'**
+  String get lanHttpConfirmAction;
+
   /// No description provided for @disconnect.
   ///
   /// In en, this message translates to:
@@ -980,7 +998,7 @@ abstract class AppLocalizations {
   /// No description provided for @syncErrorUrlScheme.
   ///
   /// In en, this message translates to:
-  /// **'Invalid server URL: use https://'**
+  /// **'Invalid server URL: use https:// (or http:// on a private local network)'**
   String get syncErrorUrlScheme;
 
   /// No description provided for @syncErrorUrlComponents.
@@ -992,7 +1010,7 @@ abstract class AppLocalizations {
   /// No description provided for @syncErrorUrlInsecure.
   ///
   /// In en, this message translates to:
-  /// **'Insecure URL: use https:// (http is allowed only for localhost)'**
+  /// **'Insecure URL: use https:// (http is allowed only for localhost or a private local network)'**
   String get syncErrorUrlInsecure;
 
   /// No description provided for @syncErrorAuthTimeout.

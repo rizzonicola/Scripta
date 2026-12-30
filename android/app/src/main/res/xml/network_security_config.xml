@@ -3,18 +3,26 @@
   BUILD-13: cleartext esplicito, non un default implicito del targetSdk.
 
   Regola: HTTP in chiaro vietato ovunque, con la sola eccezione del
-  loopback (localhost / 127.0.0.1), coerente con la validazione Dart in
-  lib/core/utils/server_url.dart (http ammesso solo verso loopback, per
-  un server di sync locale di sviluppo).
+  loopback (localhost / 127.0.0.1). La validazione Dart in
+  lib/core/utils/server_url.dart è più permissiva in un punto preciso:
+  ammette http anche verso la rete privata locale (10/8, 172.16/12,
+  192.168/16, 169.254/16, 100.64/10, ULA/link-local IPv6, hostname
+  .local/.home.arpa/.ts.net), con avviso UI, per un server di sync
+  casalingo senza TLS.
 
-  Nota di perimetro: il traffico dart:io NON passa dalla network
-  security config Android, quindi la protezione reale della sync resta
-  quella validazione; questa config vincola il traffico nativo (plugin,
-  WebView eventuali, librerie Java/Kotlin). L'eccezione loopback evita
-  che un componente nativo verso un server locale si rompa, senza
-  aprire il cleartext verso la rete. ::1 non e' elencato: come domain
-  in questa config non e' affidabile su tutte le versioni Android, e il
-  percorso Dart verso ::1 non e' soggetto a questa config.
+  Nota di perimetro: questa config NON può esprimere range di rete
+  privata (i domain sono nomi o singoli indirizzi, niente CIDR) e il
+  traffico dart:io NON passa dalla network security config Android:
+  la protezione reale della sync è quindi la validazione Dart, che
+  rifiuta http verso qualsiasi host fuori da loopback e rete privata.
+  Questa config vincola il traffico nativo (plugin, WebView eventuali,
+  librerie Java/Kotlin) e resta volutamente più stretta: nessun
+  componente nativo ha motivo di parlare in chiaro con la LAN.
+  L'eccezione loopback evita che un componente nativo verso un server
+  locale si rompa, senza aprire il cleartext verso la rete. ::1 non e'
+  elencato: come domain in questa config non e' affidabile su tutte le
+  versioni Android, e il percorso Dart verso ::1 non e' soggetto a
+  questa config.
 
   trust-anchors solo "system": e' gia' il default per targetSdk >= 24,
   qui e' dichiarato perche' un futuro cambio non lo riapra in silenzio

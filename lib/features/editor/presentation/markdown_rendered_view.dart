@@ -37,6 +37,7 @@ import '../../../core/utils/markdown_math.dart';
 import '../../../core/utils/perf_marks.dart';
 import '../../../core/utils/haptics_helper.dart';
 import '../../../core/utils/link_safety.dart';
+import '../../../core/utils/markdown_anchor.dart';
 import '../../../core/utils/selection_auto_scroller.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../providers/note_search_provider.dart';
@@ -357,6 +358,16 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   List<ReadingOutlineEntry> _outline = const [];
   final Map<int, GlobalKey> _itemKeys = <int, GlobalKey>{};
 
+  // Ancora `#slug` → documentId del titolo, per i link interni (issue
+  // #10). Ricostruita in `_updateBlocks` insieme all'indice (mai in
+  // `build`): al tocco su un link la risoluzione è una lookup O(1) e lo
+  // scroll riusa `_scrollToDocumentId`, lo stesso del foglio indice.
+  Map<String, String> _anchorDocumentIds = const {};
+
+  // Generazione dell'ultima richiesta di scroll a un blocco: invalida il
+  // riprovo programmato da una richiesta precedente (vedi `_scrollToItem`).
+  int _scrollToItemGeneration = 0;
+
   // Ancora stabile (documentId) -> posizione corrente nella lista. La vista
   // la aggiorna quando ricostruisce i blocchi; indice, ricerca e ripristino
   // non devono mai conservare una posizione che può cambiare.
@@ -477,6 +488,9 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || revision != _restoreRevision) return;
       if (!_scrollController.hasClients || _items.isEmpty) return;
+      // Il ripristino è uno scroll programmatico: invalida un eventuale
+      // riprovo pendente di `_scrollToItem`, che altrimenti lo annullerebbe.
+      _scrollToItemGeneration++;
 
       final position = _scrollController.position;
       final items = _items;
@@ -623,6 +637,14 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
 
   bool _handleReadingScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
+    // Un trascinamento dell'utente (dragDetails valorizzato; gli scroll
+    // programmatici lo lasciano null) invalida il riprovo pendente di
+    // `_scrollToItem`: se interrompe l'animazione verso la stima, il
+    // riprovo non deve strappargli la lista di mano con ensureVisible.
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      _scrollToItemGeneration++;
+    }
     if (notification is ScrollUpdateNotification) {
       // In reader lo scroll è ora nativo di flutter_md: l'aptica resta
       // limitata agli aggiornamenti di scroll che avvengono durante un drag
@@ -737,10 +759,16 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   // nuovo rebuild di un discendente (`MarkdownSelectionScope`) già costruito
   // in questo stesso frame.
   void _updateBlocks(String content) {
+    // Nuovo contenuto: un riprovo pendente di `_scrollToItem` si riferisce
+    // a un itemIndex dei blocchi precedenti, va invalidato.
+    _scrollToItemGeneration++;
     PerfMarks.timeSync('reading.parse', () {
       final items = <_ViewItem>[];
       final documents = <MarkdownDocumentRef>[];
       final outline = <ReadingOutlineEntry>[];
+      // Testo reso dei titoli, parallelo a `outline`: serve solo a
+      // costruire l'indice delle ancore `#slug` qui sotto.
+      final headingTitles = <String>[];
       final itemIndexByDocumentId = <String, int>{};
 
       // 1) Le formule a blocco `$$...$$` vengono estratte prima del parsing
@@ -806,6 +834,13 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
                     documentId: id,
                   ),
                 );
+                // Lo slug si calcola sul testo RESO (senza sintassi inline
+                // tipo `**grassetto**`), come GitHub; se il reso è vuoto
+                // (es. titolo con sola immagine) si ripiega sul grezzo.
+                final renderedTitle = renderedText.trim();
+                headingTitles.add(
+                  renderedTitle.isNotEmpty ? renderedTitle : block.text.trim(),
+                );
               }
             }
           case DisplayMathChunk(:final tex, :final start, :final length):
@@ -814,8 +849,18 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       }
 
       _items = items;
+      // Chiavi oltre la nuova lunghezza: quei blocchi non vengono più
+      // costruiti e si smontano al rebuild; tenere la chiave non
+      // preserverebbe alcuno stato, quindi si pota per non far crescere
+      // la mappa a ogni nota più lunga della precedente. Se il contenuto
+      // ricresce, `putIfAbsent` in build ricrea la chiave.
+      _itemKeys.removeWhere((index, _) => index >= items.length);
       _itemIndexByDocumentId = itemIndexByDocumentId;
       _outline = outline;
+      _anchorDocumentIds = <String, String>{
+        for (final entry in markdownAnchorIndex(headingTitles).entries)
+          entry.key: outline[entry.value].documentId,
+      };
       _searchSignature = null;
       // Coordinate e modo del menù si riferivano ai blocchi di prima.
       _trackedExtent = null;
@@ -1049,6 +1094,16 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       monospaceFontFamily: AppTheme.monospaceFontFamily,
       dividerColor: theme.colorScheme.outline.withValues(alpha: 0.4),
       onLinkTap: (title, url) async {
+        // Link interni `#ancora` (issue #10): intercettati PRIMA di
+        // safeExternalUri, così non raggiungono mai launchUrl. Ancora
+        // inesistente o frammento vuoto: nessuna azione, nessun errore.
+        // Lo scroll è quello del foglio indice (`_scrollToDocumentId`).
+        final anchor = markdownInternalAnchorSlug(url);
+        if (anchor != null) {
+          final documentId = _anchorDocumentIds[anchor];
+          if (documentId != null) _scrollToDocumentId(documentId);
+          return;
+        }
         // Solo http, https e mailto (vedi safeExternalUri): qualunque altro
         // schema (file:, intent:, javascript:, content:, ...) viene ignorato.
         final uri = safeExternalUri(url);
@@ -1284,11 +1339,7 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
         return _ReadingOverlayButton(
           icon: Icons.vertical_align_top_rounded,
           tooltip: AppLocalizations.of(context).readingBackToTop,
-          onPressed: () => _scrollController.animateTo(
-            0,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-          ),
+          onPressed: () => _animateReadingScrollTo(0),
         );
       },
     );
@@ -1317,20 +1368,12 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.home) {
-      _scrollController.animateTo(
-        0,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
+      _animateReadingScrollTo(0);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.end) {
       if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
+        _animateReadingScrollTo(_scrollController.position.maxScrollExtent);
       }
       return KeyEventResult.handled;
     }
@@ -1348,9 +1391,23 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
     final target =
         (_scrollController.offset + direction * _viewportPageExtent() * 0.85)
             .clamp(0.0, position.maxScrollExtent);
-    _scrollController.animateTo(
+    _animateReadingScrollTo(
       target,
       duration: const Duration(milliseconds: 180),
+    );
+  }
+
+  /// Scroll programmatico diverso da `_scrollToItem` (torna-in-cima,
+  /// pagina, Home/End): invalida un suo eventuale riprovo pendente, che
+  /// altrimenti annullerebbe questo scroll a fine animazione.
+  void _animateReadingScrollTo(
+    double target, {
+    Duration duration = const Duration(milliseconds: 220),
+  }) {
+    _scrollToItemGeneration++;
+    _scrollController.animateTo(
+      target,
+      duration: duration,
       curve: Curves.easeOutCubic,
     );
   }
@@ -1476,10 +1533,29 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
   }
 
   /// Porta a schermo il blocco [itemIndex]. Se il blocco è montato usa la
-  /// geometria reale (`Scrollable.ensureVisible`); altrimenti salta a una
-  /// stima proporzionale e riprova un frame dopo, quando la
-  /// virtualizzazione lo ha costruito.
-  void _scrollToItem(int itemIndex, {int retries = 1}) {
+  /// geometria reale (`Scrollable.ensureVisible`); altrimenti scorre a una
+  /// stima proporzionale e riprova a fine animazione, quando la
+  /// virtualizzazione lo ha costruito: riprovare al frame successivo
+  /// (com'era prima) trovava il blocco ancora smontato su note lunghe e
+  /// l'atterraggio restava corto di quasi una schermata.
+  ///
+  /// Su note con blocchi eterogenei (paragrafi corti e code block molto
+  /// lunghi) una sola stima proporzionale può restare lontana dal titolo:
+  /// `maxScrollExtent` è stimato dai soli blocchi montati e si corregge a
+  /// ogni atterraggio, quindi si riprova in un loop limitato ([retries]
+  /// riprovi, più un controllo finale sul blocco montato) finché il blocco
+  /// è montato o la stima converge sullo stesso bersaglio. La generazione
+  /// condivisa fa sì che un trascinamento dell'utente, un altro scroll
+  /// programmatico o un cambio di contenuto annullino i riprovi pendenti.
+  void _scrollToItem(
+    int itemIndex, {
+    int retries = 5,
+    int? generation,
+    double? previousTarget,
+  }) {
+    if (itemIndex < 0 || itemIndex >= _items.length) return;
+    final request = generation ?? ++_scrollToItemGeneration;
+    if (request != _scrollToItemGeneration) return;
     final context = _itemKeys[itemIndex]?.currentContext;
     if (context != null) {
       Scrollable.ensureVisible(
@@ -1490,19 +1566,71 @@ class _MarkdownRenderedViewState extends ConsumerState<MarkdownRenderedView>
       );
       return;
     }
-    if (!_scrollController.hasClients || _items.isEmpty) return;
+    // Controllo finale dopo l'ultimo riprovo: blocco ancora smontato,
+    // si resta dove la stima è atterrata invece di animare ancora.
+    if (retries < 0 || !_scrollController.hasClients) return;
     final position = _scrollController.position;
     final estimate = position.maxScrollExtent * (itemIndex / _items.length);
-    _scrollController.animateTo(
-      estimate.clamp(0.0, position.maxScrollExtent),
+    var target = estimate.clamp(0.0, position.maxScrollExtent);
+    // Direzione certa dai blocchi montati: se il bersaglio è oltre l'ultimo
+    // montato (o prima del primo) la stima da sola potrebbe non avanzare
+    // (es. paragrafi corti prima di code block enormi, con l'estensione
+    // stimata sui soli paragrafi): si garantisce almeno una viewport di
+    // passo nella direzione giusta, così ogni riprovo monta blocchi nuovi
+    // e la stima si corregge.
+    int? firstMounted;
+    int? lastMounted;
+    for (final entry in _itemKeys.entries) {
+      if (entry.value.currentContext == null) continue;
+      if (firstMounted == null || entry.key < firstMounted) {
+        firstMounted = entry.key;
+      }
+      if (lastMounted == null || entry.key > lastMounted) {
+        lastMounted = entry.key;
+      }
+    }
+    if (lastMounted != null && itemIndex > lastMounted) {
+      final stepFloor = (position.pixels + position.viewportDimension).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+      target = target.clamp(stepFloor, position.maxScrollExtent);
+    } else if (firstMounted != null && itemIndex < firstMounted) {
+      final stepCeiling = (position.pixels - position.viewportDimension).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+      target = target.clamp(0.0, stepCeiling);
+    }
+    // Stima convergente sullo stesso bersaglio (tipicamente il bordo
+    // stimato della lista) senza montare il blocco: altri riprovi
+    // animerebbero sul posto.
+    if (previousTarget != null && (target - previousTarget).abs() <= 0.5) {
+      return;
+    }
+    final animation = _scrollController.animateTo(
+      target,
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeOutCubic,
     );
-    if (retries > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _scrollToItem(itemIndex, retries: retries - 1);
-      });
-    }
+    animation.whenComplete(() {
+      if (!mounted || request != _scrollToItemGeneration) return;
+      if (!_scrollController.hasClients) return;
+      // Se l'utente ha interrotto lo scroll a metà strada, la posizione
+      // è lontana dalla stima: non strappargli la lista di mano. (Il
+      // trascinamento invalida già la generazione; questo copre anche
+      // interruzioni senza drag, es. rotella o scrollbar.)
+      final current = _scrollController.position;
+      if ((current.pixels - target).abs() > current.viewportDimension) {
+        return;
+      }
+      _scrollToItem(
+        itemIndex,
+        retries: retries - 1,
+        generation: request,
+        previousTarget: target,
+      );
+    });
   }
 
   ContextMenuButtonItem _wrapMenuItem(

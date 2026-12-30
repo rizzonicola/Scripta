@@ -431,7 +431,7 @@ void main() {
       },
     );
 
-    test('rifiuta http in chiaro verso host non loopback', () async {
+    test('rifiuta http in chiaro verso host pubblico', () async {
       final service = SyncApiService(
         MockClient((request) async {
           fail('nessuna richiesta deve partire verso http non loopback');

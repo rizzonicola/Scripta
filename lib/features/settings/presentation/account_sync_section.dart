@@ -7,6 +7,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
+import '../../../core/utils/server_url.dart';
 import '../../sync/models/sync_config.dart';
 import '../../sync/providers/sync_provider.dart';
 import 'settings_section_header.dart';
@@ -263,6 +264,84 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ],
       ),
     );
+  }
+
+  /// Avviso persistente per un server http in rete privata locale
+  /// (issue #11): password, token e note viaggiano non cifrati sulla
+  /// LAN. Stesso riquadro degli altri avvisi della sezione (quota,
+  /// full resync); mai mostrato per https o loopback.
+  Widget _buildLanHttpWarning(ThemeData theme, AppLocalizations l10n) {
+    // liveRegion: quando l'avviso compare (digitazione o connessione già
+    // configurata) lo screen reader lo annuncia senza doverlo cercare.
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.warningColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+          border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: theme.warningColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    l10n.lanHttpWarningTitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.warningColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.lanHttpWarningMessage,
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Conferma esplicita prima di inviare credenziali a un server http
+  /// in rete locale: stesso pattern dei dialog di conferma esistenti,
+  /// ma l'azione non è distruttiva e non usa il colore di pericolo.
+  Future<bool> _confirmLanHttpConnection(AppLocalizations l10n) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Theme.of(dialogContext).warningColor,
+        ),
+        title: Text(l10n.lanHttpWarningTitle),
+        content: Text(l10n.lanHttpWarningMessage),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.lanHttpConfirmAction),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true && mounted;
   }
 
   @override
@@ -538,6 +617,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                   ),
                 ],
               ),
+              // Avviso persistente anche a connessione già configurata:
+              // finché il server è http in LAN, il rischio resta.
+              if (isLanHttpServerUrl(syncConfig.serverUrl)) ...[
+                const SizedBox(height: 12),
+                _buildLanHttpWarning(theme, l10n),
+              ],
               const SizedBox(height: 12),
               const Divider(height: 1),
               const SizedBox(height: 2),
@@ -601,6 +686,21 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                   hintText: AppConstants.serverUrlPlaceholder,
                   prefixIcon: const Icon(Icons.dns_outlined, size: 20),
                 ),
+              ),
+              // Avviso in tempo reale mentre si digita l'URL: compare
+              // solo per http in rete privata locale, mai per https o
+              // loopback.
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _serverUrlController,
+                builder: (context, value, child) {
+                  if (!isLanHttpServerUrl(value.text)) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: _buildLanHttpWarning(theme, l10n),
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -678,6 +778,24 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                             );
                             return;
                           }
+
+                          // http in rete locale: conferma esplicita
+                          // prima di inviare le credenziali in chiaro.
+                          // Solo se l'URL è altrimenti valido, così un
+                          // URL sbagliato mostra subito il suo errore.
+                          var lanHttp = false;
+                          try {
+                            lanHttp = isLanHttpServerUrl(
+                              cleanServerUrl(serverUrl),
+                            );
+                          } on ServerUrlException {
+                            lanHttp = false;
+                          }
+                          if (lanHttp &&
+                              !await _confirmLanHttpConnection(l10n)) {
+                            return;
+                          }
+                          if (!context.mounted) return;
 
                           var cancelledByUser = false;
                           final success = await ref

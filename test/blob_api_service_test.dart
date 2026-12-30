@@ -286,7 +286,7 @@ void main() {
     );
   });
 
-  test('http in chiaro verso host non loopback è rifiutato', () async {
+  test('http in chiaro verso host pubblico è rifiutato', () async {
     final api = BlobApiService(MockClient((_) async => _json(200, {})));
     await expectLater(
       api.getConfig(baseUrl: 'http://notes.example.com', token: 't'),
