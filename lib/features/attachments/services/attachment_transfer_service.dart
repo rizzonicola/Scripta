@@ -71,6 +71,37 @@ typedef AuthorizedCall = Future<T> Function<T>(
   Future<T> Function(String baseUrl, String token) request,
 );
 
+/// Trasferimento blob WebDAV fallito, già classificato dal provider di
+/// sync (che conosce la tassonomia WebDAV): il transfer service decide
+/// solo coda/stato UI, mai dettagli del protocollo.
+class WebDavTransferFailure implements Exception {
+  const WebDavTransferFailure(
+    this.error, {
+    this.permanent = false,
+    this.quota = false,
+    this.authentication = false,
+  });
+
+  final TransferError error;
+
+  /// 413/validazione: riga rifiutata, non riprovare da soli.
+  final bool permanent;
+
+  /// 507: pausa upload e stato quota, come il backend.
+  final bool quota;
+
+  /// 401/403: stop senza retry automatici, credenziali conservate.
+  final bool authentication;
+
+  @override
+  String toString() => 'WebDavTransferFailure(${error.name})';
+}
+
+typedef WebDavBlobTransfer = Future<void> Function(
+  AttachmentRow row,
+  void Function(int done, int total) onProgress,
+);
+
 // Segnali interni di controllo del flusso di upload/download.
 abstract class _Signal implements Exception {
   const _Signal();
@@ -121,8 +152,12 @@ class AttachmentTransferService {
     this._onChanged,
     this._onUploaded,
     this._onQuotaExceeded,
+    bool Function()? isWebDavTransport,
+    this._webdavUpload,
+    this._webdavDownload,
     Future<void> Function(Duration)? delay,
-  }) : _delay = delay ?? Future<void>.delayed;
+  }) : _isWebDavTransport = isWebDavTransport ?? (() => false),
+       _delay = delay ?? Future<void>.delayed;
 
   final AttachmentsDao _dao;
   final AttachmentStore _store;
@@ -133,6 +168,9 @@ class AttachmentTransferService {
   final void Function()? _onChanged;
   final void Function()? _onUploaded;
   final void Function()? _onQuotaExceeded;
+  final bool Function() _isWebDavTransport;
+  final WebDavBlobTransfer? _webdavUpload;
+  final WebDavBlobTransfer? _webdavDownload;
   final Future<void> Function(Duration) _delay;
 
   static const int _maxChunkAttempts = 5;
@@ -282,7 +320,172 @@ class AttachmentTransferService {
   Future<void> _pumpOnce() async {
     if (!_canTransfer()) return;
     final gen = _generation;
+    if (_isWebDavTransport()) {
+      await Future.wait<void>([
+        _runWebDavUploads(gen),
+        _runWebDavDownloads(gen),
+      ]);
+      return;
+    }
     await Future.wait<void>([_runUploads(gen), _runDownloads(gen)]);
+  }
+
+  // ---- trasporto WebDAV ---------------------------------------------------
+  // Stessa coda/stato del backend, byte mossi dall'adattatore WebDAV in
+  // streaming: metadati pubblicati solo dopo il blob (onUploaded ->
+  // sync), download placeholder secondo la stessa policy auto/manuale.
+
+  Future<void> _runWebDavUploads(int gen) async {
+    final upload = _webdavUpload;
+    if (upload == null) return;
+    final paused = _quotaPausedAt;
+    if (paused != null &&
+        DateTime.now().difference(paused) < _quotaPauseDuration) {
+      return;
+    }
+    List<AttachmentRow> pending;
+    try {
+      pending = await _dao.getPendingUploads();
+    } catch (e) {
+      debugPrint(
+        'AttachmentTransferService: lettura upload WebDAV fallita '
+        '(${e.runtimeType})',
+      );
+      return;
+    }
+    for (final row in pending) {
+      if (_disposed || gen != _generation) return;
+      final job = _Job(gen);
+      _jobs[row.id] = job;
+      try {
+        await upload(row, (done, total) {
+          _check(job);
+          _emit(row.id, done, total, TransferDirection.upload);
+        });
+        _check(job);
+        await _dao.markUploaded(row.id);
+        _clearProgress(row.id);
+        _onChanged?.call();
+        _onUploaded?.call();
+      } on _Cancelled {
+        _clearProgress(row.id);
+      } on WebDavTransferFailure catch (e) {
+        _emitError(row.id, row.sizeBytes, TransferDirection.upload, e.error);
+        if (e.permanent && gen == _generation) {
+          await _dao.markRejected(row.id);
+          _onChanged?.call();
+        }
+        if (e.quota) {
+          _quotaPausedAt = DateTime.now();
+          _onQuotaExceeded?.call();
+          return;
+        }
+        if (e.authentication) return;
+      } catch (e) {
+        debugPrint(
+          'AttachmentTransferService: upload WebDAV interrotto '
+          '(${e.runtimeType})',
+        );
+        _emitError(
+          row.id,
+          row.sizeBytes,
+          TransferDirection.upload,
+          TransferError.network,
+        );
+      } finally {
+        _jobs.remove(row.id);
+      }
+    }
+  }
+
+  Future<void> _runWebDavDownloads(int gen) async {
+    final download = _webdavDownload;
+    if (download == null) return;
+    final ids = await _collectDownloadIds();
+    if (ids.isEmpty) return;
+    final queue = List<String>.of(ids);
+    Future<void> worker() async {
+      while (queue.isNotEmpty) {
+        if (_disposed || gen != _generation) return;
+        final id = queue.removeAt(0);
+        _downloadQueue.remove(id);
+        await _downloadOneWebDav(id, gen, download);
+      }
+    }
+
+    await Future.wait<void>([
+      for (var i = 0; i < _maxParallelDownloads; i++) worker(),
+    ]);
+  }
+
+  Future<void> _downloadOneWebDav(
+    String id,
+    int gen,
+    WebDavBlobTransfer download,
+  ) async {
+    if (_jobs.containsKey(id)) return;
+    final row = await _dao.getById(id);
+    if (row == null || row.isDeleted) return;
+    if (!isValidSha256(row.sha256) ||
+        !isValidAttachmentSize(row.sizeBytes) ||
+        !attachmentKindMimeCoherent(row.kind, row.mime)) {
+      _failedThisSession.add(id);
+      _emitError(
+        id,
+        row.sizeBytes > 0 ? row.sizeBytes : 0,
+        TransferDirection.download,
+        TransferError.corrupted,
+      );
+      _onChanged?.call();
+      return;
+    }
+    if (await _store.exists(row.sha256) &&
+        await _store.length(row.sha256) == row.sizeBytes &&
+        await _store.sniffStoredMime(row.sha256) == row.mime) {
+      _clearProgress(id);
+      return;
+    }
+    if (!_downloadingShas.add(row.sha256)) return;
+    final job = _Job(gen);
+    _jobs[id] = job;
+    try {
+      await download(row, (done, total) {
+        _check(job);
+        _emit(id, done, total, TransferDirection.download);
+      });
+      _check(job);
+      _clearProgress(id);
+      _onChanged?.call();
+    } on _Cancelled {
+      _clearProgress(id);
+    } on WebDavTransferFailure catch (e) {
+      if (e.permanent ||
+          e.authentication ||
+          e.error == TransferError.missingOnServer ||
+          e.error == TransferError.corrupted) {
+        _failedThisSession.add(id);
+      } else {
+        _downloadFailedAt[id] = DateTime.now();
+      }
+      _emitError(id, row.sizeBytes, TransferDirection.download, e.error);
+      _onChanged?.call();
+    } catch (e) {
+      debugPrint(
+        'AttachmentTransferService: download WebDAV fallito '
+        '(${e.runtimeType})',
+      );
+      _downloadFailedAt[id] = DateTime.now();
+      _emitError(
+        id,
+        row.sizeBytes,
+        TransferDirection.download,
+        TransferError.network,
+      );
+      _onChanged?.call();
+    } finally {
+      _downloadingShas.remove(row.sha256);
+      _jobs.remove(id);
+    }
   }
 
   // ---- upload -------------------------------------------------------------

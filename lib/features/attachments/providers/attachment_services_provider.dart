@@ -28,6 +28,26 @@ class AttachmentSyncBridge {
   /// Il server ha risposto `quota_exceeded` durante un trasferimento.
   void Function()? onQuotaExceeded;
 
+  /// Trasporto attivo WebDAV: il transfer service usa i callback sotto
+  /// invece delle rotte blob del backend (stessa coda, stesso store).
+  bool Function()? isWebDavTransport;
+
+  /// Upload streaming di un blob sulla cartella WebDAV. Lancia
+  /// [WebDavTransferFailure] con la classificazione per la UI.
+  Future<void> Function(
+    AttachmentRow row,
+    void Function(int done, int total) onProgress,
+  )?
+  webdavUpload;
+
+  /// Download streaming di un blob dalla cartella WebDAV nello store,
+  /// con verifica hash lato adattatore.
+  Future<void> Function(
+    AttachmentRow row,
+    void Function(int done, int total) onProgress,
+  )?
+  webdavDownload;
+
   /// Incrementato quando la tabella `attachments` o lo store cambiano senza
   /// passare da `AttachmentsNotifier` (sync, cascata cartelle, download
   /// completati): `AttachmentsNotifier` si ricarica dal DB.
@@ -93,6 +113,21 @@ final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
     onChanged: bridge.notifyChanged,
     onUploaded: () => bridge.onUploaded?.call(),
     onQuotaExceeded: () => bridge.onQuotaExceeded?.call(),
+    isWebDavTransport: () => bridge.isWebDavTransport?.call() ?? false,
+    webdavUpload: (row, onProgress) {
+      final upload = bridge.webdavUpload;
+      if (upload == null) {
+        throw const WebDavTransferFailure(TransferError.network);
+      }
+      return upload(row, onProgress);
+    },
+    webdavDownload: (row, onProgress) {
+      final download = bridge.webdavDownload;
+      if (download == null) {
+        throw const WebDavTransferFailure(TransferError.network);
+      }
+      return download(row, onProgress);
+    },
   );
   ref.onDispose(service.dispose);
   return service;

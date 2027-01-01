@@ -472,8 +472,9 @@ class WebDavSyncRunner {
                       hooks.onAttachmentProgress!(row.id, done, total),
           );
           uploadedAttachmentIds.add(upload.entityId);
-          if (remainingQuota != null)
+          if (remainingQuota != null) {
             remainingQuota = remainingQuota! - upload.sizeBytes;
+          }
         } on WebDavException catch (e) {
           if (e.kind == WebDavErrorKind.authentication ||
               e.kind == WebDavErrorKind.forbidden ||
@@ -630,9 +631,7 @@ class WebDavSyncRunner {
     final fingerprintPaths = <String>{
       ...currentPlan.baseFileFingerprintsPendingUpload,
       for (final id in uploadedAttachmentIds)
-        if (attachmentRemotePath(id, local.attachmentsById[id]?.mime ?? '')
-            case final path?)
-          path,
+        ?attachmentRemotePath(id, local.attachmentsById[id]?.mime ?? ''),
       for (final u in noteUploads) u.path ?? webDavNoteRemotePath(u.entityId),
     };
     final fingerprints = <String, WebDavRemoteFileFingerprint>{};
@@ -941,12 +940,11 @@ class WebDavSyncRunner {
         rethrow;
       }
     }
-    var preconditions = previous?.preconditionsSupported;
-    if (preconditions == null) {
-      // Test reale una volta (§10); su server in sola lettura fallisce
-      // con forbidden e il giro si ferma con errore chiaro.
-      preconditions = await client.verifyPreconditions();
-    }
+    // Test reale una volta (§10); su server in sola lettura fallisce
+    // con forbidden e il giro si ferma con errore chiaro.
+    final preconditions =
+        previous?.preconditionsSupported ??
+        await client.verifyPreconditions();
     return WebDavServerCapabilities(
       preconditionsSupported: preconditions,
       quotaUsedBytes: quotaUsed,
