@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:scripta/core/database/sync_meta_dao.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
 import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
@@ -42,6 +43,65 @@ class _MemorySecureStorage extends SecureStorageService {
 
   @override
   Future<void> saveSession(StoredSession session) async {}
+
+  @override
+  Future<StoredWebDavCredentials?> getWebDavCredentials() async => null;
+
+  @override
+  Future<void> clearWebDavCredentials() async {}
+}
+
+/// sync_meta in memoria: l'init del notifier legge il trasporto
+/// persistito dal DAO; senza questo toccherebbe il database reale.
+class _MemorySyncMetaDao extends SyncMetaDao {
+  final _values = <String, String>{};
+
+  @override
+  Future<bool> hasFreshLibraryMarker() async => true;
+
+  @override
+  Future<int> getSyncCursor() async => 0;
+
+  @override
+  Future<void> setSyncCursor(int millis) async {}
+
+  @override
+  Future<String?> getAccountIdentity() async => null;
+
+  @override
+  Future<void> setAccountIdentity(String identity) async {}
+
+  @override
+  Future<String?> getMetaValue(String key, {dynamic executor}) async =>
+      _values[key];
+
+  @override
+  Future<void> setMetaValue(
+    String key,
+    String value, {
+    dynamic executor,
+  }) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> deleteMetaValue(String key, {dynamic executor}) async {
+    _values.remove(key);
+  }
+
+  @override
+  Future<int> deleteMetaByPrefix(String prefix, {dynamic executor}) async {
+    final keys = _values.keys.where((k) => k.startsWith(prefix)).toList();
+    for (final k in keys) {
+      _values.remove(k);
+    }
+    return keys.length;
+  }
+
+  @override
+  Future<void> clearSyncState({required String accountIdentity}) async {
+    _values.clear();
+  }
 }
 
 const _warningTitle = 'Unencrypted connection on the local network or VPN';
@@ -83,6 +143,14 @@ Future<ProviderContainer> _pumpSection(
             }
             return http.Response('not found', 404);
           }),
+        ),
+      ),
+      syncProvider.overrideWith(
+        (ref) => SyncNotifier(
+          ref,
+          ref.read(syncApiServiceProvider),
+          ref.read(secureStorageProvider),
+          syncMetaDao: _MemorySyncMetaDao(),
         ),
       ),
     ],

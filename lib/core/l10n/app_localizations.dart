@@ -621,13 +621,13 @@ abstract class AppLocalizations {
   /// No description provided for @accountServerSection.
   ///
   /// In en, this message translates to:
-  /// **'ACCOUNT & SERVER BACKEND'**
+  /// **'SYNCHRONIZATION'**
   String get accountServerSection;
 
   /// No description provided for @syncTogglesSection.
   ///
   /// In en, this message translates to:
-  /// **'SYNC TOGGLES (SYNCHRONIZATION TRIGGERS)'**
+  /// **'SYNC TRIGGERS'**
   String get syncTogglesSection;
 
   /// No description provided for @manualSync.
@@ -663,13 +663,13 @@ abstract class AppLocalizations {
   /// No description provided for @syncOnAppLifecycle.
   ///
   /// In en, this message translates to:
-  /// **'On Close / Background (App Lifecycle)'**
+  /// **'On Close / Background'**
   String get syncOnAppLifecycle;
 
   /// No description provided for @syncOnAppLifecycleDesc.
   ///
   /// In en, this message translates to:
-  /// **'Send changes to server when app is paused, backgrounded, or closed'**
+  /// **'Sync changes when the app is paused, backgrounded, or closed'**
   String get syncOnAppLifecycleDesc;
 
   /// No description provided for @syncOnNoteSwitch.
@@ -833,6 +833,402 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Disconnect'**
   String get disconnect;
+
+  /// No description provided for @notConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
+  String get notConnected;
+
+  /// No description provided for @transportBackend.
+  ///
+  /// In en, this message translates to:
+  /// **'Scripta Server'**
+  String get transportBackend;
+
+  /// No description provided for @transportWebDav.
+  ///
+  /// In en, this message translates to:
+  /// **'WebDAV'**
+  String get transportWebDav;
+
+  /// No description provided for @transportBackendDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Your dedicated Scripta server'**
+  String get transportBackendDesc;
+
+  /// No description provided for @transportWebDavDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Nextcloud or another cloud of yours (WebDAV)'**
+  String get transportWebDavDesc;
+
+  /// No description provided for @transportBackendChip.
+  ///
+  /// In en, this message translates to:
+  /// **'SCRIPTA SERVER'**
+  String get transportBackendChip;
+
+  /// No description provided for @transportWebDavChip.
+  ///
+  /// In en, this message translates to:
+  /// **'WEBDAV'**
+  String get transportWebDavChip;
+
+  /// No description provided for @betaChip.
+  ///
+  /// In en, this message translates to:
+  /// **'BETA'**
+  String get betaChip;
+
+  /// No description provided for @cloudAddressLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Your cloud address'**
+  String get cloudAddressLabel;
+
+  /// No description provided for @cloudAddressHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste your Nextcloud address: we handle the rest.'**
+  String get cloudAddressHelper;
+
+  /// No description provided for @appPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'App password'**
+  String get appPasswordLabel;
+
+  /// No description provided for @appPasswordHelpTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'How to create an app password'**
+  String get appPasswordHelpTitle;
+
+  /// No description provided for @appPasswordHelpSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'On Nextcloud: Settings → Personal → Security → Devices & sessions, then create a new app password and paste it here.\n• With two-factor authentication, your main password is rejected: an app password is required.\n• If the app password is shown in groups separated by spaces, paste it as is: spaces are removed automatically.\n• On other WebDAV clouds, create a dedicated app password or sub-account if available.'**
+  String get appPasswordHelpSteps;
+
+  /// No description provided for @webdavAdvancedOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced options'**
+  String get webdavAdvancedOptions;
+
+  /// No description provided for @webdavFolderLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder name'**
+  String get webdavFolderLabel;
+
+  /// No description provided for @webdavFolderHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Dedicated folder for Scripta notes in your cloud.'**
+  String get webdavFolderHelper;
+
+  /// No description provided for @webdavConnectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect and sync'**
+  String get webdavConnectAction;
+
+  /// No description provided for @webdavCheckingPhase.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting and checking the folder…'**
+  String get webdavCheckingPhase;
+
+  /// No description provided for @webdavSyncingPhase.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing…'**
+  String get webdavSyncingPhase;
+
+  /// No description provided for @webdavPlainNotesNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Notes are stored unencrypted in your cloud folder'**
+  String get webdavPlainNotesNotice;
+
+  /// No description provided for @webdavDisconnectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect WebDAV?'**
+  String get webdavDisconnectTitle;
+
+  /// No description provided for @webdavDisconnectMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your notes stay untouched on this device and in your cloud folder. Scripta only forgets the credentials for this connection.'**
+  String get webdavDisconnectMessage;
+
+  /// No description provided for @webdavLanHttpWarningTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unencrypted connection on the local network or VPN'**
+  String get webdavLanHttpWarningTitle;
+
+  /// No description provided for @webdavLanHttpWarningMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This cloud is reached over http:// on your local network or VPN: your app password and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust, and use a dedicated app password you can revoke.'**
+  String get webdavLanHttpWarningMessage;
+
+  /// No description provided for @webdavCredentialConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Send credentials to this host?'**
+  String get webdavCredentialConfirmTitle;
+
+  /// No description provided for @webdavCredentialConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your username and app password will be sent only to {host}, for the “{folder}” folder. Use a dedicated app password for Scripta, so you can revoke it at any time without changing your main password.'**
+  String webdavCredentialConfirmMessage(String host, String folder);
+
+  /// No description provided for @webdavSendCredentialsAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Send and check'**
+  String get webdavSendCredentialsAction;
+
+  /// No description provided for @webdavPreviewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'First sync preview'**
+  String get webdavPreviewTitle;
+
+  /// No description provided for @webdavPreviewCounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Notes on this device: {local}. Notes already in the cloud folder: {remote}. They will be merged: nothing is overwritten silently.'**
+  String webdavPreviewCounts(int local, int remote);
+
+  /// No description provided for @webdavPreviewRemoteEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'The cloud folder is empty: {local} notes from this device will be uploaded.'**
+  String webdavPreviewRemoteEmpty(int local);
+
+  /// No description provided for @webdavPreviewUnknownFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder also contains files that are not Scripta notes. A dedicated folder is recommended; those files will be left untouched.'**
+  String get webdavPreviewUnknownFiles;
+
+  /// No description provided for @webdavPreviewVaultMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'This folder belongs to a different Scripta library. Connecting may require replacing the local library: you will be asked to confirm before anything is deleted.'**
+  String get webdavPreviewVaultMismatch;
+
+  /// No description provided for @webdavPreviewAccountSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a different account or cloud than the one used before on this device. You will be asked to confirm before any local data is deleted.'**
+  String get webdavPreviewAccountSwitch;
+
+  /// No description provided for @webdavPreviewMemoryOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials cannot be stored securely on this device: they will be kept in memory only and you will need to enter them again after restarting the app.'**
+  String get webdavPreviewMemoryOnly;
+
+  /// No description provided for @webdavConnectedSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'WebDAV connected: synchronization completed.'**
+  String get webdavConnectedSuccess;
+
+  /// No description provided for @showPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Show password'**
+  String get showPassword;
+
+  /// No description provided for @hidePassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide password'**
+  String get hidePassword;
+
+  /// No description provided for @webdav_error_invalidConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid WebDAV configuration: check address, username and folder.'**
+  String get webdav_error_invalidConfig;
+
+  /// No description provided for @webdav_error_authentication.
+  ///
+  /// In en, this message translates to:
+  /// **'WebDAV credentials rejected: check username and app password. With two-factor authentication an app password is required.'**
+  String get webdav_error_authentication;
+
+  /// No description provided for @webdav_error_forbidden.
+  ///
+  /// In en, this message translates to:
+  /// **'WebDAV access denied: insufficient permissions or read-only folder.'**
+  String get webdav_error_forbidden;
+
+  /// No description provided for @webdav_error_notFound.
+  ///
+  /// In en, this message translates to:
+  /// **'WebDAV folder not found: check address and folder.'**
+  String get webdav_error_notFound;
+
+  /// No description provided for @webdav_error_notWebDav.
+  ///
+  /// In en, this message translates to:
+  /// **'The server does not seem to offer WebDAV at this address.'**
+  String get webdav_error_notWebDav;
+
+  /// No description provided for @webdav_error_parentMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Incomplete WebDAV path: a parent folder is missing.'**
+  String get webdav_error_parentMissing;
+
+  /// No description provided for @webdav_error_preconditionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: the remote library changed during the round, try again.'**
+  String get webdav_error_preconditionFailed;
+
+  /// No description provided for @webdav_error_locked.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: resource locked by the server, try again shortly.'**
+  String get webdav_error_locked;
+
+  /// No description provided for @webdav_error_tooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'A file is too large for the WebDAV server.'**
+  String get webdav_error_tooLarge;
+
+  /// No description provided for @webdav_error_rateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: request limit reached, try again shortly.'**
+  String get webdav_error_rateLimited;
+
+  /// No description provided for @webdav_error_quotaExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: storage space exhausted in the cloud folder.'**
+  String get webdav_error_quotaExceeded;
+
+  /// No description provided for @webdav_error_redirect.
+  ///
+  /// In en, this message translates to:
+  /// **'The WebDAV address changed (redirect): reconfigure the connection with the new address.'**
+  String get webdav_error_redirect;
+
+  /// No description provided for @webdav_error_serverError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: server temporarily busy.'**
+  String get webdav_error_serverError;
+
+  /// No description provided for @webdav_error_httpError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: WebDAV server error.'**
+  String get webdav_error_httpError;
+
+  /// No description provided for @webdav_error_network.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: server unreachable.'**
+  String get webdav_error_network;
+
+  /// No description provided for @webdav_error_tls.
+  ///
+  /// In en, this message translates to:
+  /// **'Secure connection failed: server certificate invalid or unverifiable.'**
+  String get webdav_error_tls;
+
+  /// No description provided for @webdav_error_digestOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'The server only offers Digest authentication, which is not supported: Basic with an app password is required.'**
+  String get webdav_error_digestOnly;
+
+  /// No description provided for @webdav_error_localError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: local error while transferring a file.'**
+  String get webdav_error_localError;
+
+  /// No description provided for @webdav_error_timeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: timed out while connecting to the server.'**
+  String get webdav_error_timeout;
+
+  /// No description provided for @webdav_error_invalidResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: invalid server response.'**
+  String get webdav_error_invalidResponse;
+
+  /// No description provided for @webdav_error_unsupportedFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote library uses a newer format: update Scripta to sync it.'**
+  String get webdav_error_unsupportedFormat;
+
+  /// No description provided for @webdav_error_checksumMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: remote data corrupted or incomplete. Local data kept.'**
+  String get webdav_error_checksumMismatch;
+
+  /// No description provided for @webdav_error_validation.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: invalid remote data. Local data kept.'**
+  String get webdav_error_validation;
+
+  /// No description provided for @webdav_error_internal.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: internal error.'**
+  String get webdav_error_internal;
+
+  /// No description provided for @webdav_connect_error_manifestMissingWithFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: the folder contains files but the Scripta manifest is missing. Local data kept.'**
+  String get webdav_connect_error_manifestMissingWithFiles;
+
+  /// No description provided for @webdav_connect_error_manifestUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: remote manifest unreadable. Local data kept.'**
+  String get webdav_connect_error_manifestUnreadable;
+
+  /// No description provided for @webdav_connect_error_vaultMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: the folder contains a different library than this device.'**
+  String get webdav_connect_error_vaultMismatch;
+
+  /// No description provided for @webdav_connect_error_confirmationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection cancelled: confirmation required.'**
+  String get webdav_connect_error_confirmationRequired;
+
+  /// No description provided for @webdav_connect_error_accountSwitchConfirmationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection cancelled: local data kept.'**
+  String get webdav_connect_error_accountSwitchConfirmationRequired;
 
   /// No description provided for @logoutAllDevices.
   ///

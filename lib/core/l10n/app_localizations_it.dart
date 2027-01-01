@@ -285,10 +285,10 @@ class AppLocalizationsIt extends AppLocalizations {
       'Sei sicuro di voler eliminare questa nota? L\'azione è irreversibile.';
 
   @override
-  String get accountServerSection => 'ACCOUNT & SERVER BACKEND';
+  String get accountServerSection => 'SINCRONIZZAZIONE';
 
   @override
-  String get syncTogglesSection => 'TRIGGER DI SINCRONIZZAZIONE (SYNC TOGGLES)';
+  String get syncTogglesSection => 'TRIGGER DI SINCRONIZZAZIONE';
 
   @override
   String get manualSync => 'Sincronizzazione Manuale';
@@ -301,18 +301,18 @@ class AppLocalizationsIt extends AppLocalizations {
   String get syncNow => 'Sincronizza Ora';
 
   @override
-  String get syncOnAppLaunch => 'All\'avvio dell\'app (App Launch)';
+  String get syncOnAppLaunch => 'All\'avvio dell\'app';
 
   @override
   String get syncOnAppLaunchDesc =>
       'Scarica le note più recenti e le preferenze quando apri l\'app';
 
   @override
-  String get syncOnAppLifecycle => 'Alla chiusura / background (App Lifecycle)';
+  String get syncOnAppLifecycle => 'Alla chiusura / background';
 
   @override
   String get syncOnAppLifecycleDesc =>
-      'Invia le modifiche al server quando l\'app va in pausa o viene chiusa';
+      'Sincronizza le modifiche quando l\'app va in pausa, in background o viene chiusa';
 
   @override
   String get syncOnNoteSwitch => 'Alla chiusura editor / cambio nota';
@@ -404,6 +404,252 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get disconnect => 'Disconnetti';
+
+  @override
+  String get notConnected => 'Non connesso';
+
+  @override
+  String get transportBackend => 'Server Scripta';
+
+  @override
+  String get transportWebDav => 'WebDAV';
+
+  @override
+  String get transportBackendDesc => 'Il tuo server Scripta dedicato';
+
+  @override
+  String get transportWebDavDesc => 'Nextcloud o un altro cloud tuo (WebDAV)';
+
+  @override
+  String get transportBackendChip => 'SERVER SCRIPTA';
+
+  @override
+  String get transportWebDavChip => 'WEBDAV';
+
+  @override
+  String get betaChip => 'BETA';
+
+  @override
+  String get cloudAddressLabel => 'Indirizzo del tuo cloud';
+
+  @override
+  String get cloudAddressHelper =>
+      'Incolla l\'indirizzo del tuo Nextcloud: pensiamo noi al resto.';
+
+  @override
+  String get appPasswordLabel => 'Password app';
+
+  @override
+  String get appPasswordHelpTitle => 'Come creare una password app';
+
+  @override
+  String get appPasswordHelpSteps =>
+      'Su Nextcloud: Impostazioni → Personale → Sicurezza → Dispositivi e sessioni, poi crea una nuova password app e incollala qui.\n• Con l\'autenticazione a due fattori la password principale viene rifiutata: serve una password app.\n• Se la password app è mostrata a gruppi separati da spazi, incollala così com\'è: gli spazi vengono rimossi automaticamente.\n• Su altri cloud WebDAV, crea una password app dedicata o un sotto-account se disponibili.';
+
+  @override
+  String get webdavAdvancedOptions => 'Opzioni avanzate';
+
+  @override
+  String get webdavFolderLabel => 'Nome cartella';
+
+  @override
+  String get webdavFolderHelper =>
+      'Cartella dedicata alle note Scripta nel tuo cloud.';
+
+  @override
+  String get webdavConnectAction => 'Collega e sincronizza';
+
+  @override
+  String get webdavCheckingPhase => 'Connessione e verifica della cartella…';
+
+  @override
+  String get webdavSyncingPhase => 'Sincronizzazione…';
+
+  @override
+  String get webdavPlainNotesNotice =>
+      'Le note sono in chiaro nella tua cartella cloud';
+
+  @override
+  String get webdavDisconnectTitle => 'Disconnettere WebDAV?';
+
+  @override
+  String get webdavDisconnectMessage =>
+      'Le note restano intatte su questo dispositivo e nella tua cartella cloud. Scripta dimentica solo le credenziali di questa connessione.';
+
+  @override
+  String get webdavLanHttpWarningTitle =>
+      'Connessione non cifrata sulla rete locale o VPN';
+
+  @override
+  String get webdavLanHttpWarningMessage =>
+      'Questo cloud viene raggiunto in http:// sulla rete locale o VPN: password app e note viaggiano non cifrate e possono essere lette da chiunque sulla stessa rete. Continua solo su una rete fidata e usa una password app dedicata, revocabile in qualsiasi momento.';
+
+  @override
+  String get webdavCredentialConfirmTitle =>
+      'Inviare le credenziali a questo host?';
+
+  @override
+  String webdavCredentialConfirmMessage(String host, String folder) {
+    return 'Username e password app verranno inviati solo a $host, per la cartella «$folder». Usa una password app dedicata a Scripta, così puoi revocarla in qualsiasi momento senza cambiare la password principale.';
+  }
+
+  @override
+  String get webdavSendCredentialsAction => 'Invia e verifica';
+
+  @override
+  String get webdavPreviewTitle => 'Anteprima prima sincronizzazione';
+
+  @override
+  String webdavPreviewCounts(int local, int remote) {
+    return 'Note su questo dispositivo: $local. Note già nella cartella cloud: $remote. Verranno unite: niente viene sovrascritto in silenzio.';
+  }
+
+  @override
+  String webdavPreviewRemoteEmpty(int local) {
+    return 'La cartella cloud è vuota: verranno caricate $local note da questo dispositivo.';
+  }
+
+  @override
+  String get webdavPreviewUnknownFiles =>
+      'La cartella contiene anche file che non sono note Scripta. È consigliata una cartella dedicata; quei file non verranno toccati.';
+
+  @override
+  String get webdavPreviewVaultMismatch =>
+      'Questa cartella appartiene a una libreria Scripta diversa. Il collegamento potrebbe richiedere la sostituzione della libreria locale: ti verrà chiesta conferma prima di qualsiasi eliminazione.';
+
+  @override
+  String get webdavPreviewAccountSwitch =>
+      'È un account o un cloud diverso da quello usato in precedenza su questo dispositivo. Ti verrà chiesta conferma prima di eliminare qualsiasi dato locale.';
+
+  @override
+  String get webdavPreviewMemoryOnly =>
+      'Le credenziali non possono essere salvate in modo sicuro su questo dispositivo: resteranno solo in memoria e dovrai reinserirle dopo il riavvio dell\'app.';
+
+  @override
+  String get webdavConnectedSuccess =>
+      'WebDAV collegato: sincronizzazione completata.';
+
+  @override
+  String get showPassword => 'Mostra password';
+
+  @override
+  String get hidePassword => 'Nascondi password';
+
+  @override
+  String get webdav_error_invalidConfig =>
+      'Configurazione WebDAV non valida: controlla indirizzo, username e cartella.';
+
+  @override
+  String get webdav_error_authentication =>
+      'Credenziali WebDAV rifiutate: controlla username e password app. Con la verifica in due passaggi serve una password app.';
+
+  @override
+  String get webdav_error_forbidden =>
+      'Accesso WebDAV negato: permessi insufficienti o cartella in sola lettura.';
+
+  @override
+  String get webdav_error_notFound =>
+      'Cartella WebDAV non trovata: controlla indirizzo e cartella.';
+
+  @override
+  String get webdav_error_notWebDav =>
+      'Il server non sembra offrire WebDAV a questo indirizzo.';
+
+  @override
+  String get webdav_error_parentMissing =>
+      'Percorso WebDAV incompleto: manca una cartella genitore.';
+
+  @override
+  String get webdav_error_preconditionFailed =>
+      'Sincronizzazione non riuscita: la libreria remota è cambiata durante il giro, riprova.';
+
+  @override
+  String get webdav_error_locked =>
+      'Sincronizzazione non riuscita: risorsa bloccata dal server, riprova tra poco.';
+
+  @override
+  String get webdav_error_tooLarge =>
+      'Un file è troppo grande per il server WebDAV.';
+
+  @override
+  String get webdav_error_rateLimited =>
+      'Sincronizzazione non riuscita: limite di richieste raggiunto, riprova tra poco.';
+
+  @override
+  String get webdav_error_quotaExceeded =>
+      'Sincronizzazione sospesa: spazio di archiviazione esaurito nella cartella cloud.';
+
+  @override
+  String get webdav_error_redirect =>
+      'L\'indirizzo WebDAV è cambiato (redirect): riconfigura il collegamento con il nuovo indirizzo.';
+
+  @override
+  String get webdav_error_serverError =>
+      'Sincronizzazione non riuscita: server temporaneamente occupato.';
+
+  @override
+  String get webdav_error_httpError =>
+      'Sincronizzazione non riuscita: errore del server WebDAV.';
+
+  @override
+  String get webdav_error_network =>
+      'Sincronizzazione non riuscita: server non raggiungibile.';
+
+  @override
+  String get webdav_error_tls =>
+      'Connessione sicura non riuscita: certificato del server non valido o non verificabile.';
+
+  @override
+  String get webdav_error_digestOnly =>
+      'Il server offre solo autenticazione Digest, non supportata: serve Basic con password app.';
+
+  @override
+  String get webdav_error_localError =>
+      'Sincronizzazione non riuscita: errore locale durante il trasferimento di un file.';
+
+  @override
+  String get webdav_error_timeout =>
+      'Sincronizzazione non riuscita: tempo scaduto durante la connessione al server.';
+
+  @override
+  String get webdav_error_invalidResponse =>
+      'Sincronizzazione non riuscita: risposta del server non valida.';
+
+  @override
+  String get webdav_error_unsupportedFormat =>
+      'La libreria remota usa un formato più recente: aggiorna Scripta per sincronizzarla.';
+
+  @override
+  String get webdav_error_checksumMismatch =>
+      'Sincronizzazione sospesa: dati remoti corrotti o incompleti. Dati locali conservati.';
+
+  @override
+  String get webdav_error_validation =>
+      'Sincronizzazione sospesa: dati remoti non validi. Dati locali conservati.';
+
+  @override
+  String get webdav_error_internal =>
+      'Sincronizzazione non riuscita: errore interno.';
+
+  @override
+  String get webdav_connect_error_manifestMissingWithFiles =>
+      'Sincronizzazione sospesa: nella cartella ci sono file ma manca il manifest Scripta. Dati locali conservati.';
+
+  @override
+  String get webdav_connect_error_manifestUnreadable =>
+      'Sincronizzazione sospesa: manifest remoto illeggibile. Dati locali conservati.';
+
+  @override
+  String get webdav_connect_error_vaultMismatch =>
+      'Sincronizzazione sospesa: la cartella contiene una libreria diversa da quella di questo dispositivo.';
+
+  @override
+  String get webdav_connect_error_confirmationRequired =>
+      'Collegamento annullato: conferma richiesta.';
+
+  @override
+  String get webdav_connect_error_accountSwitchConfirmationRequired =>
+      'Collegamento annullato: dati locali conservati.';
 
   @override
   String get logoutAllDevices => 'Esci da tutti i dispositivi';
