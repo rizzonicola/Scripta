@@ -82,6 +82,117 @@ class StoredSession {
   }
 }
 
+/// Credenziali WebDAV così come salvate nello storage sicuro: URL DAV
+/// completo (già canonicalizzato in configurazione), username, password app
+/// e cartella dedicata. Come la sessione backend viene scritta con UNA sola
+/// operazione ([SecureStorageService.saveWebDavCredentials]): non esiste una
+/// finestra in cui la password di un account resta abbinata all'URL di un
+/// altro. La password app dà accesso a tutti i file dell'account
+/// Nextcloud/ownCloud, non solo alla cartella Scripta: è un segreto a tutti
+/// gli effetti e non finisce mai in SharedPreferences né nei log.
+class StoredWebDavCredentials {
+  const StoredWebDavCredentials({
+    required this.url,
+    required this.username,
+    required this.appPassword,
+    this.folder = defaultFolder,
+  });
+
+  static const defaultFolder = 'Scripta';
+
+  final String url;
+  final String username;
+  final String appPassword;
+
+  /// Nome (o percorso relativo) della cartella dedicata sul server.
+  final String folder;
+
+  bool get isUsable =>
+      url.trim().isNotEmpty &&
+      username.trim().isNotEmpty &&
+      appPassword.trim().isNotEmpty;
+
+  /// Identità del trasporto per segmentazione stato e policy
+  /// anti-mescolamento: URL normalizzato + username (design §9). La cartella
+  /// non ne fa parte: un cambio cartella sullo stesso account viene rilevato
+  /// dal `vault_id` nel manifest, non dall'identità.
+  String get identityKey => '${normalizeUrl(url)}|${username.trim()}';
+
+  /// Normalizzazione leggera per confronti di identità: trim, slash finali
+  /// rimossi, scheme e host minuscoli. Non valida l'URL (lo fa
+  /// `cleanServerUrl` in configurazione) e non tocca il path, che su
+  /// Nextcloud contiene lo username ed è case-sensitive.
+  static String normalizeUrl(String raw) {
+    var value = raw.trim();
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return value;
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}$port'
+        '${uri.path}';
+  }
+
+  /// Copia ripulita pronta per la scrittura: trim ovunque, cartella senza
+  /// slash ai bordi e con default se vuota. La password viene solo trimmata
+  /// ai bordi: gli spazi interni di raggruppamento Nextcloud vanno rimossi
+  /// da chi raccoglie l'input, qui non si indovina.
+  StoredWebDavCredentials normalized() {
+    var cleanFolder = folder.trim();
+    while (cleanFolder.startsWith('/')) {
+      cleanFolder = cleanFolder.substring(1);
+    }
+    while (cleanFolder.endsWith('/')) {
+      cleanFolder = cleanFolder.substring(0, cleanFolder.length - 1);
+    }
+    return StoredWebDavCredentials(
+      url: url.trim(),
+      username: username.trim(),
+      appPassword: appPassword.trim(),
+      folder: cleanFolder.isEmpty ? defaultFolder : cleanFolder,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'v': 1,
+    'url': url,
+    'username': username,
+    'app_password': appPassword,
+    'folder': folder,
+  };
+
+  static StoredWebDavCredentials? fromJsonString(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final url = decoded['url'];
+      final username = decoded['username'];
+      final appPassword = decoded['app_password'];
+      final folder = decoded['folder'];
+      if (url is! String || username is! String || appPassword is! String) {
+        return null;
+      }
+      final credentials = StoredWebDavCredentials(
+        url: url,
+        username: username,
+        appPassword: appPassword,
+        folder: folder is String ? folder : defaultFolder,
+      ).normalized();
+      return credentials.isUsable ? credentials : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Mai URL, username o password in un log: il path DAV contiene lo
+  /// username e la password è un segreto riutilizzabile.
+  @override
+  String toString() =>
+      'StoredWebDavCredentials(folder: $folder, credentials: <redacted>)';
+}
+
 /// Descrizione di una chiave logica: nome corrente, nome usato dalle versioni
 /// precedenti e regole di migrazione. Un'unica tabella evita che le liste di
 /// chiavi da migrare, ripulire o cancellare divergano tra i metodi.
@@ -135,6 +246,10 @@ class SecureStorageService {
   /// solo per leggere/migrare installazioni precedenti e per i test.
   static const _sessionKey = 'scripta_session_v1';
 
+  /// Chiave unica del bundle credenziali WebDAV (URL+username+password app+
+  /// cartella). Segreto: mai nel fallback in chiaro.
+  static const _webDavKey = 'scripta_webdav_v1';
+
   // Chiavi usate dalle versioni precedenti (nome "inkflow"): vengono lette
   // una sola volta e rimosse dopo la copia.
   static const _legacyTokenKey = 'inkflow_jwt_token';
@@ -143,6 +258,11 @@ class SecureStorageService {
   static const _legacyUsernameKey = 'inkflow_username';
   static const _legacyUserIdKey = 'inkflow_user_id';
   static const _legacySessionKey = 'inkflow_session_v1';
+  // WebDAV non esisteva nelle versioni "inkflow": la chiave legacy è un nome
+  // mai usato, presente solo perché _KeySpec lo richiede. Deve restare
+  // DIVERSA dalla corrente: con nomi uguali la migrazione cancellerebbe il
+  // bundle appena letto.
+  static const _legacyWebDavKey = 'inkflow_webdav_v1';
 
   static const _sessionKeys = _KeySpec(
     _sessionKey,
@@ -175,8 +295,18 @@ class SecureStorageService {
     fallback: true,
   );
 
+  /// Bundle WebDAV: segreto, niente fallback in chiaro, cancellato da
+  /// `clearAuth` (disconnessione/cambio trasporto non devono lasciare una
+  /// password app riutilizzabile sul dispositivo).
+  static const _webDavKeys = _KeySpec(
+    _webDavKey,
+    _legacyWebDavKey,
+    secret: true,
+  );
+
   static const _allKeys = <_KeySpec>[
     _sessionKeys,
+    _webDavKeys,
     _tokenKeys,
     _refreshTokenKeys,
     _serverUrlKeys,
@@ -588,11 +718,105 @@ class SecureStorageService {
 
   Future<String?> getUserId() => _read(_userIdKey);
 
+  /// Credenziali WebDAV tenute SOLO in memoria quando lo storage sicuro non
+  /// è scrivibile: Keychain iOS/macOS rifiutato (build non firmate) oppure
+  /// desktop senza Secret Service (Linux) / Credential Manager (Windows).
+  /// Mai persistite in chiaro: all'avvio successivo serve ricollegare.
+  StoredWebDavCredentials? _memoryOnlyWebDav;
+
+  /// Vero se le credenziali WebDAV correnti vivono solo in memoria: la UI
+  /// deve avvisare che alla chiusura dell'app andranno reinserite.
+  bool get isWebDavCredentialsMemoryOnly => _memoryOnlyWebDav != null;
+
+  /// Su desktop l'assenza del servizio segreti è una configurazione
+  /// legittima (niente gnome-keyring/kwallet), non un errore da propagare:
+  /// per il bundle WebDAV vale la stessa rete di sicurezza del fallback
+  /// iOS/macOS, cioè solo memoria. La sessione backend mantiene il suo
+  /// comportamento storico invariato.
+  bool get _webDavMemoryFallback =>
+      _fallbackEnabled || Platform.isLinux || Platform.isWindows;
+
+  /// Salva le credenziali WebDAV con UNA sola scrittura atomica. Non tocca
+  /// la sessione backend: il cambio trasporto è orchestrato dal provider
+  /// (anteprima, conferme, wipe), che chiama esplicitamente
+  /// [clearAuth]/[clearWebDavCredentials] quando la decisione è presa.
+  Future<void> saveWebDavCredentials(
+    StoredWebDavCredentials credentials,
+  ) async {
+    final clean = credentials.normalized();
+    if (!clean.isUsable) {
+      throw ArgumentError(
+        'credenziali WebDAV non valide: URL, username o password mancanti',
+      );
+    }
+    await _ensureLegacyMigration();
+    try {
+      await _storage.write(key: _webDavKey, value: jsonEncode(clean.toJson()));
+      _memoryOnlyWebDav = null;
+    } catch (e) {
+      if (!_webDavMemoryFallback) rethrow;
+      debugPrint(
+        'SecureStorage: storage sicuro non disponibile ($e): '
+        'credenziali WebDAV solo in memoria.',
+      );
+      _memoryOnlyWebDav = clean;
+      // Un vecchio bundle rimasto nello storage non deve resuscitare al
+      // prossimo avvio scavalcando queste credenziali.
+      try {
+        await _storage.delete(key: _webDavKey);
+      } catch (_) {}
+    }
+  }
+
+  /// Legge le credenziali WebDAV. Bundle assente o illeggibile = null
+  /// (ricollegare), mai un'eccezione per dati corrotti.
+  Future<StoredWebDavCredentials?> getWebDavCredentials() async {
+    await _ensureLegacyMigration();
+    final memory = _memoryOnlyWebDav;
+    if (memory != null && memory.isUsable) return memory;
+    try {
+      final raw = await _storage.read(key: _webDavKey);
+      return StoredWebDavCredentials.fromJsonString(raw);
+    } catch (e) {
+      if (!_webDavMemoryFallback) rethrow;
+      debugPrint(
+        'SecureStorage: storage sicuro non disponibile ($e): '
+        'credenziali WebDAV solo in memoria.',
+      );
+      return _memoryOnlyWebDav;
+    }
+  }
+
+  /// Cancella SOLO le credenziali WebDAV (disconnessione o cambio
+  /// trasporto), senza toccare la sessione backend. Su desktop/fallback un
+  /// errore di cancellazione non viene propagato: lì il bundle o non è mai
+  /// stato persistito o lo storage è già noto inaccessibile. Altrove
+  /// l'errore sale: una password app che resta sul dispositivo dopo la
+  /// disconnessione non deve passare inosservata.
+  Future<void> clearWebDavCredentials() async {
+    await _ensureLegacyMigration();
+    _memoryOnlyWebDav = null;
+    try {
+      await _storage.delete(key: _webDavKey);
+      await _storage.delete(key: _legacyWebDavKey);
+    } catch (e) {
+      if (!_webDavMemoryFallback) rethrow;
+    }
+    if (_fallbackEnabled) {
+      // Difesa in profondità: il bundle non viene mai scritto nel fallback,
+      // ma una copia in chiaro non deve sopravvivere alla disconnessione.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_fallbackKey(_webDavKey));
+      await prefs.remove(_fallbackKey(_legacyWebDavKey));
+    }
+  }
+
   Future<void> clearAuth() async {
     await _ensureLegacyMigration();
     _memoryOnlyToken = null;
     _memoryOnlyRefreshToken = null;
     _memoryOnlySession = null;
+    _memoryOnlyWebDav = null;
     final firstError = await _deleteKeys(_clearedKeys);
     // Keep serverUrl for user convenience unless explicitly cleared
     if (firstError != null) throw firstError;

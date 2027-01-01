@@ -73,8 +73,64 @@ class SyncMetaDao {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  // --- Accesso generico chiave/valore -------------------------------------
+  // `sync_meta` è già una tabella chiave/valore: lo stato WebDAV (segmentato
+  // per identità, vedi WebDavStateStore) ci vive senza migrazione di schema.
+  // Le chiavi devono essere prefissate dal chiamante (`webdav:v1:…`) per non
+  // collidere con cursore/identità backend. `executor` permette di scrivere
+  // dentro la transazione del chiamante (es. stato base WebDAV aggiornato
+  // nella stessa transazione che applica le righe remote).
+
+  Future<String?> getMetaValue(String key, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _db;
+    final rows = await db.query(
+      'sync_meta',
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> setMetaValue(
+    String key,
+    String value, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _db;
+    await db.insert('sync_meta', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteMetaValue(String key, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await _db;
+    await db.delete('sync_meta', where: 'key = ?', whereArgs: [key]);
+  }
+
+  /// Cancella tutte le chiavi con [prefix] e restituisce quante ne ha
+  /// rimosse. Confronto con `substr`, non `LIKE`: `%`/`_` in un prefisso non
+  /// devono diventare wildcard. È il reset selettivo per trasporto: con
+  /// prefisso `webdav:` non tocca cursore né identità backend.
+  Future<int> deleteMetaByPrefix(
+    String prefix, {
+    DatabaseExecutor? executor,
+  }) async {
+    final db = executor ?? await _db;
+    return db.delete(
+      'sync_meta',
+      where: 'substr(key, 1, ?) = ?',
+      whereArgs: [prefix.length, prefix],
+    );
+  }
+
   /// Azzera cursore e metadati di sync, conservando l'identità del NUOVO
   /// account (altrimenti il prossimo login non potrebbe più distinguerlo).
+  /// Cancella TUTTA `sync_meta`, stato WebDAV incluso: è il wipe da cambio
+  /// account backend, non il reset selettivo di un trasporto (per quello
+  /// usare [deleteMetaByPrefix]).
   Future<void> clearSyncState({required String accountIdentity}) async {
     final db = await _db;
     await db.transaction((txn) async {

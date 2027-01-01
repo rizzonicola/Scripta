@@ -1,0 +1,224 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/sync_meta_dao.dart';
+import 'package:scripta/core/services/secure_storage_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_state_store.dart';
+
+WebDavSyncState _sampleState() {
+  final state = WebDavSyncState(
+    vaultId: 'vault-1',
+    manifestHash: 'abc123',
+    manifestGeneration: 42,
+    manifestGeneratedAt: 1798771468000,
+    capabilities: const WebDavServerCapabilities(
+      preconditionsSupported: false,
+      quotaUsedBytes: 1024,
+      checkedAtMillis: 1000,
+    ),
+  );
+  state.setBase(
+    WebDavEntityKind.note,
+    'n1',
+    const WebDavEntityBase(
+      hash: 'hash-n1',
+      updatedAt: 2000,
+      contentUpdatedAt: 1500,
+    ),
+  );
+  state.setBase(
+    WebDavEntityKind.folder,
+    'f1',
+    const WebDavEntityBase(
+      hash: 'hash-f1',
+      updatedAt: 2100,
+      contentUpdatedAt: 2100,
+    ),
+  );
+  state.files['notes/n1.md'] = const WebDavRemoteFileState(
+    etag: '"etag-1"',
+    size: 123,
+    mtimeMillis: 3000,
+  );
+  state.files['manifest.json'] = const WebDavRemoteFileState(etag: 'W/"weak"');
+  return state;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    AppDatabase.debugDatabasePathOverride = p.join(
+      Directory.systemTemp.path,
+      'scripta_webdav_state_${DateTime.now().microsecondsSinceEpoch}.db',
+    );
+  });
+
+  tearDown(() async {
+    await AppDatabase.instance.close();
+    AppDatabase.debugDatabasePathOverride = null;
+  });
+
+  test('stato assente = stato vuoto', () async {
+    final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+    final state = await store.load();
+    expect(state.isEmpty, isTrue);
+    expect(state.vaultId, isNull);
+  });
+
+  test('roundtrip completo: base, file, manifest, vault, capacità', () async {
+    final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+    await store.save(_sampleState());
+
+    final loaded = await store.load();
+    expect(loaded.vaultId, 'vault-1');
+    expect(loaded.manifestHash, 'abc123');
+    expect(loaded.manifestGeneration, 42);
+    expect(loaded.manifestGeneratedAt, 1798771468000);
+    expect(loaded.capabilities?.preconditionsSupported, isFalse);
+    expect(loaded.capabilities?.quotaUsedBytes, 1024);
+    expect(loaded.capabilities?.quotaAvailableBytes, isNull);
+    expect(loaded.capabilities?.quotaKnown, isTrue);
+    expect(
+      loaded.baseFor(WebDavEntityKind.note, 'n1'),
+      const WebDavEntityBase(
+        hash: 'hash-n1',
+        updatedAt: 2000,
+        contentUpdatedAt: 1500,
+      ),
+    );
+    expect(loaded.baseFor(WebDavEntityKind.note, 'f1'), isNull);
+    expect(loaded.files['notes/n1.md']?.etag, '"etag-1"');
+    expect(loaded.files['notes/n1.md']?.hasStrongEtag, isTrue);
+    expect(loaded.files['manifest.json']?.hasStrongEtag, isFalse);
+  });
+
+  test('segmentazione per identità: stati indipendenti', () async {
+    final a = WebDavStateStore(identityKey: 'https://a.example|mario');
+    final b = WebDavStateStore(identityKey: 'https://a.example|luigi');
+    await a.save(_sampleState());
+
+    expect((await b.load()).isEmpty, isTrue);
+    await b.save(WebDavSyncState(vaultId: 'vault-b'));
+    expect((await a.load()).vaultId, 'vault-1');
+    expect((await b.load()).vaultId, 'vault-b');
+  });
+
+  test('forCredentials segmenta anche per cartella', () async {
+    const base = StoredWebDavCredentials(
+      url: 'https://cloud.example.com/dav',
+      username: 'mario',
+      appPassword: 'secret',
+      folder: 'Scripta',
+    );
+    const otherFolder = StoredWebDavCredentials(
+      url: 'https://cloud.example.com/dav',
+      username: 'mario',
+      appPassword: 'secret',
+      folder: 'Altro',
+    );
+    await WebDavStateStore.forCredentials(base).save(_sampleState());
+
+    expect(
+      (await WebDavStateStore.forCredentials(otherFolder).load()).isEmpty,
+      isTrue,
+    );
+    expect(
+      (await WebDavStateStore.forCredentials(
+        otherFolder,
+        includeFolder: false,
+      ).load()).isEmpty,
+      isTrue,
+      reason: 'chiave senza cartella diversa da quella con cartella',
+    );
+  });
+
+  test('reset selettivo: cursore e identità backend intatti', () async {
+    final dao = SyncMetaDao();
+    await dao.setSyncCursor(9999);
+    await dao.setAccountIdentity('https://notes.example|u1');
+    final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+    final other = WebDavStateStore(identityKey: 'https://b.example|mario');
+    await store.save(_sampleState());
+    await other.save(WebDavSyncState(vaultId: 'vault-other'));
+
+    await store.reset();
+
+    expect((await store.load()).isEmpty, isTrue);
+    expect((await other.load()).vaultId, 'vault-other');
+    expect(await dao.getSyncCursor(), 9999);
+    expect(await dao.getAccountIdentity(), 'https://notes.example|u1');
+  });
+
+  test('resetAll rimuove solo le identità WebDAV', () async {
+    final dao = SyncMetaDao();
+    await dao.setSyncCursor(777);
+    await WebDavStateStore(identityKey: 'a|1').save(_sampleState());
+    await WebDavStateStore(identityKey: 'b|2').save(_sampleState());
+
+    final removed = await WebDavStateStore.resetAll();
+
+    expect(removed, 2);
+    expect(await dao.getSyncCursor(), 777);
+    expect((await WebDavStateStore(identityKey: 'a|1').load()).isEmpty, isTrue);
+  });
+
+  test('save dentro transazione del chiamante', () async {
+    final db = await AppDatabase.instance.db;
+    final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+
+    await db.transaction((txn) async {
+      await store.save(_sampleState(), executor: txn);
+    });
+    expect((await store.load()).vaultId, 'vault-1');
+
+    // Rollback: lo stato non deve cambiare.
+    try {
+      await db.transaction((txn) async {
+        await store.save(WebDavSyncState(vaultId: 'vault-x'), executor: txn);
+        throw StateError('rollback');
+      });
+    } on StateError {
+      // atteso
+    }
+    expect((await store.load()).vaultId, 'vault-1');
+  });
+
+  test(
+    'stato corrotto o futuro: FormatException, non vuoto silenzioso',
+    () async {
+      final dao = SyncMetaDao();
+      final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+      await store.save(_sampleState());
+
+      // Corrompe il valore grezzo sotto la chiave segmentata.
+      final db = await AppDatabase.instance.db;
+      await db.update('sync_meta', {'value': '{broken'});
+      await expectLater(store.load(), throwsFormatException);
+
+      await db.update('sync_meta', {'value': '{"v":99}'});
+      await expectLater(store.load(), throwsFormatException);
+
+      // Reset esplicito resta possibile anche con stato corrotto.
+      await store.reset();
+      expect((await store.load()).isEmpty, isTrue);
+      expect(await dao.getSyncCursor(), 0);
+    },
+  );
+
+  test('voci malformate scartate, resto dello stato valido', () {
+    final state = WebDavSyncState.fromJsonString(
+      '{"v":1,"vault_id":"v1","base":{"note:ok":{"h":"h","u":1,"c":2},'
+      '"note:bad":{"h":3},"note:legacy":{"h":"h2","u":5}},'
+      '"files":{"notes/a.md":{"e":"\\"x\\"","s":"no"}}}',
+    );
+    expect(state.vaultId, 'v1');
+    expect(state.base.keys, containsAll(['note:ok', 'note:legacy']));
+    expect(state.base.containsKey('note:bad'), isFalse);
+    // contentUpdatedAt assente ricade su updatedAt.
+    expect(state.baseFor(WebDavEntityKind.note, 'legacy')?.contentUpdatedAt, 5);
+    expect(state.files['notes/a.md']?.size, isNull);
+  });
+}

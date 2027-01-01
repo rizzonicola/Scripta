@@ -3,21 +3,43 @@
 /// successo).
 enum SyncMessageKind { info, success, warning, error }
 
+/// Trasporto di sync attivo: uno solo alla volta. `backend` è il server
+/// Scripta dedicato (comportamento storico, default), `webdav` è una
+/// cartella WebDAV dell'utente (Nextcloud/ownCloud/…). Cambiare trasporto
+/// passa sempre da disconnessione + nuova connessione, con le guardie
+/// anti-mescolamento identità.
+enum SyncTransport { backend, webdav }
+
 class SyncConfig {
   final bool syncOnAppLaunch;
   final bool syncOnAppLifecycle;
   final bool syncOnNoteSwitch;
   final bool syncOnInactivity;
   final int inactivitySeconds; // minimum 10, default 30
+  final SyncTransport transport;
   final String serverUrl;
   final String? username;
+
+  /// Solo WebDAV: nome della cartella dedicata, per la riga identità
+  /// `host · cartella`. Null sul backend.
+  final String? webdavFolder;
+
+  /// Solo WebDAV: host da mostrare in UI (mai l'URL DAV intero, che nel
+  /// path contiene lo username). Null sul backend, dove si mostra
+  /// [serverUrl].
+  final String? webdavHost;
   final bool isAuthenticated;
   final bool isOnline;
   final bool isSyncing;
   final bool syncOrdering;
   final bool quotaExceeded;
+
+  /// Falso quando il trasporto non dichiara una quota (WebDAV senza
+  /// RFC 4331): la UI non deve mostrare "0 B" né "illimitato". Sul backend
+  /// la quota è sempre nota dopo l'autenticazione, quindi default vero.
+  final bool quotaKnown;
   final int storageUsageBytes;
-  final int storageQuotaBytes; // 0 = illimitato
+  final int storageQuotaBytes; // 0 = illimitato (solo se quotaKnown)
   final int quotaWarningTick;
   final DateTime? lastSyncTime;
   final String? lastSyncMessage;
@@ -30,13 +52,17 @@ class SyncConfig {
     this.syncOnNoteSwitch = true,
     this.syncOnInactivity = false,
     this.inactivitySeconds = 30,
+    this.transport = SyncTransport.backend,
     this.serverUrl = '',
     this.username,
+    this.webdavFolder,
+    this.webdavHost,
     this.isAuthenticated = false,
     this.isOnline = false,
     this.isSyncing = false,
     this.syncOrdering = true,
     this.quotaExceeded = false,
+    this.quotaKnown = true,
     this.storageUsageBytes = 0,
     this.storageQuotaBytes = 0,
     this.quotaWarningTick = 0,
@@ -46,19 +72,30 @@ class SyncConfig {
     this.lastError,
   });
 
+  bool get isWebDav => transport == SyncTransport.webdav;
+
+  /// Connesso a un trasporto (qualsiasi). [isAuthenticated] resta il nome
+  /// storico del campo: sul WebDAV significa "credenziali collegate", non
+  /// una sessione con token.
+  bool get isConnected => isAuthenticated;
+
   SyncConfig copyWith({
     bool? syncOnAppLaunch,
     bool? syncOnAppLifecycle,
     bool? syncOnNoteSwitch,
     bool? syncOnInactivity,
     int? inactivitySeconds,
+    SyncTransport? transport,
     String? serverUrl,
     String? Function()? username,
+    String? Function()? webdavFolder,
+    String? Function()? webdavHost,
     bool? isAuthenticated,
     bool? isOnline,
     bool? isSyncing,
     bool? syncOrdering,
     bool? quotaExceeded,
+    bool? quotaKnown,
     int? storageUsageBytes,
     int? storageQuotaBytes,
     int? quotaWarningTick,
@@ -73,13 +110,17 @@ class SyncConfig {
       syncOnNoteSwitch: syncOnNoteSwitch ?? this.syncOnNoteSwitch,
       syncOnInactivity: syncOnInactivity ?? this.syncOnInactivity,
       inactivitySeconds: inactivitySeconds ?? this.inactivitySeconds,
+      transport: transport ?? this.transport,
       serverUrl: serverUrl ?? this.serverUrl,
       username: username != null ? username() : this.username,
+      webdavFolder: webdavFolder != null ? webdavFolder() : this.webdavFolder,
+      webdavHost: webdavHost != null ? webdavHost() : this.webdavHost,
       isAuthenticated: isAuthenticated ?? this.isAuthenticated,
       isOnline: isOnline ?? this.isOnline,
       isSyncing: isSyncing ?? this.isSyncing,
       syncOrdering: syncOrdering ?? this.syncOrdering,
       quotaExceeded: quotaExceeded ?? this.quotaExceeded,
+      quotaKnown: quotaKnown ?? this.quotaKnown,
       storageUsageBytes: storageUsageBytes ?? this.storageUsageBytes,
       storageQuotaBytes: storageQuotaBytes ?? this.storageQuotaBytes,
       quotaWarningTick: quotaWarningTick ?? this.quotaWarningTick,
@@ -110,13 +151,17 @@ class SyncConfig {
         other.syncOnNoteSwitch == syncOnNoteSwitch &&
         other.syncOnInactivity == syncOnInactivity &&
         other.inactivitySeconds == inactivitySeconds &&
+        other.transport == transport &&
         other.serverUrl == serverUrl &&
         other.username == username &&
+        other.webdavFolder == webdavFolder &&
+        other.webdavHost == webdavHost &&
         other.isAuthenticated == isAuthenticated &&
         other.isOnline == isOnline &&
         other.isSyncing == isSyncing &&
         other.syncOrdering == syncOrdering &&
         other.quotaExceeded == quotaExceeded &&
+        other.quotaKnown == quotaKnown &&
         other.storageUsageBytes == storageUsageBytes &&
         other.storageQuotaBytes == storageQuotaBytes &&
         other.quotaWarningTick == quotaWarningTick &&
@@ -127,19 +172,23 @@ class SyncConfig {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     syncOnAppLaunch,
     syncOnAppLifecycle,
     syncOnNoteSwitch,
     syncOnInactivity,
     inactivitySeconds,
+    transport,
     serverUrl,
     username,
+    webdavFolder,
+    webdavHost,
     isAuthenticated,
     isOnline,
     isSyncing,
     syncOrdering,
     quotaExceeded,
+    quotaKnown,
     storageUsageBytes,
     storageQuotaBytes,
     quotaWarningTick,
@@ -147,5 +196,5 @@ class SyncConfig {
     lastSyncMessage,
     lastSyncMessageKind,
     lastError,
-  );
+  ]);
 }
