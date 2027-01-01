@@ -509,4 +509,213 @@ void main() {
       expect(() => manifest.encode(), throwsA(isA<WebDavException>()));
     });
   });
+
+  group('review della review', () {
+    test('format futuro riconoscibile: 2.0, stringa, oltre int64', () {
+      for (final text in [
+        '{"format":2.0}',
+        '{"format":"2"}',
+        '{"format":"2.0"}',
+        '{"format":2e0}',
+      ]) {
+        expect(
+          () => WebDavManifest.decode(utf8.encode(text)),
+          throwsA(
+            isA<WebDavUnsupportedFormatException>().having(
+              (e) => e.format,
+              'format',
+              2,
+            ),
+          ),
+          reason: text,
+        );
+      }
+      // Oltre int64: jsonDecode lo rende double, format saturato.
+      expect(
+        () => WebDavManifest.decode(
+          utf8.encode('{"format":99999999999999999999999}'),
+        ),
+        throwsA(
+          isA<WebDavUnsupportedFormatException>().having(
+            (e) => e.format,
+            'format',
+            9223372036854775807,
+          ),
+        ),
+      );
+      expect(
+        () => WebDavManifest.decode(
+          utf8.encode('{"format":"99999999999999999999999"}'),
+        ),
+        throwsA(isA<WebDavUnsupportedFormatException>()),
+      );
+    });
+
+    test('format futuro con nesting profondo o troncato', () {
+      final deep = '${'{"a":' * 200}1${'}' * 200}';
+      for (final text in [
+        '{"format":2,"x":$deep}',
+        '{"x":$deep,"format":3}',
+        '{"format":2,', // troncato dopo il format
+        '{"format":2,"format":2}', // duplicato: ambiguo, non riconosciuto
+      ]) {
+        final matcher = text.contains('"format":2,"format"')
+            ? throwsA(
+                isA<WebDavException>().having(
+                  (e) => e.kind,
+                  'kind',
+                  WebDavErrorKind.validation,
+                ),
+              )
+            : throwsA(isA<WebDavUnsupportedFormatException>());
+        expect(
+          () => WebDavManifest.decode(utf8.encode(text)),
+          matcher,
+          reason: text.length < 30 ? text : text.substring(0, 30),
+        );
+      }
+      // Format corrente con nesting profondo: resta validation.
+      expect(
+        () => WebDavManifest.decode(utf8.encode('{"format":1,"x":$deep}')),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.validation,
+          ),
+        ),
+      );
+    });
+
+    test('format 1 in forma sbagliata o non integrale = validation', () {
+      for (final text in [
+        '{"format":1.0}',
+        '{"format":"1"}',
+        '{"format":2.5}',
+        '{"format":0}',
+        '{"format":-2}',
+        '{"format":true}',
+      ]) {
+        expect(
+          () => WebDavManifest.decode(utf8.encode(text)),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.kind,
+              'kind',
+              WebDavErrorKind.validation,
+            ),
+          ),
+          reason: text,
+        );
+      }
+    });
+
+    String id(int i) =>
+        '00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+
+    WebDavManifest withTitles(int count, String title) => WebDavManifest(
+      vaultId: vaultId,
+      generation: 1,
+      prevManifestSha256: null,
+      generatedAt: 0,
+      notes: [
+        for (var i = 0; i < count; i++)
+          WebDavManifestNote(
+            note: NoteChangeDto(
+              id: id(i),
+              title: title,
+              content: '',
+              folderId: null,
+              isFavorite: false,
+              isPinned: false,
+              orderIndex: 0,
+              createdAt: 0,
+              updatedAt: 0,
+              deletedAt: null,
+            ),
+            contentUpdatedAt: 0,
+            sha256: noteSha,
+            size: 1,
+          ),
+      ],
+    );
+
+    test('cap encode preventivo: titolo condiviso 50k x 10k rifiutato', () {
+      // 500M di JSON logico da una sola stringa condivisa: la stima
+      // sulle lunghezze rifiuta senza materializzare il canonical.
+      final manifest = withTitles(50000, 'x' * 10000);
+      expect(() => manifest.encode(), throwsA(isA<WebDavException>()));
+      expect(() => manifest.checksum, throwsA(isA<WebDavException>()));
+    });
+
+    test('cap encode: multibyte oltre tetto, ASCII entro tetto ok', () {
+      // 2000 x 10000 '€' = 20M code unit ma 60M byte UTF-8: rifiutato
+      // dalla stima esatta in zona grigia, prima del canonical.
+      expect(
+        () => withTitles(2000, '€' * 10000).encode(),
+        throwsA(isA<WebDavException>()),
+      );
+      // 1500 x 10000 ASCII = ~15MB veri, sotto il tetto: nessun falso
+      // rifiuto dalla stima per eccesso.
+      final bytes = withTitles(1500, 'x' * 10000).encode();
+      expect(bytes.length, lessThan(kWebDavManifestMaxBytes));
+      expect(WebDavManifest.decode(bytes).notes, hasLength(1500));
+    });
+
+    test('ordering DAG condiviso e ciclo: tetto nodi espansi', () {
+      // Ramificazione 20, profondità 9, nodi distinti 10: espanso
+      // sarebbe 20^9. Il tetto nodi deve fermarlo subito.
+      Map<String, dynamic> node = {'x': 1};
+      for (var i = 0; i < 9; i++) {
+        node = {for (var j = 0; j < 20; j++) 'k$j': node};
+      }
+      final dag = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 0,
+        ordering: WebDavManifestOrdering(
+          version: 1,
+          updatedAt: 0,
+          deviceId: deviceId,
+          data: {'folders': node},
+        ),
+      );
+      expect(() => dag.encode(), throwsA(isA<WebDavException>()));
+
+      final cyclic = <String, dynamic>{};
+      cyclic['folders'] = cyclic;
+      final cycle = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 0,
+        ordering: WebDavManifestOrdering(
+          version: 1,
+          updatedAt: 0,
+          deviceId: deviceId,
+          data: cyclic,
+        ),
+      );
+      expect(() => cycle.encode(), throwsA(isA<WebDavException>()));
+    });
+
+    test('ordering oltre tetti strutturali rifiutato', () {
+      final manifest = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 0,
+        ordering: WebDavManifestOrdering(
+          version: 1,
+          updatedAt: 0,
+          deviceId: deviceId,
+          data: {
+            'folders': {for (var i = 0; i < 20000; i++) id(i): 0},
+          },
+        ),
+      );
+      expect(() => manifest.encode(), throwsA(isA<WebDavException>()));
+    });
+  });
 }

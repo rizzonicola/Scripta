@@ -372,14 +372,47 @@ class WebDavClient {
     if (error is TimeoutException) {
       return const WebDavException(WebDavErrorKind.timeout, retryable: true);
     }
-    final text = '${error.runtimeType} $error'.toLowerCase();
-    if (text.contains('handshake') ||
-        text.contains('certificate') ||
-        text.contains('tls') ||
-        text.contains('ssl')) {
+    if (_isTlsError(error)) {
       return const WebDavException(WebDavErrorKind.tls);
     }
     return const WebDavException(WebDavErrorKind.network, retryable: true);
+  }
+
+  /// Vero solo se TLS/handshake/certificato compaiono nel TIPO
+  /// dell'errore o come parola nel messaggio ripulito da URL, host e
+  /// stringhe quotate: un host `tls.example.com` o un path `/ssl/` in un
+  /// errore di rete non devono diventare un errore TLS (falso positivo
+  /// che fermerebbe la sync come non retryable).
+  static bool _isTlsError(Object error) {
+    final type = error.runtimeType.toString().toLowerCase();
+    if (type.contains('handshake') ||
+        type.contains('certificate') ||
+        type.contains('tls') ||
+        type.contains('ssl')) {
+      return true;
+    }
+    var message = error.toString().toLowerCase();
+    // ClientException accoda ", uri=<url>": da lì in poi è solo URL.
+    final uriAt = message.indexOf(', uri=');
+    if (uriAt >= 0) message = message.substring(0, uriAt);
+    message = message
+        // URL completi (host/path possono contenere tls/ssl/certificate).
+        .replaceAll(RegExp(r'[a-z][a-z0-9+.-]*://\S+'), ' ')
+        // Stringhe quotate: host lookup, nomi file, realm ecc.
+        .replaceAll(RegExp(r"'[^']*'"), ' ')
+        .replaceAll(RegExp(r'"[^"]*"'), ' ')
+        // Token con slash: path (anche senza schema), non parole.
+        .replaceAll(RegExp(r'\S*/\S*'), ' ');
+    // Parola intera, non sottostringa di un hostname/token più lungo:
+    // i caratteri adiacenti non possono essere quelli di un host o di
+    // un identificatore (lettere, cifre, '.', '-', '_'). Sono ammesse
+    // le forme versionate tlsv1.2/ssl3 e i composti con '_' dopo la
+    // parola chiave (certificate_verify_failed).
+    return RegExp(
+      r'(?<![a-z0-9._-])'
+      r'(?:handshake|certificate|tls(?:v?\d+(?:\.\d+)?)?|ssl\d*)'
+      r'(?![a-z0-9.-])',
+    ).hasMatch(message);
   }
 
   static WebDavException _fromResponse(
@@ -569,7 +602,7 @@ class WebDavClient {
       (e) => e.name.local == 'response',
     );
     final entries = <WebDavEntry>[];
-    final seen = <String>{};
+    final seen = <String, WebDavEntry>{};
     for (final response in responses) {
       if (entries.length >= kWebDavMaxEntries) {
         throw const WebDavException(WebDavErrorKind.invalidResponse);
@@ -579,10 +612,30 @@ class WebDavClient {
       if (!_isBoundToRequest(entry.segments, requestedSegments, depth)) {
         continue;
       }
-      if (seen.add(entry.segments.join('/'))) entries.add(entry);
+      // Href duplicato: identico in tutto = doppione innocuo, si tiene
+      // una copia; con proprietà diverse è ambiguo (quale ETag/size/
+      // tipo è vero?) e la risposta intera si rifiuta, mai "vince il
+      // primo" in silenzio su input non fidato.
+      final key = entry.segments.join('/');
+      final previous = seen[key];
+      if (previous == null) {
+        seen[key] = entry;
+        entries.add(entry);
+      } else if (!_sameEntry(previous, entry)) {
+        throw const WebDavException(WebDavErrorKind.invalidResponse);
+      }
     }
     return entries;
   }
+
+  static bool _sameEntry(WebDavEntry a, WebDavEntry b) =>
+      a.isCollection == b.isCollection &&
+      a.etag == b.etag &&
+      a.size == b.size &&
+      a.lastModified == b.lastModified &&
+      a.contentType == b.contentType &&
+      a.quotaUsedBytes == b.quotaUsedBytes &&
+      a.quotaAvailableBytes == b.quotaAvailableBytes;
 
   static bool _isBoundToRequest(
     List<String> entry,
@@ -962,31 +1015,79 @@ class WebDavClient {
     // chiude il sink SENZA addError: l'errore non deve rientrare dalla
     // connessione travestito da errore di rete (e la classificazione
     // non deve dipendere da una race tra callback).
+    //
+    // La subscription alla sorgente è CONSERVATA e cancellata in ogni
+    // esito: risposta precoce del server (401 prima che la sorgente
+    // finisca), over-length, errore, timeout. Senza, una sorgente
+    // lenta/infinita continuerebbe a produrre (e a scrivere nel sink)
+    // dopo che putStream è già tornato.
     var sent = 0;
     Object? localError;
+    var sourceSettled = false;
+    StreamSubscription<List<int>>? subscription;
+
+    void stopSource() {
+      final sub = subscription;
+      subscription = null;
+      if (sub != null) sub.cancel().ignore();
+    }
+
+    void closeSink() {
+      // Il sink può essere già chiuso dalla finalizzazione della
+      // richiesta se il server ha risposto presto: non è un errore.
+      try {
+        request.sink.close().ignore();
+      } on StateError {
+        // Già chiuso.
+      }
+    }
+
     // Niente asFuture() sulla subscription: sovrascriverebbe
     // onDone/onError qui sotto.
-    stream.listen(
+    subscription = stream.listen(
       (chunk) {
+        if (sourceSettled) return;
         sent += chunk.length;
         if (sent > contentLength) {
+          // Over-length: ferma subito la sorgente (può essere
+          // infinita) e chiudi il sink, così la richiesta si chiude
+          // invece di restare appesa in attesa di byte che non
+          // manderemo mai.
           localError ??= StateError('upload oltre Content-Length');
+          sourceSettled = true;
+          stopSource();
+          closeSink();
           return;
         }
-        request.sink.add(chunk);
+        try {
+          request.sink.add(chunk);
+        } on StateError {
+          // Sink già chiuso (risposta precoce): la sorgente si ferma,
+          // l'esito lo decide la risposta, non questo add.
+          sourceSettled = true;
+          stopSource();
+        }
       },
       onError: (Object e) {
+        if (sourceSettled) return;
+        sourceSettled = true;
         localError ??= e;
-        unawaited(request.sink.close());
+        closeSink();
       },
       onDone: () {
+        if (sourceSettled) return;
+        sourceSettled = true;
         if (sent != contentLength) {
           localError ??= StateError('upload sotto Content-Length');
         }
-        unawaited(request.sink.close());
+        closeSink();
       },
       cancelOnError: true,
     );
+    // Consegna sincrona durante listen(): subscription non era ancora
+    // assegnata quando stopSource è stato chiamato.
+    if (sourceSettled) stopSource();
+
     final http.Response response;
     try {
       response = await guardedSend(
@@ -996,14 +1097,17 @@ class WebDavClient {
         discardBody: true,
       );
     } catch (e) {
-      if (localError != null) {
-        throw const WebDavException(WebDavErrorKind.localError);
-      }
+      stopSource();
+      // Un redirect è una risposta del server: vince su un eventuale
+      // errore locale concomitante, come uno status d'errore.
       if (e is HttpRedirectException) {
         throw WebDavException(
           WebDavErrorKind.redirect,
           statusCode: e.statusCode,
         );
+      }
+      if (localError != null) {
+        throw const WebDavException(WebDavErrorKind.localError);
       }
       if (e is TimeoutException) {
         throw const WebDavException(WebDavErrorKind.timeout, retryable: true);
@@ -1013,10 +1117,15 @@ class WebDavClient {
       }
       rethrow;
     }
+    stopSource();
+    // Lo status del server vince sull'errore locale: un 401/413/507
+    // precoce (sorgente ancora in corso, conteggio incompleto) è
+    // l'errore vero e azionabile, non un localError generico. Solo un
+    // 2xx con byte != dichiarati o sorgente rotta è localError.
+    _requireSuccess(response, const {200, 201, 204});
     if (localError != null || sent != contentLength) {
       throw const WebDavException(WebDavErrorKind.localError);
     }
-    _requireSuccess(response, const {200, 201, 204});
     return response.headers['etag'];
   }
 
@@ -1129,13 +1238,18 @@ class WebDavClient {
   }) async {
     _requireSegments(source);
     _requireSegments(destination);
-    final isSelfOrDescendant =
-        destination.length >= source.length &&
-        List.generate(
-          source.length,
-          (i) => i,
-        ).every((i) => destination[i] == source[i]);
-    if (isSelfOrDescendant) {
+    // Mai su sé stessa, su un discendente (ciclo) o su un ANTENATO:
+    // con Overwrite: T spostare `a/b` su `a` cancellerebbe l'intero
+    // sottoalbero di `a`, sorgente compresa. In pratica: se uno dei
+    // due percorsi è prefisso dell'altro, è rifiutato prima della rete.
+    final common = source.length < destination.length
+        ? source.length
+        : destination.length;
+    var sharedPrefix = true;
+    for (var i = 0; i < common; i++) {
+      if (source[i] != destination[i]) sharedPrefix = false;
+    }
+    if (sharedPrefix) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
     }
     final destinationUri = _uriFor(destination);

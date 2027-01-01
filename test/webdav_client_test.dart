@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HandshakeException;
 
@@ -870,6 +871,237 @@ void main() {
       expect(strongETagOrNull('"${'x' * 300}"'), isNull);
       expect(strongETagOrNull('W/"abc"'), isNull);
       expect(strongETagOrNull('"abc-123_~"'), '"abc-123_~"');
+    });
+  });
+
+  group('review della review', () {
+    WebDavClient streamingClient(
+      Future<http.StreamedResponse> Function(
+        http.BaseRequest request,
+        Stream<List<int>> body,
+      )
+      handler,
+    ) => WebDavClient(
+      baseUrl: baseUrl,
+      username: 'user',
+      password: 'app-password',
+      httpClient: MockClient.streaming(handler),
+    );
+
+    test('putStream: 401 precoce con sorgente lenta/infinita, subscription '
+        'cancellata e status non mascherato da localError', () async {
+      var cancelled = false;
+      Timer? timer;
+      late StreamController<List<int>> controller;
+      controller = StreamController<List<int>>(
+        onListen: () {
+          controller.add([1, 2, 3]);
+          timer = Timer.periodic(
+            const Duration(milliseconds: 10),
+            (_) => controller.add([1]),
+          );
+        },
+        onCancel: () {
+          cancelled = true;
+          timer?.cancel();
+        },
+      );
+      final client = streamingClient(
+        (request, body) async => http.StreamedResponse(
+          const Stream.empty(),
+          401,
+          headers: {'www-authenticate': 'Basic realm="dav"'},
+        ),
+      );
+      await expectLater(
+        client.putStream(
+          const ['a.bin'],
+          controller.stream,
+          contentLength: 1000000,
+        ),
+        throwsA(
+          isA<WebDavException>()
+              .having((e) => e.kind, 'kind', WebDavErrorKind.authentication)
+              .having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelled, isTrue);
+    });
+
+    test(
+      'putStream: over-length su sorgente infinita si ferma e cancella',
+      () async {
+        var cancelled = false;
+        Timer? timer;
+        late StreamController<List<int>> controller;
+        controller = StreamController<List<int>>(
+          onListen: () {
+            controller.add(List.filled(20, 1)); // oltre i 10 dichiarati
+            timer = Timer.periodic(
+              const Duration(milliseconds: 10),
+              (_) => controller.add([1]),
+            );
+          },
+          onCancel: () {
+            cancelled = true;
+            timer?.cancel();
+          },
+        );
+        final client = streamingClient((request, body) async {
+          await body.drain<void>();
+          return http.StreamedResponse(const Stream.empty(), 201);
+        });
+        await expectLater(
+          client.putStream(
+            const ['a.bin'],
+            controller.stream,
+            contentLength: 10,
+          ),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.kind,
+              'kind',
+              WebDavErrorKind.localError,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(cancelled, isTrue);
+      },
+    );
+
+    test('putStream: status server vince su over-length locale', () async {
+      final client = streamingClient(
+        (request, body) async =>
+            http.StreamedResponse(const Stream.empty(), 507),
+      );
+      await expectLater(
+        client.putStream(
+          const ['a.bin'],
+          Stream.fromIterable([List.filled(20, 1)]),
+          contentLength: 10,
+        ),
+        throwsA(
+          isA<WebDavException>()
+              .having((e) => e.kind, 'kind', WebDavErrorKind.quotaExceeded)
+              .having((e) => e.statusCode, 'statusCode', 507),
+        ),
+      );
+    });
+
+    test('move su antenato rifiutato prima della rete', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      await expectLater(
+        client.move(const ['a', 'b'], const ['a']),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidConfig,
+          ),
+        ),
+      );
+      await expectLater(
+        client.move(const ['a', 'b', 'c'], const ['a', 'b']),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(server.requests, isEmpty);
+      // Prefisso di stringa ma non di segmento: non è un antenato,
+      // la richiesta parte (404: sorgente assente).
+      await expectLater(
+        client.move(const ['ab'], const ['a']),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.notFound,
+          ),
+        ),
+      );
+    });
+
+    test('href duplicati: identici dedup, ambigui rifiutati', () async {
+      String resp(
+        String href, {
+        String etag = '"e1"',
+        int size = 3,
+        bool collection = false,
+      }) =>
+          '<d:response><d:href>$href</d:href><d:propstat><d:prop>'
+          '<d:resourcetype>${collection ? '<d:collection/>' : ''}'
+          '</d:resourcetype><d:getetag>$etag</d:getetag>'
+          '<d:getcontentlength>$size</d:getcontentlength></d:prop>'
+          '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>';
+      const href = '/remote.php/dav/files/user/Scripta/notes/ok.md';
+      Future<List<WebDavEntry>> propfind(String responses) {
+        final server = seeded();
+        server.intercept = (r) => r.method == 'PROPFIND'
+            ? http.Response(
+                '<?xml version="1.0"?>'
+                '<d:multistatus xmlns:d="DAV:">$responses</d:multistatus>',
+                207,
+              )
+            : null;
+        return clientFor(server).propfind(const ['notes']);
+      }
+
+      final identical = await propfind(resp(href) + resp(href));
+      expect(identical, hasLength(1));
+      // Stesso href, ETag/size diversi: ambiguo.
+      await expectLater(
+        propfind(resp(href) + resp(href, etag: '"e2"', size: 9)),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidResponse,
+          ),
+        ),
+      );
+      // Stesso href, file contro collection: ambiguo.
+      await expectLater(
+        propfind(resp(href) + resp(href, collection: true)),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test('TLS: host/path con tls/ssl non sono errori TLS', () async {
+      for (final error in [
+        http.ClientException(
+          'Connection reset https://tls.example.com/ssl/dav',
+        ),
+        http.ClientException(
+          'Failed host lookup',
+          Uri.parse('https://certificate.example.com/dav'),
+        ),
+        http.ClientException("Failed host lookup: 'ssl.example.com'"),
+      ]) {
+        final server = seeded();
+        server.intercept = (_) => throw error;
+        try {
+          await clientFor(server).options();
+          fail('doveva lanciare');
+        } on WebDavException catch (e) {
+          expect(e.kind, WebDavErrorKind.network, reason: '$error');
+          expect(e.retryable, isTrue, reason: '$error');
+        }
+      }
+      // Messaggio TLS vero, senza tipo dedicato: resta tls.
+      final server = seeded();
+      server.intercept = (_) =>
+          throw http.ClientException('TLS handshake failed');
+      await expectLater(
+        clientFor(server).options(),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.tls,
+          ),
+        ),
+      );
     });
   });
 }

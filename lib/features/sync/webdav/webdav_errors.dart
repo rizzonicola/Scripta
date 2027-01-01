@@ -157,6 +157,7 @@ class WebDavException implements Exception {
 
 /// `format` del manifest superiore al supportato: errore dedicato così
 /// l'integratore può fermarsi in sola lettura senza riscrivere nulla.
+/// [format] è saturato a int64 massimo se il valore dichiarato lo supera.
 class WebDavUnsupportedFormatException extends WebDavException {
   const WebDavUnsupportedFormatException(this.format)
     : super(WebDavErrorKind.unsupportedFormat);

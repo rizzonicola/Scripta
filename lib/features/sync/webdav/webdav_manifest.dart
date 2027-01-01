@@ -23,6 +23,12 @@ const int kWebDavManifestMaxNotes = 50000;
 const int kWebDavManifestMaxAttachments = 50000;
 const int kWebDavManifestMaxDescendants = 100000;
 
+/// Tetto nodi ESPANSI nell'ordering: un DAG condiviso localmente
+/// (stessa Map/List referenziata da molti genitori) o un ciclo non
+/// devono espandersi senza limite nelle traversate ricorsive/iterative.
+/// Il legittimo massimo è ~70k nodi (10k cartelle + 50k id ordinati).
+const int kWebDavManifestMaxOrderingNodes = 250000;
+
 /// Tetto singolo file nota (`.md`): oltre è un errore, non una nota.
 const int kWebDavNoteMaxBytes = 16 * 1024 * 1024;
 
@@ -143,6 +149,10 @@ class WebDavManifest {
   /// Valida prima: un manifest locale invalido non deve mai partire.
   List<int> encode() {
     try {
+      // Stima preventiva PRIMA di validazione pesante e canonical:
+      // 50k titoli da 10k caratteri sono 500M di JSON logico e non
+      // devono mai essere materializzati per scoprire che sforano.
+      _requireEncodedWithinCap();
       _validate();
       final payload = _payload();
       final full = {...payload, 'checksum': _checksumOf(payload)};
@@ -155,8 +165,113 @@ class WebDavManifest {
   }
 
   String get checksum {
+    _requireEncodedWithinCap();
     _validate();
     return _checksumOf(_payload());
+  }
+
+  /// Rifiuta prima di qualsiasi canonical se una stima per difetto
+  /// (lunghezze delle stringhe + overhead minimo per voce) supera già
+  /// il tetto. Solo lunghezze, nessuna scansione dei caratteri e
+  /// nessuna allocazione proporzionale al contenuto: una stringa
+  /// condivisa da 50k voci costa O(voci), non O(byte logici). Nella
+  /// zona grigia (stima per eccesso oltre tetto, per difetto entro)
+  /// si raffina con la lunghezza JSON/UTF-8 esatta delle stringhe,
+  /// sempre per difetto sull'overhead: nessun manifest legittimo
+  /// entro il tetto viene rifiutato qui, il controllo finale resta
+  /// sui byte veri.
+  void _requireEncodedWithinCap() {
+    const cap = kWebDavManifestMaxBytes;
+    var fixedLower = 192;
+    var upper = 1024;
+    final strings = <String>[];
+
+    void addFixed(int lower, int upperDelta) {
+      fixedLower += lower;
+      upper = upper > cap ? upper : upper + upperDelta;
+      if (fixedLower > cap) throw _invalid();
+    }
+
+    void addString(String? value) {
+      if (value == null) {
+        addFixed(4, 4);
+        return;
+      }
+      strings.add(value);
+      fixedLower += value.length + 2; // byte >= code unit, più virgolette
+      if (fixedLower > cap) throw _invalid();
+      upper = upper > cap ? upper : upper + value.length * 6 + 8;
+    }
+
+    addString(vaultId);
+    addString(prevManifestSha256);
+    for (final entry in folders) {
+      addFixed(56, 384);
+      addString(entry.folder.id);
+      addString(entry.folder.name);
+      addString(entry.folder.parentId);
+      for (final id in entry.descendantIds) {
+        addFixed(1, 4);
+        addString(id);
+      }
+    }
+    for (final entry in notes) {
+      addFixed(160, 512);
+      addString(entry.note.id);
+      addString(entry.note.title);
+      addString(entry.note.folderId);
+      addString(entry.sha256);
+    }
+    for (final a in attachments) {
+      addFixed(144, 512);
+      addString(a.id);
+      addString(a.name);
+      addString(a.folderId);
+      addString(a.kind);
+      addString(a.mime);
+      addString(a.sha256);
+    }
+    final o = ordering;
+    if (o != null) {
+      addFixed(48, 256);
+      addString(o.deviceId);
+      // Traversata iterativa con tetto nodi espansi: DAG condiviso o
+      // ciclo si fermano al tetto, non all'esaurimento della memoria.
+      var nodes = 0;
+      final stack = <Object?>[o.data];
+      while (stack.isNotEmpty) {
+        final current = stack.removeLast();
+        if (current is Map) {
+          for (final entry in current.entries) {
+            if (++nodes > kWebDavManifestMaxOrderingNodes) throw _invalid();
+            final key = entry.key;
+            if (key is! String) throw _invalid();
+            addString(key);
+            stack.add(entry.value);
+          }
+        } else if (current is List) {
+          for (final value in current) {
+            if (++nodes > kWebDavManifestMaxOrderingNodes) throw _invalid();
+            stack.add(value);
+          }
+        } else if (current is String) {
+          addString(current);
+        } else if (current is num || current is bool || current == null) {
+          addFixed(1, 24);
+        } else {
+          throw _invalid();
+        }
+      }
+    }
+
+    if (upper <= cap) return;
+    // Zona grigia: raffina le stringhe al byte esatto (per difetto
+    // sull'overhead fisso già in fixedLower senza le lunghezze).
+    var exact = fixedLower;
+    for (final value in strings) {
+      exact += _jsonStringBytes(value) - (value.length + 2);
+      if (exact > cap) throw _invalid();
+    }
   }
 
   /// Parsa e valida un manifest remoto. Lancia [WebDavException] con
@@ -174,23 +289,37 @@ class WebDavManifest {
     }
     // Pre-scan iterativo: profondità e chiavi duplicate rifiutate prima
     // di jsonDecode (annidamento ostile = StackOverflow nel parser).
-    _prescanJson(text);
+    // Ma un manifest FUTURO deve dare unsupportedFormat anche se il
+    // resto è annidato/duplicato/troncato oltre i nostri tetti: se il
+    // format di primo livello è riconoscibile e > supportato, quello
+    // vince su ogni altro errore di parsing.
     final Object? decoded;
     try {
+      _prescanJson(text);
       decoded = jsonDecode(text);
+    } on WebDavException {
+      _throwIfRecognizableFutureFormat(text);
+      rethrow;
     } on FormatException {
+      _throwIfRecognizableFutureFormat(text);
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     } on StackOverflowError {
+      _throwIfRecognizableFutureFormat(text);
       throw _invalid();
     }
-    if (decoded is! Map<String, dynamic>) throw _invalid();
-    // Format PRIMA delle chiavi strict: un manifest futuro con campi
-    // nuovi deve dare unsupportedFormat, non validation (§5).
-    final format = decoded['format'];
-    if (format is! int || format < 1) throw _invalid();
-    if (format > kWebDavManifestFormat) {
-      throw WebDavUnsupportedFormatException(format);
+    if (decoded is! Map<String, dynamic>) {
+      _throwIfRecognizableFutureFormat(text);
+      throw _invalid();
     }
+    // Format PRIMA delle chiavi strict: un manifest futuro con campi
+    // nuovi deve dare unsupportedFormat, non validation (§5). Forme
+    // riconoscibili oltre l'int: 2.0, "2", interi oltre int64 (che
+    // jsonDecode rende double). Un format 1 in forma sbagliata
+    // (1.0/"1") resta validation: non è un futuro, è malformato.
+    final format = decoded['format'];
+    final future = _futureFormatOf(format);
+    if (future != null) throw WebDavUnsupportedFormatException(future);
+    if (format is! int || format != kWebDavManifestFormat) throw _invalid();
     _requireKeys(
       decoded,
       const {
@@ -438,20 +567,23 @@ class WebDavManifest {
         throw _invalid();
       }
     }
-    final sanitized = OrderingState.fromJson({'version': 0, 'data': data}).data;
-    // La forma sanificata deve coincidere sulle chiavi presenti: niente
-    // valori scartati in silenzio da un manifest ostile.
-    final expected = {for (final key in data.keys) key: sanitized[key]};
-    if (_canonicalJson(expected) != _canonicalJson(data)) throw _invalid();
-
+    // Tetti strutturali PRIMA di sanitize/canonical: una mappa con
+    // milioni di voci o chiavi enormi non deve essere serializzata
+    // per scoprire che è fuori contratto.
     final token = RegExp(r'^[a-z0-9_-]{1,64}$');
     final foldersMap = data['folders'];
     if (foldersMap != null) {
       if (foldersMap is! Map || foldersMap.length > kWebDavManifestMaxFolders) {
         throw _invalid();
       }
-      for (final key in foldersMap.keys) {
-        if (key is! String || !isValidWebDavId(key)) throw _invalid();
+      for (final entry in foldersMap.entries) {
+        if (entry.key is! String ||
+            !isValidWebDavId(entry.key as String) ||
+            entry.value is! int ||
+            (entry.value as int) < 0 ||
+            (entry.value as int) > 0x7fffffff) {
+          throw _invalid();
+        }
       }
     }
     final sortModes = data['sort_modes'];
@@ -491,7 +623,15 @@ class WebDavManifest {
         }
       }
     }
-    if (utf8.encode(_canonicalJson(data)).length > 1024 * 1024) {
+    // Ora canonical è limitato dai tetti sopra (pochi MiB al massimo).
+    final sanitized = OrderingState.fromJson({'version': 0, 'data': data}).data;
+    // La forma sanificata deve coincidere sulle chiavi presenti: niente
+    // valori scartati in silenzio da un manifest ostile.
+    final expected = {for (final key in data.keys) key: sanitized[key]};
+    final canonical = _canonicalJson(data);
+    if (_canonicalJson(expected) != canonical) throw _invalid();
+    if (canonical.length > 1024 * 1024 ||
+        utf8.encode(canonical).length > 1024 * 1024) {
       throw _invalid();
     }
   }
@@ -521,6 +661,49 @@ void _text(String value, int maxLength) {
       throw _invalid();
     }
   }
+}
+
+/// Byte di una stringa come valore JSON canonico UTF-8 (virgolette
+/// incluse), per difetto: serve solo a rifiutare in anticipo ciò che
+/// sfora di sicuro, mai a rifiutare ciò che potrebbe starci.
+int _jsonStringBytes(String value) {
+  var bytes = 2;
+  final units = value.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final unit = units[i];
+    if (unit == 0x22 || unit == 0x5c) {
+      bytes += 2; // \" \\
+    } else if (unit < 0x20) {
+      // \b \f \n \r \t corti, gli altri \u00XX.
+      bytes +=
+          (unit == 0x08 ||
+              unit == 0x09 ||
+              unit == 0x0a ||
+              unit == 0x0c ||
+              unit == 0x0d)
+          ? 2
+          : 6;
+    } else if (unit < 0x80) {
+      bytes += 1;
+    } else if (unit < 0x800) {
+      bytes += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 < units.length &&
+          units[i + 1] >= 0xdc00 &&
+          units[i + 1] <= 0xdfff) {
+        bytes += 4; // coppia surrogata: un rune, 4 byte UTF-8
+        i++;
+      } else {
+        bytes += 6; // surrogato solitario: jsonEncode lo escapa
+      }
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > kWebDavManifestMaxBytes) return bytes;
+  }
+  return bytes;
 }
 
 /// JSON canonico: chiavi ordinate ricorsivamente, nessun whitespace.
@@ -813,20 +996,179 @@ void _prescanJson(String text) {
 }
 
 /// Verifica iterativa che [value] non superi [maxDepth] livelli di
-/// Map/List (cicli inclusi: la profondità cresce e scatta il tetto).
+/// Map/List (cicli inclusi: la profondità cresce e scatta il tetto) e
+/// che i nodi ESPANSI restino sotto tetto: un DAG condiviso con
+/// ramificazione alta espanderebbe esponenzialmente anche a profondità
+/// piccola, e lo stack stesso non deve crescere oltre il tetto (i
+/// nodi si contano all'inserimento, non all'estrazione).
 void _requireShallow(Object? value, int maxDepth) {
+  var nodes = 1;
   final stack = <(Object?, int)>[(value, 0)];
   while (stack.isNotEmpty) {
     final (current, depth) = stack.removeLast();
     if (depth > maxDepth) throw _invalid();
     if (current is Map) {
       for (final entry in current.values) {
+        if (++nodes > kWebDavManifestMaxOrderingNodes) throw _invalid();
         stack.add((entry, depth + 1));
       }
     } else if (current is List) {
       for (final entry in current) {
+        if (++nodes > kWebDavManifestMaxOrderingNodes) throw _invalid();
         stack.add((entry, depth + 1));
       }
     }
   }
+}
+
+/// Oltre questo valore il format riportato nell'eccezione è saturato:
+/// un intero JSON oltre int64 non sta in un int Dart.
+const int _saturatedFormat = 9223372036854775807;
+
+/// Format futuro riconoscibile da un valore già decodificato, o null.
+/// Riconoscibili: int > supportato, double integrale >= 2 (2.0 e gli
+/// interi oltre int64 che jsonDecode rende double), stringa numerica
+/// integrale ("2", "2.0", cifre oltre int64). Non integrale (2.5),
+/// negativo, bool/null/oggetti: non è un format, è malformato.
+int? _futureFormatOf(Object? value) {
+  if (value is int) {
+    return value > kWebDavManifestFormat ? value : null;
+  }
+  if (value is double) {
+    if (!value.isFinite || value < 2 || value != value.truncateToDouble()) {
+      return null;
+    }
+    return value >= _saturatedFormat ? _saturatedFormat : value.toInt();
+  }
+  if (value is String) {
+    final match = RegExp(r'^\+?(\d+)(?:\.0+)?$').firstMatch(value.trim());
+    if (match == null) return null;
+    final digits = match.group(1)!.replaceFirst(RegExp(r'^0+'), '');
+    if (digits.isEmpty) return null; // "0", "0.0"
+    if (digits.length > 18) return _saturatedFormat;
+    final parsed = int.parse(digits);
+    return parsed > kWebDavManifestFormat ? parsed : null;
+  }
+  return null;
+}
+
+/// Se il `format` di primo livello è riconoscibile come futuro, lancia
+/// [WebDavUnsupportedFormatException]; altrimenti torna in silenzio e
+/// l'errore di parsing originale resta quello riportato. Scansione
+/// tollerante e iterativa: tollera annidamento profondo, duplicati
+/// altrui e troncamenti dopo il format, ma un `format` duplicato è
+/// ambiguo e non viene riconosciuto.
+void _throwIfRecognizableFutureFormat(String text) {
+  final future = _recognizeFutureFormat(text);
+  if (future != null) throw WebDavUnsupportedFormatException(future);
+}
+
+int? _recognizeFutureFormat(String text) {
+  final units = text.codeUnits;
+  var i = 0;
+
+  void skipWhitespace() {
+    while (i < units.length &&
+        (units[i] == 0x20 ||
+            units[i] == 0x09 ||
+            units[i] == 0x0a ||
+            units[i] == 0x0d)) {
+      i++;
+    }
+  }
+
+  // Legge una stringa JSON a partire da units[i] == '"'; null se rotta.
+  String? parseString() {
+    final start = i;
+    i++;
+    while (i < units.length) {
+      final unit = units[i];
+      if (unit == 0x5c) {
+        i += 2;
+        continue;
+      }
+      if (unit == 0x22) {
+        i++;
+        try {
+          final decoded = jsonDecode(text.substring(start, i));
+          return decoded is String ? decoded : null;
+        } on FormatException {
+          return null;
+        }
+      }
+      i++;
+    }
+    return null;
+  }
+
+  skipWhitespace();
+  if (i >= units.length || units[i] != 0x7b) return null; // non oggetto
+
+  var depth = 0;
+  var atKeyPosition = false;
+  var formatKeys = 0;
+  int? future;
+
+  while (i < units.length) {
+    final unit = units[i];
+    if (unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d) {
+      i++;
+      continue;
+    }
+    if (unit == 0x22) {
+      // Stringa: chiave solo a profondità 1 in posizione chiave.
+      final isKey = depth == 1 && atKeyPosition;
+      final value = parseString();
+      if (value == null) return null;
+      if (!isKey) continue;
+      atKeyPosition = false;
+      skipWhitespace();
+      if (i >= units.length || units[i] != 0x3a) return null; // manca ':'
+      i++;
+      skipWhitespace();
+      if (value != 'format') continue;
+      if (++formatKeys > 1) return null; // ambiguo
+      if (i >= units.length) return null;
+      final first = units[i];
+      if (first == 0x22) {
+        final raw = parseString();
+        if (raw == null) return null;
+        future = _futureFormatOf(raw);
+      } else if (first == 0x2d || (first >= 0x30 && first <= 0x39)) {
+        final start = i;
+        while (i < units.length &&
+            ((units[i] >= 0x30 && units[i] <= 0x39) ||
+                units[i] == 0x2e ||
+                units[i] == 0x65 ||
+                units[i] == 0x45 ||
+                units[i] == 0x2b ||
+                units[i] == 0x2d)) {
+          i++;
+        }
+        future = _futureFormatOf(num.tryParse(text.substring(start, i)));
+      }
+      // Oggetto/array/bool/null come format: non riconoscibile, la
+      // scansione prosegue per escludere un secondo format ambiguo.
+      continue;
+    }
+    if (unit == 0x7b || unit == 0x5b) {
+      depth++;
+      i++;
+      if (depth == 1 && unit == 0x7b) atKeyPosition = true;
+      continue;
+    }
+    if (unit == 0x7d || unit == 0x5d) {
+      depth--;
+      i++;
+      if (depth < 0) return null;
+      continue;
+    }
+    if (unit == 0x2c) {
+      i++;
+      if (depth == 1) atKeyPosition = true;
+      continue;
+    }
+    i++; // ':', numeri e letterali fuori dal format catturato
+  }
+  return formatKeys == 1 ? future : null;
 }
