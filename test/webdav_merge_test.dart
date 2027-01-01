@@ -1,0 +1,1735 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scripta/features/sync/models/sync_models.dart';
+import 'package:scripta/features/sync/webdav/webdav_merge.dart';
+
+const t0 = 1700000000000;
+const hour = 60 * 60 * 1000;
+const day = 24 * hour;
+const now = t0 + 30 * day;
+
+NoteChangeDto noteDto(
+  String id, {
+  String title = 'Titolo',
+  String content = '',
+  String? folderId,
+  bool isPinned = false,
+  bool isFavorite = false,
+  int orderIndex = 0,
+  int createdAt = t0,
+  int updatedAt = t0,
+  int? deletedAt,
+}) => NoteChangeDto(
+  id: id,
+  title: title,
+  content: content,
+  folderId: folderId,
+  isFavorite: isFavorite,
+  isPinned: isPinned,
+  orderIndex: orderIndex,
+  createdAt: createdAt,
+  updatedAt: updatedAt,
+  deletedAt: deletedAt,
+);
+
+WebDavLocalNote ln(
+  String id, {
+  String title = 'Titolo',
+  String content = 'testo',
+  String? folderId,
+  bool isPinned = false,
+  int updatedAt = t0,
+  int? deletedAt,
+  bool dirty = false,
+  String? hash,
+  int? cua,
+}) => WebDavLocalNote(
+  dto: noteDto(
+    id,
+    title: title,
+    content: content,
+    folderId: folderId,
+    isPinned: isPinned,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+  dirty: dirty,
+  contentHash: hash ?? 'h-$content',
+  contentUpdatedAt: cua ?? updatedAt,
+  contentSizeBytes: content.length,
+);
+
+WebDavRemoteNote rn(
+  String id, {
+  String title = 'Titolo',
+  String? folderId,
+  bool isPinned = false,
+  int updatedAt = t0,
+  int? deletedAt,
+  String hash = 'h-testo',
+  int? cua,
+  int size = 5,
+}) => WebDavRemoteNote(
+  dto: noteDto(
+    id,
+    title: title,
+    folderId: folderId,
+    isPinned: isPinned,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+  contentUpdatedAt: cua ?? updatedAt,
+  sha256: hash,
+  sizeBytes: size,
+);
+
+FolderChangeDto folderDto(
+  String id, {
+  String name = 'Cartella',
+  String? parentId,
+  int updatedAt = t0,
+  int? deletedAt,
+}) => FolderChangeDto(
+  id: id,
+  name: name,
+  parentId: parentId,
+  updatedAt: updatedAt,
+  deletedAt: deletedAt,
+);
+
+WebDavLocalFolder lf(
+  String id, {
+  String name = 'Cartella',
+  String? parentId,
+  int updatedAt = t0,
+  int? deletedAt,
+  bool dirty = false,
+  List<String> descFolders = const [],
+  List<String> descNotes = const [],
+  List<String> descAttachments = const [],
+}) => WebDavLocalFolder(
+  dto: folderDto(
+    id,
+    name: name,
+    parentId: parentId,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+  dirty: dirty,
+  descendantFolderIds: descFolders,
+  descendantNoteIds: descNotes,
+  descendantAttachmentIds: descAttachments,
+);
+
+WebDavRemoteFolder rf(
+  String id, {
+  String name = 'Cartella',
+  String? parentId,
+  int updatedAt = t0,
+  int? deletedAt,
+  List<String> descFolders = const [],
+  List<String> descNotes = const [],
+  List<String> descAttachments = const [],
+}) => WebDavRemoteFolder(
+  dto: folderDto(
+    id,
+    name: name,
+    parentId: parentId,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+  descendantFolderIds: descFolders,
+  descendantNoteIds: descNotes,
+  descendantAttachmentIds: descAttachments,
+);
+
+AttachmentChangeDto attDto(
+  String id, {
+  String name = 'file.pdf',
+  String? folderId,
+  String sha = 'sha-a',
+  int size = 100,
+  bool isPinned = false,
+  int updatedAt = t0,
+  int? deletedAt,
+}) => AttachmentChangeDto(
+  id: id,
+  name: name,
+  folderId: folderId,
+  kind: 'pdf',
+  mime: 'application/pdf',
+  sizeBytes: size,
+  sha256: sha,
+  isFavorite: false,
+  isPinned: isPinned,
+  createdAt: t0,
+  updatedAt: updatedAt,
+  deletedAt: deletedAt,
+);
+
+WebDavLocalAttachment la(
+  String id, {
+  String? folderId,
+  String sha = 'sha-a',
+  bool isPinned = false,
+  int updatedAt = t0,
+  int? deletedAt,
+  bool dirty = false,
+  bool hasLocalBlob = true,
+}) => WebDavLocalAttachment(
+  dto: attDto(
+    id,
+    folderId: folderId,
+    sha: sha,
+    isPinned: isPinned,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+  dirty: dirty,
+  hasLocalBlob: hasLocalBlob,
+);
+
+WebDavRemoteAttachment ra(
+  String id, {
+  String? folderId,
+  String sha = 'sha-a',
+  bool isPinned = false,
+  int updatedAt = t0,
+  int? deletedAt,
+}) => WebDavRemoteAttachment(
+  dto: attDto(
+    id,
+    folderId: folderId,
+    sha: sha,
+    isPinned: isPinned,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  ),
+);
+
+WebDavBaseNote baseNote(
+  String id, {
+  String title = 'Titolo',
+  String? folderId,
+  bool isPinned = false,
+  String hash = 'h-testo',
+  int cua = t0,
+  int updatedAt = t0,
+  int? deletedAt,
+}) {
+  final dto = noteDto(
+    id,
+    title: title,
+    folderId: folderId,
+    isPinned: isPinned,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  );
+  return WebDavBaseNote(
+    contentHash: hash,
+    contentUpdatedAt: cua,
+    metadataFingerprint: webDavNoteMetadataFingerprint(dto),
+    metadataUpdatedAt: updatedAt,
+    deleted: deletedAt != null,
+  );
+}
+
+WebDavBaseFolder baseFolder(
+  String id, {
+  String name = 'Cartella',
+  String? parentId,
+  int updatedAt = t0,
+  int? deletedAt,
+}) {
+  final dto = folderDto(
+    id,
+    name: name,
+    parentId: parentId,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  );
+  return WebDavBaseFolder(
+    metadataFingerprint: webDavFolderMetadataFingerprint(dto),
+    updatedAt: updatedAt,
+    deleted: deletedAt != null,
+  );
+}
+
+WebDavBaseAttachment baseAtt(
+  String id, {
+  String? folderId,
+  String sha = 'sha-a',
+  int updatedAt = t0,
+  int? deletedAt,
+}) {
+  final dto = attDto(
+    id,
+    folderId: folderId,
+    sha: sha,
+    updatedAt: updatedAt,
+    deletedAt: deletedAt,
+  );
+  return WebDavBaseAttachment(
+    metadataFingerprint: webDavAttachmentMetadataFingerprint(dto),
+    updatedAt: updatedAt,
+    deleted: deletedAt != null,
+    sha256: sha,
+  );
+}
+
+WebDavRemoteFile noteFile(
+  String id, {
+  String etag = 'e1',
+  int size = 5,
+  int mtime = t0,
+}) => WebDavRemoteFile(
+  path: 'notes/$id.md',
+  etag: etag,
+  sizeBytes: size,
+  mtimeMillis: mtime,
+);
+
+WebDavRemoteFile attFile(
+  String id, {
+  String ext = 'pdf',
+  String etag = 'e1',
+  int size = 100,
+  int mtime = t0,
+}) => WebDavRemoteFile(
+  path: 'attachments/$id.$ext',
+  etag: etag,
+  sizeBytes: size,
+  mtimeMillis: mtime,
+);
+
+WebDavBaseState baseWith({
+  Map<String, WebDavBaseNote> notes = const {},
+  Map<String, WebDavBaseFolder> folders = const {},
+  Map<String, WebDavBaseAttachment> attachments = const {},
+  WebDavOrderingSnapshot? ordering,
+  Map<String, WebDavRemoteFileFingerprint> files = const {},
+}) => WebDavBaseState(
+  notes: notes,
+  folders: folders,
+  attachments: attachments,
+  ordering: ordering,
+  files: files,
+);
+
+WebDavMergePlan plan({
+  List<WebDavLocalFolder> localFolders = const [],
+  List<WebDavLocalNote> localNotes = const [],
+  List<WebDavLocalAttachment> localAttachments = const [],
+  List<WebDavRemoteFolder> remoteFolders = const [],
+  List<WebDavRemoteNote> remoteNotes = const [],
+  List<WebDavRemoteAttachment> remoteAttachments = const [],
+  WebDavOrderingSnapshot? remoteOrdering,
+  int generation = 1,
+  int generatedAt = t0,
+  WebDavBaseState base = const WebDavBaseState(),
+  List<WebDavRemoteFile> files = const [],
+  WebDavOrderingSnapshot? localOrdering,
+  bool syncOrdering = true,
+  bool massDeletionConfirmed = false,
+  bool manifestCreatedOrRebuilt = false,
+  Set<String> previousManifestPaths = const {},
+  Map<String, String> verifiedExternal = const {},
+  int nowMillis = now,
+}) => planWebDavMerge(
+  WebDavMergeInput(
+    localFolders: localFolders,
+    localNotes: localNotes,
+    localAttachments: localAttachments,
+    remoteManifest: WebDavManifestSnapshot(
+      generation: generation,
+      generatedAt: generatedAt,
+      folders: remoteFolders,
+      notes: remoteNotes,
+      attachments: remoteAttachments,
+      ordering: remoteOrdering,
+    ),
+    base: base,
+    remoteFiles: files,
+    nowMillis: nowMillis,
+    localOrdering: localOrdering,
+    syncOrdering: syncOrdering,
+    massDeletionConfirmed: massDeletionConfirmed,
+    manifestCreatedOrRebuilt: manifestCreatedOrRebuilt,
+    previousManifestPaths: previousManifestPaths,
+    verifiedExternalContentHashes: verifiedExternal,
+  ),
+);
+
+bool hasWarning(WebDavMergePlan p, WebDavWarningCode code) =>
+    p.warnings.any((w) => w.code == code);
+
+void main() {
+  group('base: propagazione semplice', () {
+    test('no-op identico con base', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1')],
+        base: baseWith(
+          notes: {'n1': baseNote('n1')},
+          files: {
+            'notes/n1.md': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 5,
+              mtimeMillis: t0,
+            ),
+          },
+        ),
+        files: [noteFile('n1')],
+      );
+      expect(p.canExecute, isTrue);
+      expect(p.isNoOp, isTrue);
+      expect(p.manifestWriteNeeded, isFalse);
+      expect(p.resultingManifest.generation, 1);
+    });
+
+    test('nota locale nuova: upload + manifest + markClean + base', () {
+      final p = plan(localNotes: [ln('n1', dirty: true)], generation: 0);
+      expect(p.uploads.single.entityId, 'n1');
+      expect(p.uploads.single.path, 'notes/n1.md');
+      expect(p.manifestWriteNeeded, isTrue);
+      expect(p.resultingManifest.generation, 1);
+      expect(p.resultingManifest.notes.single.sha256, 'h-testo');
+      expect(p.markCleanAfterSuccess.noteIds, ['n1']);
+      expect(p.nextBaseState.notes['n1']!.contentHash, 'h-testo');
+      expect(p.baseFileFingerprintsPendingUpload, ['notes/n1.md']);
+    });
+
+    test('nota remota nuova: download + apply', () {
+      final p = plan(remoteNotes: [rn('n1')], files: [noteFile('n1')]);
+      expect(p.downloads.single.reason, WebDavDownloadReason.remoteContent);
+      expect(p.downloads.single.expectedSha256, 'h-testo');
+      expect(
+        p.applyNotes.single.contentSource,
+        WebDavContentSource.remoteManifest,
+      );
+      expect(p.manifestWriteNeeded, isFalse);
+    });
+
+    test('primo sync unione librerie disgiunte', () {
+      final p = plan(
+        localNotes: [ln('a', dirty: true)],
+        remoteNotes: [rn('b')],
+        files: [noteFile('b')],
+      );
+      expect(p.uploads.map((u) => u.entityId), ['a']);
+      expect(p.downloads.map((d) => d.entityId), ['b']);
+      expect(p.resultingManifest.notes.map((n) => n.dto.id), ['a', 'b']);
+      expect(p.conflictCopies, isEmpty);
+    });
+
+    test('edit locale pulito da base: upload senza copia', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'nuovo', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.uploads.single.sha256, 'h-nuovo');
+      expect(p.conflictCopies, isEmpty);
+      expect(p.applyNotes, isEmpty);
+    });
+
+    test('edit remoto da base: download senza copia', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour, size: 5)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', etag: 'e2')],
+      );
+      expect(p.downloads.single.expectedSha256, 'h-nuovo');
+      expect(p.conflictCopies, isEmpty);
+      expect(p.applyNotes.single.contentHash, 'h-nuovo');
+    });
+  });
+
+  group('conflitti contenuto due dispositivi', () {
+    test('entrambi divergenti, remoto più recente: copia locale', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [
+          rn('n1', hash: 'h-remoto', updatedAt: t0 + 2 * hour, size: 6),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', etag: 'e2', size: 6)],
+      );
+      expect(p.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(p.conflictCopies.single.contentHash, 'h-locale');
+      expect(p.downloads.single.reason, WebDavDownloadReason.remoteContent);
+      expect(p.applyNotes.single.contentHash, 'h-remoto');
+      expect(p.uploads, isEmpty);
+      expect(hasWarning(p, WebDavWarningCode.contentConflict), isTrue);
+    });
+
+    test('entrambi divergenti, locale più recente: copia remota scaricata', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteNotes: [
+          rn('n1', hash: 'h-remoto', updatedAt: t0 + hour, size: 6),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', etag: 'e2', size: 6)],
+      );
+      expect(p.conflictCopies.single.loserSide, WebDavSide.remote);
+      expect(
+        p.downloads.single.reason,
+        WebDavDownloadReason.remoteConflictCopy,
+      );
+      expect(p.downloads.single.expectedSha256, 'h-remoto');
+      expect(p.uploads.single.sha256, 'h-locale');
+      expect(p.resultingManifest.notes.single.sha256, 'h-locale');
+    });
+
+    test('parità timestamp hash diversi: conflitto, hash maggiore vince', () {
+      final localWins = plan(
+        localNotes: [
+          ln(
+            'n1',
+            content: 'x',
+            hash: 'bbb',
+            dirty: true,
+            updatedAt: t0 + hour,
+          ),
+        ],
+        remoteNotes: [rn('n1', hash: 'aaa', updatedAt: t0 + hour, size: 1)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', size: 1)],
+      );
+      expect(localWins.conflictCopies.single.loserSide, WebDavSide.remote);
+      expect(localWins.uploads.single.sha256, 'bbb');
+
+      final remoteWins = plan(
+        localNotes: [
+          ln(
+            'n1',
+            content: 'x',
+            hash: 'aaa',
+            dirty: true,
+            updatedAt: t0 + hour,
+          ),
+        ],
+        remoteNotes: [rn('n1', hash: 'bbb', updatedAt: t0 + hour, size: 1)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', size: 1)],
+      );
+      expect(remoteWins.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(remoteWins.applyNotes.single.contentHash, 'bbb');
+    });
+
+    test('stesso id senza base contenuti diversi: conflitto con copia', () {
+      final p = plan(
+        localNotes: [ln('n1', content: 'locale', dirty: true, updatedAt: t0)],
+        remoteNotes: [
+          rn('n1', hash: 'h-remoto', updatedAt: t0 + hour, size: 6),
+        ],
+        files: [noteFile('n1', size: 6)],
+      );
+      expect(p.conflictCopies.single.loserSide, WebDavSide.local);
+    });
+
+    test('simulazione due dispositivi sequenziale', () {
+      // Base comune, A edita e sincronizza, B aveva editato offline prima.
+      final base = baseWith(
+        notes: {'n1': baseNote('n1')},
+        files: {
+          'notes/n1.md': const WebDavRemoteFileFingerprint(
+            etag: 'e1',
+            sizeBytes: 5,
+            mtimeMillis: t0,
+          ),
+        },
+      );
+      final planA = plan(
+        localNotes: [
+          ln('n1', content: 'da-A', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: base,
+        files: [noteFile('n1')],
+      );
+      expect(planA.uploads.single.sha256, 'h-da-A');
+      final manifestAfterA = planA.resultingManifest;
+      final planB = planWebDavMerge(
+        WebDavMergeInput(
+          localNotes: [
+            ln('n1', content: 'da-B', dirty: true, updatedAt: t0 + hour),
+          ],
+          remoteManifest: manifestAfterA,
+          base: base,
+          remoteFiles: [
+            noteFile('n1', etag: 'e2', size: 4, mtime: t0 + 2 * hour),
+          ],
+          nowMillis: now,
+        ),
+      );
+      expect(planB.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(planB.conflictCopies.single.contentHash, 'h-da-B');
+      expect(planB.applyNotes.single.contentHash, 'h-da-A');
+      expect(planB.manifestWriteNeeded, isFalse);
+    });
+  });
+
+  group('content_updated_at separato dai metadati', () {
+    test('pin locale vs edit testo remoto: entrambi sopravvivono', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', isPinned: true, dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [
+          rn(
+            'n1',
+            hash: 'h-nuovo',
+            updatedAt: t0 + 2 * hour,
+            cua: t0 + 2 * hour,
+          ),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1', etag: 'e2')],
+      );
+      expect(p.conflictCopies, isEmpty);
+      expect(p.downloads.single.expectedSha256, 'h-nuovo');
+      expect(p.applyNotes.single.dto.isPinned, isTrue);
+      expect(p.applyNotes.single.contentHash, 'h-nuovo');
+      expect(p.uploads, isEmpty);
+      // Il pin entra nel manifest risultante.
+      expect(p.manifestWriteNeeded, isTrue);
+      expect(p.resultingManifest.notes.single.dto.isPinned, isTrue);
+      expect(p.resultingManifest.notes.single.sha256, 'h-nuovo');
+    });
+
+    test('edit testo locale vs pin remoto: upload + apply metadati', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'nuovo', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1', isPinned: true, updatedAt: t0 + 2 * hour)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.conflictCopies, isEmpty);
+      expect(p.uploads.single.sha256, 'h-nuovo');
+      expect(p.applyNotes.single.dto.isPinned, isTrue);
+      expect(p.applyNotes.single.contentSource, WebDavContentSource.local);
+      expect(p.resultingManifest.notes.single.dto.isPinned, isTrue);
+      expect(p.resultingManifest.notes.single.sha256, 'h-nuovo');
+      expect(p.resultingManifest.notes.single.contentUpdatedAt, t0 + hour);
+    });
+
+    test('rinomina concorrente solo metadati: LWW senza copia', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', title: 'Locale', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1', title: 'Remoto', updatedAt: t0 + 2 * hour)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.conflictCopies, isEmpty);
+      expect(p.applyNotes.single.dto.title, 'Remoto');
+      expect(hasWarning(p, WebDavWarningCode.metadataConflict), isTrue);
+    });
+  });
+
+  group('tombstone e delete-vs-edit', () {
+    test('tombstone remoto su locale pulita: apply + delete file post', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
+      expect(p.postManifestFileDeletions.single.path, 'notes/n1.md');
+      expect(
+        p.postManifestFileDeletions.single.reason,
+        WebDavFileDeletionReason.tombstone,
+      );
+      expect(p.massDeletionGuard.triggered, isFalse);
+      expect(p.nextBaseState.notes['n1']!.deleted, isTrue);
+      expect(p.conflictCopies, isEmpty);
+    });
+
+    test('tombstone locale dirty: manifest, purge e markClean', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', dirty: true, updatedAt: t0 + hour, deletedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.resultingManifest.notes.single.dto.deletedAt, t0 + hour);
+      expect(p.postManifestFileDeletions.single.path, 'notes/n1.md');
+      expect(p.purgeLocalTombstonesAfterSuccess.noteIds, ['n1']);
+      expect(p.markCleanAfterSuccess.noteIds, ['n1']);
+      expect(p.uploads, isEmpty);
+    });
+
+    test('edit locale più recente di tombstone remoto: risorge', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'nuovo', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteNotes: [rn('n1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.resultingManifest.notes.single.dto.deletedAt, isNull);
+      expect(p.uploads.single.sha256, 'h-nuovo');
+      expect(p.conflictCopies, isEmpty);
+      expect(hasWarning(p, WebDavWarningCode.deleteVsEdit), isTrue);
+    });
+
+    test('tombstone remoto più recente di edit locale: copia locale', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'nuovo', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [
+          rn('n1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.applyNotes.single.dto.deletedAt, t0 + 2 * hour);
+      expect(p.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(p.conflictCopies.single.contentHash, 'h-nuovo');
+    });
+
+    test('delete vs pin-only: tombstone vince senza copia', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', isPinned: true, dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [
+          rn('n1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.applyNotes.single.dto.deletedAt, t0 + 2 * hour);
+      expect(p.conflictCopies, isEmpty);
+    });
+
+    test('assenza dal manifest di nota pulita nota alla base: cancellata', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        generatedAt: t0 + hour,
+      );
+      expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
+      expect(
+        hasWarning(p, WebDavWarningCode.remoteDeletionImpliedByAbsence),
+        isTrue,
+      );
+      expect(p.resultingManifest.notes.single.dto.deletedAt, t0 + hour);
+    });
+
+    test('nota pulita non in base assente remoto: unione, non cancellata', () {
+      final p = plan(localNotes: [ln('n1')]);
+      expect(p.applyNotes, isEmpty);
+      expect(p.uploads.single.entityId, 'n1');
+    });
+
+    test('file tombstone con size incoerente: non cancellato, segnalato', () {
+      final p = plan(
+        remoteNotes: [rn('n1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        files: [noteFile('n1', size: 99)],
+      );
+      expect(p.postManifestFileDeletions, isEmpty);
+      expect(p.orphanFilesToReport.single.path, 'notes/n1.md');
+      expect(p.orphanFilesToReport.single.known, isTrue);
+    });
+  });
+
+  group('cascata cartelle', () {
+    test('tombstone cartella remoto forza discendente registrato pulito', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [ln('n1', folderId: 'f1')],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: ['n1'],
+          ),
+        ],
+        remoteNotes: [rn('n1', folderId: 'f1')],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {'n1': baseNote('n1', folderId: 'f1')},
+        ),
+        files: [noteFile('n1')],
+      );
+      expect(p.forcedCascadeTombstones.single.entityId, 'n1');
+      expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
+      expect(p.conflictCopies, isEmpty);
+      expect(p.postManifestFileDeletions.single.path, 'notes/n1.md');
+      expect(p.resultingManifest.notes.single.dto.deletedAt, isNotNull);
+    });
+
+    test('discendente registrato editato in locale: forzato con copia', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [
+          ln(
+            'n1',
+            folderId: 'f1',
+            content: 'editato',
+            dirty: true,
+            updatedAt: t0 + 5 * hour,
+          ),
+        ],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: ['n1'],
+          ),
+        ],
+        remoteNotes: [rn('n1', folderId: 'f1')],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {'n1': baseNote('n1', folderId: 'f1')},
+        ),
+        files: [noteFile('n1')],
+      );
+      // Forzato a prescindere da updatedAt più recente dell'edit.
+      expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
+      expect(p.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(p.conflictCopies.single.folderId, isNull);
+    });
+
+    test('nota apparsa dopo in cartella cancellata: salvata in radice', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: ['vecchia'],
+          ),
+        ],
+        remoteNotes: [rn('nuova', folderId: 'f1', updatedAt: t0 + 2 * hour)],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+        files: [noteFile('nuova')],
+      );
+      expect(p.rescuedToRoot.single.entityId, 'nuova');
+      expect(p.rescuedToRoot.single.reason, WebDavRescueReason.folderTombstone);
+      expect(p.applyNotes.single.dto.folderId, isNull);
+      expect(p.applyNotes.single.dto.deletedAt, isNull);
+      final manifestNote = p.resultingManifest.notes.firstWhere(
+        (n) => n.dto.id == 'nuova',
+      );
+      expect(manifestNote.dto.folderId, isNull);
+      // La vecchia registrata assente ovunque resta tombstone nel manifest.
+      final old = p.resultingManifest.notes.firstWhere(
+        (n) => n.dto.id == 'vecchia',
+      );
+      expect(old.dto.deletedAt, isNotNull);
+    });
+
+    test('nota locale dirty in cartella cancellata non registrata: radice', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [
+          ln('n1', folderId: 'f1', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteFolders: [rf('f1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+      );
+      expect(p.rescuedToRoot.single.entityId, 'n1');
+      expect(p.uploads.single.entityId, 'n1');
+      expect(p.applyNotes.single.dto.folderId, isNull);
+      expect(p.resultingManifest.notes.single.dto.folderId, isNull);
+    });
+
+    test('cancellazione cartella locale forza discendente remoto editato', () {
+      final p = plan(
+        localFolders: [
+          lf(
+            'f1',
+            dirty: true,
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: ['n1'],
+          ),
+        ],
+        localNotes: [ln('n1', folderId: 'f1')],
+        remoteFolders: [rf('f1')],
+        remoteNotes: [
+          rn(
+            'n1',
+            folderId: 'f1',
+            hash: 'h-remoto',
+            updatedAt: t0 + 2 * hour,
+            size: 6,
+          ),
+        ],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {'n1': baseNote('n1', folderId: 'f1')},
+        ),
+        files: [noteFile('n1', etag: 'e2', size: 6)],
+      );
+      expect(p.forcedCascadeTombstones.single.sourceSide, WebDavSide.local);
+      expect(p.conflictCopies.single.loserSide, WebDavSide.remote);
+      expect(
+        p.downloads.single.reason,
+        WebDavDownloadReason.remoteConflictCopy,
+      );
+      expect(p.resultingManifest.folders.single.dto.deletedAt, t0 + hour);
+      expect(p.resultingManifest.folders.single.descendantNoteIds, ['n1']);
+      expect(p.postManifestFileDeletions.single.path, 'notes/n1.md');
+    });
+
+    test('cascata annidata: sottocartella forzata forza i suoi registrati', () {
+      final p = plan(
+        localFolders: [
+          lf('root'),
+          lf('sub', parentId: 'root'),
+        ],
+        localNotes: [ln('n1', folderId: 'sub')],
+        remoteFolders: [
+          rf(
+            'root',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descFolders: ['sub'],
+          ),
+          rf('sub', parentId: 'root', descNotes: ['n1']),
+        ],
+        remoteNotes: [rn('n1', folderId: 'sub')],
+        base: baseWith(
+          folders: {
+            'root': baseFolder('root'),
+            'sub': baseFolder('sub', parentId: 'root'),
+          },
+          notes: {'n1': baseNote('n1', folderId: 'sub')},
+        ),
+        files: [noteFile('n1')],
+      );
+      final forcedIds = p.forcedCascadeTombstones.map((f) => f.entityId);
+      expect(forcedIds, containsAll(['sub', 'n1']));
+      expect(p.applyNotes.single.dto.deletedAt, isNotNull);
+    });
+
+    test('allegato registrato forzato senza copia', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localAttachments: [la('a1', folderId: 'f1')],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descAttachments: ['a1'],
+          ),
+        ],
+        remoteAttachments: [ra('a1', folderId: 'f1')],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          attachments: {'a1': baseAtt('a1', folderId: 'f1')},
+        ),
+        files: [attFile('a1')],
+      );
+      expect(
+        p.forcedCascadeTombstones.single.kind,
+        WebDavMergeEntityKind.attachment,
+      );
+      expect(p.applyAttachments.single.dto.deletedAt, t0 + hour);
+      expect(p.postManifestFileDeletions.single.path, 'attachments/a1.pdf');
+      expect(p.conflictCopies, isEmpty);
+    });
+
+    test('riferimento cartella inesistente: radice con avviso', () {
+      final p = plan(localNotes: [ln('n1', folderId: 'fantasma', dirty: true)]);
+      expect(p.rescuedToRoot.single.reason, WebDavRescueReason.danglingFolder);
+      expect(p.resultingManifest.notes.single.dto.folderId, isNull);
+    });
+
+    test('ciclo parent cartelle spezzato deterministicamente', () {
+      final p = plan(
+        localFolders: [
+          lf('a', parentId: 'b', dirty: true),
+          lf('b', parentId: 'a', dirty: true),
+        ],
+      );
+      expect(p.rescuedToRoot.single.entityId, 'a');
+      expect(p.rescuedToRoot.single.reason, WebDavRescueReason.folderCycle);
+      final a = p.resultingManifest.folders.firstWhere((f) => f.dto.id == 'a');
+      final b = p.resultingManifest.folders.firstWhere((f) => f.dto.id == 'b');
+      expect(a.dto.parentId, isNull);
+      expect(b.dto.parentId, 'a');
+    });
+  });
+
+  group('modifiche esterne .md', () {
+    WebDavBaseState externalBase() => baseWith(
+      notes: {'n1': baseNote('n1')},
+      files: {
+        'notes/n1.md': const WebDavRemoteFileFingerprint(
+          etag: 'e1',
+          sizeBytes: 5,
+          mtimeMillis: t0,
+        ),
+      },
+    );
+
+    test('fingerprint cambiata a manifest invariato: verifica richiesta', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1')],
+        base: externalBase(),
+        files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + hour)],
+      );
+      expect(p.requiresExternalVerification, isTrue);
+      expect(p.canExecute, isFalse);
+      expect(
+        p.downloads.single.reason,
+        WebDavDownloadReason.externalVerification,
+      );
+      expect(p.downloads.single.expectedSha256, isNull);
+      expect(
+        hasWarning(p, WebDavWarningCode.externalNoteModifiedSuspected),
+        isTrue,
+      );
+    });
+
+    test(
+      'verificata, locale invariato: applica esterno, manifest aggiornato',
+      () {
+        final p = plan(
+          localNotes: [ln('n1')],
+          remoteNotes: [rn('n1')],
+          base: externalBase(),
+          files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + hour)],
+          verifiedExternal: {'n1': 'h-esterno'},
+        );
+        expect(p.canExecute, isTrue);
+        expect(
+          p.applyNotes.single.contentSource,
+          WebDavContentSource.externalFile,
+        );
+        expect(p.applyNotes.single.contentHash, 'h-esterno');
+        // Titolo invariato: vive nel manifest.
+        expect(p.applyNotes.single.dto.title, 'Titolo');
+        expect(p.resultingManifest.notes.single.sha256, 'h-esterno');
+        expect(p.resultingManifest.notes.single.sizeBytes, 9);
+        expect(p.resultingManifest.notes.single.contentUpdatedAt, t0 + hour);
+        expect(p.downloads, isEmpty);
+        expect(p.uploads, isEmpty);
+        expect(hasWarning(p, WebDavWarningCode.externalNoteModified), isTrue);
+      },
+    );
+
+    test('verificata ma hash uguale al manifest: nessun esterno', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1')],
+        base: externalBase(),
+        files: [noteFile('n1', etag: 'e2')],
+        verifiedExternal: {'n1': 'h-testo'},
+      );
+      expect(p.isNoOp, isTrue);
+    });
+
+    test('esterno vs edit locale più recente: locale vince, copia esterno', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: externalBase(),
+        files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+      );
+      expect(p.conflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.conflictCopies.single.contentHash, 'h-esterno');
+      expect(p.uploads.single.sha256, 'h-locale');
+      expect(p.resultingManifest.notes.single.sha256, 'h-locale');
+    });
+
+    test('esterno vs edit locale più vecchio: esterno vince, copia locale', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: externalBase(),
+        files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + 2 * hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+      );
+      expect(p.conflictCopies.single.loserSide, WebDavSide.local);
+      expect(
+        p.applyNotes.single.contentSource,
+        WebDavContentSource.externalFile,
+      );
+      expect(p.uploads, isEmpty);
+    });
+
+    test('cancellazione esterna file: ripristino da locale con avviso', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1')],
+        base: externalBase(),
+        files: const [],
+      );
+      expect(
+        p.uploads.single.reason,
+        WebDavUploadReason.restoreMissingRemoteFile,
+      );
+      expect(hasWarning(p, WebDavWarningCode.externalNoteDeleted), isTrue);
+      expect(p.applyNotes, isEmpty);
+    });
+
+    test('file mancante e vincitore remoto: blocco riparabile', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour)],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: const [],
+      );
+      expect(p.applyNotes, isEmpty);
+      expect(p.uploads, isEmpty);
+      // Manifest non revertito al contenuto locale.
+      expect(p.resultingManifest.notes.single.sha256, 'h-nuovo');
+      expect(p.manifestWriteNeeded, isFalse);
+      // Base non avanzata: il giro dopo riprova.
+      expect(p.nextBaseState.notes['n1']!.contentHash, 'h-testo');
+      expect(hasWarning(p, WebDavWarningCode.missingRemoteNoteFile), isTrue);
+    });
+
+    test('voce remota attiva senza file né locale: errore, niente apply', () {
+      final p = plan(remoteNotes: [rn('n1')], files: const []);
+      expect(p.applyNotes, isEmpty);
+      expect(p.downloads, isEmpty);
+      expect(p.resultingManifest.notes.single.sha256, 'h-testo');
+      expect(hasWarning(p, WebDavWarningCode.missingRemoteNoteFile), isTrue);
+    });
+  });
+
+  group('guardia cancellazione di massa', () {
+    List<WebDavLocalNote> cleanNotes(int n) => [
+      for (var i = 0; i < n; i++) ln('n$i'),
+    ];
+    Map<String, WebDavBaseNote> baseNotes(int n) => {
+      for (var i = 0; i < n; i++) 'n$i': baseNote('n$i'),
+    };
+
+    test('oltre 50% categoria: conferma richiesta, poi eseguibile', () {
+      final remote = [
+        for (var i = 0; i < 20; i++)
+          rn(
+            'n$i',
+            updatedAt: i < 11 ? t0 + hour : t0,
+            deletedAt: i < 11 ? t0 + hour : null,
+          ),
+      ];
+      final files = [for (var i = 0; i < 20; i++) noteFile('n$i')];
+      final p = plan(
+        localNotes: cleanNotes(20),
+        remoteNotes: remote,
+        base: baseWith(notes: baseNotes(20)),
+        files: files,
+      );
+      expect(p.massDeletionGuard.triggered, isTrue);
+      expect(p.massDeletionGuard.notesToDelete, 11);
+      expect(p.massDeletionGuard.cleanActiveNotes, 20);
+      expect(p.requiresMassDeletionConfirmation, isTrue);
+      expect(p.canExecute, isFalse);
+
+      final confirmed = plan(
+        localNotes: cleanNotes(20),
+        remoteNotes: remote,
+        base: baseWith(notes: baseNotes(20)),
+        files: files,
+        massDeletionConfirmed: true,
+      );
+      expect(confirmed.canExecute, isTrue);
+      expect(confirmed.applyNotes.length, 11);
+    });
+
+    test('oltre soglia assoluta anche sotto 50%', () {
+      final remote = [
+        for (var i = 0; i < 300; i++)
+          rn(
+            'n$i',
+            updatedAt: i < 101 ? t0 + hour : t0,
+            deletedAt: i < 101 ? t0 + hour : null,
+          ),
+      ];
+      final p = plan(
+        localNotes: cleanNotes(300),
+        remoteNotes: remote,
+        base: baseWith(notes: baseNotes(300)),
+        files: [for (var i = 0; i < 300; i++) noteFile('n$i')],
+      );
+      expect(p.massDeletionGuard.totalToDelete, 101);
+      expect(p.massDeletionGuard.triggered, isTrue);
+    });
+
+    test('cancellazione piccola non chiede conferma', () {
+      final p = plan(
+        localNotes: cleanNotes(2),
+        remoteNotes: [
+          rn('n0', updatedAt: t0 + hour, deletedAt: t0 + hour),
+          rn('n1'),
+        ],
+        base: baseWith(notes: baseNotes(2)),
+        files: [noteFile('n0'), noteFile('n1')],
+      );
+      expect(p.massDeletionGuard.triggered, isFalse);
+      expect(p.canExecute, isTrue);
+    });
+
+    test('manifest ostile vuoto contro base piena: guardia scatta', () {
+      final p = plan(
+        localNotes: cleanNotes(20),
+        base: baseWith(notes: baseNotes(20)),
+        generatedAt: t0 + hour,
+      );
+      expect(p.massDeletionGuard.notesToDelete, 20);
+      expect(p.massDeletionGuard.triggered, isTrue);
+      expect(p.canExecute, isFalse);
+    });
+
+    test('cancellazioni locali dirty non contano nella guardia', () {
+      final p = plan(
+        localNotes: [
+          for (var i = 0; i < 20; i++)
+            ln('n$i', dirty: true, updatedAt: t0 + hour, deletedAt: t0 + hour),
+        ],
+        remoteNotes: [for (var i = 0; i < 20; i++) rn('n$i')],
+        base: baseWith(notes: baseNotes(20)),
+        files: [for (var i = 0; i < 20; i++) noteFile('n$i')],
+      );
+      expect(p.massDeletionGuard.totalToDelete, 0);
+      expect(p.canExecute, isTrue);
+    });
+  });
+
+  group('orfani, temporanei, skew', () {
+    test('sconosciuto segnalato mai cancellato; noto vecchio cancellato', () {
+      final p = plan(
+        files: [
+          const WebDavRemoteFile(
+            path: 'notes/sconosciuta.md',
+            sizeBytes: 10,
+            mtimeMillis: t0 - 90 * day,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/vecchia.md',
+            sizeBytes: 10,
+            mtimeMillis: now - 31 * day,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/giovane.md',
+            sizeBytes: 10,
+            mtimeMillis: now - day,
+          ),
+          const WebDavRemoteFile(path: 'altro.txt', sizeBytes: 1),
+        ],
+        previousManifestPaths: {'notes/vecchia.md', 'notes/giovane.md'},
+      );
+      expect(p.postManifestFileDeletions.single.path, 'notes/vecchia.md');
+      expect(
+        p.postManifestFileDeletions.single.reason,
+        WebDavFileDeletionReason.knownOrphanGraceExpired,
+      );
+      final orphans = {for (final o in p.orphanFilesToReport) o.path: o.known};
+      expect(orphans['notes/sconosciuta.md'], isFalse);
+      expect(orphans['notes/giovane.md'], isTrue);
+      expect(orphans['altro.txt'], isFalse);
+      expect(hasWarning(p, WebDavWarningCode.orphanFileReported), isTrue);
+    });
+
+    test('nessuna pulizia nel giro di creazione/ricostruzione manifest', () {
+      final p = plan(
+        files: [
+          const WebDavRemoteFile(
+            path: 'notes/vecchia.md',
+            sizeBytes: 10,
+            mtimeMillis: now - 60 * day,
+          ),
+        ],
+        previousManifestPaths: {'notes/vecchia.md'},
+        manifestCreatedOrRebuilt: true,
+      );
+      expect(p.postManifestFileDeletions, isEmpty);
+      expect(p.orphanFilesToReport.single.known, isTrue);
+    });
+
+    test('temporanei: proprio e vecchio cancellati, giovane segnalato', () {
+      final p = plan(
+        files: [
+          const WebDavRemoteFile(
+            path: 'notes/n1.md.scripta-tmp-aaa',
+            mtimeMillis: now,
+            isOwnTemp: true,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/n2.md.scripta-tmp-bbb',
+            mtimeMillis: now - 25 * hour,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/n3.md.scripta-tmp-ccc',
+            mtimeMillis: now - hour,
+          ),
+        ],
+      );
+      expect(
+        p.tempFileDeletions.map((d) => d.path),
+        containsAll([
+          'notes/n1.md.scripta-tmp-aaa',
+          'notes/n2.md.scripta-tmp-bbb',
+        ]),
+      );
+      expect(p.orphanFilesToReport.single.path, 'notes/n3.md.scripta-tmp-ccc');
+    });
+
+    test('clock skew futuro oltre 24h segnalato, entro no', () {
+      final skewed = plan(
+        remoteNotes: [
+          rn('n1', updatedAt: now + 25 * hour, cua: now + 25 * hour),
+        ],
+        files: [noteFile('n1')],
+      );
+      expect(hasWarning(skewed, WebDavWarningCode.clockSkewFuture), isTrue);
+      expect(skewed.maxRemoteTimestampSeen, now + 25 * hour);
+
+      final ok = plan(
+        remoteNotes: [
+          rn('n1', updatedAt: now + 23 * hour, cua: now + 23 * hour),
+        ],
+        files: [noteFile('n1')],
+      );
+      expect(hasWarning(ok, WebDavWarningCode.clockSkewFuture), isFalse);
+    });
+  });
+
+  group('ordering', () {
+    WebDavOrderingSnapshot ord(
+      int version,
+      String hash, {
+      int updatedAt = t0,
+      String device = 'dev-a',
+    }) => WebDavOrderingSnapshot(
+      version: version,
+      updatedAt: updatedAt,
+      deviceId: device,
+      data: const {},
+      dataHash: hash,
+    );
+
+    test('solo remoto cambiato: applica remoto', () {
+      final p = plan(
+        localOrdering: ord(1, 'base'),
+        remoteOrdering: ord(2, 'remoto', updatedAt: t0 + hour),
+        base: baseWith(ordering: ord(1, 'base')),
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.applyRemote);
+      expect(p.orderingDecision.snapshot!.version, 2);
+      expect(p.manifestWriteNeeded, isFalse);
+    });
+
+    test('solo locale cambiato: upload con versione incrementata', () {
+      final p = plan(
+        localOrdering: ord(2, 'locale', updatedAt: t0 + hour),
+        remoteOrdering: ord(1, 'base'),
+        base: baseWith(ordering: ord(1, 'base')),
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.uploadLocal);
+      expect(p.orderingDecision.snapshot!.version, 3);
+      expect(p.resultingManifest.ordering!.dataHash, 'locale');
+      expect(p.manifestWriteNeeded, isTrue);
+      expect(p.nextBaseState.ordering!.version, 3);
+    });
+
+    test('entrambi divergenti: versione maggiore vince', () {
+      final p = plan(
+        localOrdering: ord(5, 'locale', updatedAt: t0 + hour),
+        remoteOrdering: ord(3, 'remoto', updatedAt: t0 + 2 * hour),
+        base: baseWith(ordering: ord(1, 'base')),
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.uploadLocal);
+      expect(p.orderingDecision.snapshot!.version, 6);
+      expect(hasWarning(p, WebDavWarningCode.orderingConflict), isTrue);
+    });
+
+    test('entrambi divergenti pari versione: updatedAt decide', () {
+      final p = plan(
+        localOrdering: ord(2, 'locale', updatedAt: t0 + hour),
+        remoteOrdering: ord(2, 'remoto', updatedAt: t0 + 2 * hour),
+        base: baseWith(ordering: ord(1, 'base')),
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.applyRemote);
+    });
+
+    test('syncOrdering spento: blob altrui intatto', () {
+      final p = plan(
+        localOrdering: ord(9, 'locale', updatedAt: t0 + hour),
+        remoteOrdering: ord(2, 'remoto'),
+        base: baseWith(ordering: ord(1, 'base')),
+        syncOrdering: false,
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.disabled);
+      expect(p.resultingManifest.ordering!.dataHash, 'remoto');
+      expect(p.manifestWriteNeeded, isFalse);
+      expect(p.nextBaseState.ordering!.dataHash, 'base');
+    });
+
+    test('primo upload ordering senza remoto', () {
+      final p = plan(localOrdering: ord(0, 'locale'));
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.uploadLocal);
+      expect(p.orderingDecision.snapshot!.version, 1);
+    });
+  });
+
+  group('allegati', () {
+    test('remoto nuovo: download blob + apply', () {
+      final p = plan(remoteAttachments: [ra('a1')], files: [attFile('a1')]);
+      expect(p.downloads.single.reason, WebDavDownloadReason.remoteAttachment);
+      expect(p.applyAttachments.single.blobMissing, isFalse);
+    });
+
+    test('locale nuovo: upload blob, path deciso dall integratore', () {
+      final p = plan(localAttachments: [la('a1', dirty: true)]);
+      expect(p.uploads.single.kind, WebDavMergeEntityKind.attachment);
+      expect(p.uploads.single.path, isNull);
+      expect(p.resultingManifest.attachments.single.dto.id, 'a1');
+      expect(p.markCleanAfterSuccess.attachmentIds, ['a1']);
+    });
+
+    test('locale senza blob: pending fuori manifest, resto non bloccato', () {
+      final p = plan(
+        localAttachments: [la('a1', dirty: true, hasLocalBlob: false)],
+        localNotes: [ln('n1', dirty: true)],
+      );
+      expect(p.resultingManifest.attachments, isEmpty);
+      expect(p.uploads.map((u) => u.entityId), ['n1']);
+      expect(p.markCleanAfterSuccess.attachmentIds, isEmpty);
+      expect(hasWarning(p, WebDavWarningCode.attachmentPendingBlob), isTrue);
+    });
+
+    test('remoto senza file: placeholder blobMissing', () {
+      final p = plan(remoteAttachments: [ra('a1')], files: const []);
+      expect(p.applyAttachments.single.blobMissing, isTrue);
+      expect(p.downloads, isEmpty);
+      expect(
+        hasWarning(p, WebDavWarningCode.missingRemoteAttachmentFile),
+        isTrue,
+      );
+    });
+
+    test('pin locale vs cambio blob remoto divergenti: perdente segnalato', () {
+      final p = plan(
+        localAttachments: [
+          la('a1', isPinned: true, dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-b', updatedAt: t0 + 2 * hour)],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1')],
+      );
+      // Allegati: un solo aspetto metadati (include sha), LWW intero.
+      expect(p.applyAttachments.single.dto.sha256, 'sha-b');
+      expect(
+        hasWarning(p, WebDavWarningCode.attachmentConflictLoserDiscarded),
+        isTrue,
+      );
+      expect(p.conflictCopies, isEmpty);
+    });
+
+    test('size blob incoerente col manifest: segnalato, non scaricato', () {
+      final p = plan(
+        localAttachments: [la('a1')],
+        remoteAttachments: [ra('a1')],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1', size: 999)],
+      );
+      expect(
+        hasWarning(p, WebDavWarningCode.externalAttachmentModifiedSuspected),
+        isTrue,
+      );
+      expect(p.downloads, isEmpty);
+      expect(p.uploads, isEmpty);
+    });
+  });
+
+  group('cartelle merge', () {
+    test('rinomina remota applicata, locale dirty propagata', () {
+      final remoteWin = plan(
+        localFolders: [lf('f1')],
+        remoteFolders: [rf('f1', name: 'Nuovo', updatedAt: t0 + hour)],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+      );
+      expect(remoteWin.applyFolders.single.name, 'Nuovo');
+      expect(remoteWin.manifestWriteNeeded, isFalse);
+
+      final localWin = plan(
+        localFolders: [
+          lf('f1', name: 'Locale', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteFolders: [rf('f1')],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+      );
+      expect(localWin.resultingManifest.folders.single.dto.name, 'Locale');
+      expect(localWin.manifestWriteNeeded, isTrue);
+      expect(localWin.markCleanAfterSuccess.folderIds, ['f1']);
+    });
+
+    test('delete cartella vs rinomina più recente: cartella sopravvive', () {
+      final p = plan(
+        localFolders: [
+          lf('f1', name: 'Rinominata', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteFolders: [rf('f1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+      );
+      expect(p.resultingManifest.folders.single.dto.deletedAt, isNull);
+      expect(hasWarning(p, WebDavWarningCode.deleteVsEdit), isTrue);
+    });
+  });
+
+  group('robustezza e determinismo', () {
+    test('duplicati e id vuoti: warning, vince updatedAt maggiore', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', title: 'Vecchia', dirty: true, updatedAt: t0),
+          ln('n1', title: 'Nuova', dirty: true, updatedAt: t0 + hour),
+          ln('', dirty: true),
+        ],
+      );
+      expect(p.resultingManifest.notes.single.dto.title, 'Nuova');
+      expect(hasWarning(p, WebDavWarningCode.duplicateEntityId), isTrue);
+      expect(hasWarning(p, WebDavWarningCode.invalidEntityId), isTrue);
+    });
+
+    test('ordine input irrilevante: piano identico', () {
+      WebDavMergePlan build(bool reversed) {
+        final locals = [
+          ln('a', dirty: true),
+          ln('b', content: 'locale', dirty: true, updatedAt: t0 + hour),
+          ln('c'),
+        ];
+        final remotes = [
+          rn('b', hash: 'h-remoto', updatedAt: t0 + 2 * hour, size: 6),
+          rn('c', updatedAt: t0 + hour, deletedAt: t0 + hour),
+          rn('d'),
+        ];
+        final files = [noteFile('b', size: 6), noteFile('c'), noteFile('d')];
+        return plan(
+          localNotes: reversed ? locals.reversed.toList() : locals,
+          remoteNotes: reversed ? remotes.reversed.toList() : remotes,
+          base: baseWith(notes: {'b': baseNote('b'), 'c': baseNote('c')}),
+          files: reversed ? files.reversed.toList() : files,
+        );
+      }
+
+      String signature(WebDavMergePlan p) => [
+        p.downloads.map((d) => '${d.entityId}:${d.reason.name}').join(','),
+        p.uploads.map((u) => u.entityId).join(','),
+        p.applyNotes.map((a) => a.dto.id).join(','),
+        p.conflictCopies
+            .map((c) => '${c.noteId}:${c.loserSide.name}')
+            .join(','),
+        p.warnings.map((w) => '${w.code.name}:${w.entityId}').join(','),
+        p.resultingManifest.notes.map((n) => n.dto.id).join(','),
+      ].join('|');
+      expect(signature(build(true)), signature(build(false)));
+    });
+
+    test('idempotenza: giro dopo apply remoto è no-op', () {
+      final first = plan(
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour)],
+        files: [noteFile('n1', etag: 'e2')],
+      );
+      final second = planWebDavMerge(
+        WebDavMergeInput(
+          localNotes: [
+            ln('n1', content: 'nuovo', hash: 'h-nuovo', updatedAt: t0 + hour),
+          ],
+          remoteManifest: first.resultingManifest,
+          base: first.nextBaseState,
+          remoteFiles: [noteFile('n1', etag: 'e2')],
+          nowMillis: now,
+        ),
+      );
+      expect(second.isNoOp, isTrue);
+    });
+
+    test('scala: 1000 note miste senza esplosione quadratica', () {
+      final locals = <WebDavLocalNote>[];
+      final remotes = <WebDavRemoteNote>[];
+      final baseNotes = <String, WebDavBaseNote>{};
+      final files = <WebDavRemoteFile>[];
+      for (var i = 0; i < 1000; i++) {
+        baseNotes['n$i'] = baseNote('n$i');
+        files.add(noteFile('n$i'));
+        if (i % 3 == 0) {
+          locals.add(
+            ln('n$i', content: 'edit-$i', dirty: true, updatedAt: t0 + hour),
+          );
+          remotes.add(rn('n$i'));
+        } else if (i % 3 == 1) {
+          locals.add(ln('n$i'));
+          remotes.add(rn('n$i', hash: 'h-remoto-$i', updatedAt: t0 + hour));
+        } else {
+          locals.add(ln('n$i'));
+          remotes.add(rn('n$i'));
+        }
+      }
+      final sw = Stopwatch()..start();
+      final p = plan(
+        localNotes: locals,
+        remoteNotes: remotes,
+        base: baseWith(notes: baseNotes),
+        files: files,
+      );
+      sw.stop();
+      expect(p.uploads.length, 334);
+      expect(p.downloads.length, 333);
+      expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
+  group('regressioni review', () {
+    test('pin solo metadati: manifest scritto, nessun upload contenuto', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', isPinned: true, dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteNotes: [rn('n1')],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: [noteFile('n1')],
+      );
+      expect(p.uploads, isEmpty);
+      expect(p.downloads, isEmpty);
+      expect(p.manifestWriteNeeded, isTrue);
+      expect(p.resultingManifest.notes.single.dto.isPinned, isTrue);
+      expect(p.markCleanAfterSuccess.noteIds, ['n1']);
+    });
+
+    test('ordering da applicare non è no-op', () {
+      final p = plan(
+        remoteOrdering: const WebDavOrderingSnapshot(
+          version: 2,
+          updatedAt: t0,
+          deviceId: 'dev-b',
+          data: {},
+          dataHash: 'remoto',
+        ),
+      );
+      expect(p.orderingDecision.kind, WebDavOrderingDecisionKind.applyRemote);
+      expect(p.isNoOp, isFalse);
+    });
+
+    test('blob allegato pending esistente mai orfano cancellabile', () {
+      final p = plan(
+        localAttachments: [
+          la(
+            'a1',
+            sha: 'sha-nuova',
+            dirty: true,
+            hasLocalBlob: false,
+            updatedAt: t0 + hour,
+          ),
+        ],
+        remoteAttachments: [ra('a1')],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1', mtime: now - 60 * day)],
+        previousManifestPaths: {'attachments/a1.pdf'},
+      );
+      expect(p.postManifestFileDeletions, isEmpty);
+      expect(p.orphanFilesToReport, isEmpty);
+      expect(hasWarning(p, WebDavWarningCode.attachmentPendingBlob), isTrue);
+      // Manifest conserva la voce remota precedente.
+      expect(p.resultingManifest.attachments.single.dto.sha256, 'sha-a');
+    });
+
+    test('cascata remota di massa conta nella guardia', () {
+      final locals = [for (var i = 0; i < 20; i++) ln('n$i', folderId: 'f1')];
+      final remotes = [for (var i = 0; i < 20; i++) rn('n$i', folderId: 'f1')];
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: locals,
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: [for (var i = 0; i < 20; i++) 'n$i'],
+          ),
+        ],
+        remoteNotes: remotes,
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {
+            for (var i = 0; i < 20; i++) 'n$i': baseNote('n$i', folderId: 'f1'),
+          },
+        ),
+        files: [for (var i = 0; i < 20; i++) noteFile('n$i')],
+      );
+      expect(p.massDeletionGuard.notesToDelete, 20);
+      expect(p.massDeletionGuard.triggered, isTrue);
+      expect(p.canExecute, isFalse);
+    });
+
+    test('allegato apparso dopo in cartella cancellata salvato in radice', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        remoteFolders: [rf('f1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        remoteAttachments: [ra('a1', folderId: 'f1', updatedAt: t0 + 2 * hour)],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+        files: [attFile('a1')],
+      );
+      expect(p.rescuedToRoot.single.entityId, 'a1');
+      expect(p.applyAttachments.single.dto.folderId, isNull);
+      expect(p.resultingManifest.attachments.single.dto.folderId, isNull);
+    });
+
+    test(
+      'descendant_ids non classificati: risolti per lookup, ignoti conservati',
+      () {
+        final p = plan(
+          localFolders: [lf('f1')],
+          localNotes: [ln('n1', folderId: 'f1')],
+          remoteFolders: [
+            WebDavRemoteFolder(
+              dto: folderDto('f1', updatedAt: t0 + hour, deletedAt: t0 + hour),
+              descendantIds: const ['n1', 'ignoto-123'],
+            ),
+          ],
+          remoteNotes: [rn('n1', folderId: 'f1')],
+          base: baseWith(
+            folders: {'f1': baseFolder('f1')},
+            notes: {'n1': baseNote('n1', folderId: 'f1')},
+          ),
+          files: [noteFile('n1')],
+        );
+        expect(p.forcedCascadeTombstones.single.entityId, 'n1');
+        expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
+        final folder = p.resultingManifest.folders.single;
+        expect(folder.descendantNoteIds, ['n1']);
+        expect(folder.descendantIds, ['ignoto-123']);
+        // Nessuna entità finta per l'id ignoto.
+        expect(
+          p.resultingManifest.notes.map((n) => n.dto.id),
+          isNot(contains('ignoto-123')),
+        );
+      },
+    );
+  });
+}
