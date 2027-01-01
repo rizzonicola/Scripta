@@ -1,0 +1,376 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/notes_dao.dart';
+import 'package:scripta/core/database/sync_meta_dao.dart';
+import 'package:scripta/core/services/secure_storage_provider.dart';
+import 'package:scripta/core/services/secure_storage_service.dart';
+import 'package:scripta/features/attachments/providers/attachment_services_provider.dart';
+import 'package:scripta/features/attachments/services/attachment_store.dart';
+import 'package:scripta/features/sync/providers/sync_provider.dart';
+import 'package:scripta/features/sync/services/sync_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_errors.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fake_webdav_server.dart';
+
+const baseSegments = ['remote.php', 'dav', 'files', 'user', 'Scripta'];
+
+class MockStorage extends SecureStorageService {
+  MockStorage() : super(null);
+  final Map<String, String> memory = {};
+  StoredWebDavCredentials? webdav;
+
+  @override
+  Future<void> saveSession(StoredSession session) async {
+    memory['token'] = session.token;
+    memory['refresh'] = session.refreshToken;
+    memory['url'] = session.serverUrl;
+    memory['user'] = session.username;
+    memory['uid'] = session.userId;
+  }
+
+  @override
+  Future<StoredSession?> getSession() async {
+    final token = memory['token'];
+    final url = memory['url'];
+    final uid = memory['uid'];
+    if (token == null || url == null || uid == null) return null;
+    return StoredSession(
+      token: token,
+      refreshToken: memory['refresh'] ?? '',
+      serverUrl: url,
+      username: memory['user'] ?? '',
+      userId: uid,
+    );
+  }
+
+  @override
+  Future<String?> getServerUrl() async => memory['url'];
+  @override
+  Future<String?> getUsername() async => memory['user'];
+
+  @override
+  Future<void> clearAuth() async {
+    memory.clear();
+    webdav = null;
+  }
+
+  @override
+  Future<void> saveWebDavCredentials(StoredWebDavCredentials c) async =>
+      webdav = c;
+  @override
+  Future<StoredWebDavCredentials?> getWebDavCredentials() async => webdav;
+  @override
+  Future<void> clearWebDavCredentials() async => webdav = null;
+}
+
+NoteRow note(int id, String content) => NoteRow(
+  id: '00000000-0000-4000-8000-${id.toString().padLeft(12, '0')}',
+  title: 'Nota $id',
+  content: content,
+  folderId: null,
+  isFavorite: false,
+  isPinned: false,
+  orderIndex: 0,
+  createdAt: 1000,
+  updatedAt: 2000,
+  deletedAt: null,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory tmp;
+  late FakeWebDavServer server;
+  late MockStorage storage;
+
+  ProviderContainer makeContainer() {
+    final api = SyncApiService(
+      MockClient((_) async => http.Response('{"ok":true}', 200)),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        secureStorageProvider.overrideWithValue(storage),
+        syncApiServiceProvider.overrideWithValue(api),
+        attachmentStoreProvider.overrideWithValue(
+          AttachmentStore(
+            rootProvider: () async => Directory(p.join(tmp.path, 'store')),
+          ),
+        ),
+        syncProvider.overrideWith(
+          (ref) => SyncNotifier(
+            ref,
+            api,
+            storage,
+            webDavHttpClientFactory: () => server.client,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    return container;
+  }
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    AppDatabase.ensureFactoryInitialized();
+    await AppDatabase.instance.close();
+    tmp = await Directory.systemTemp.createTemp('scripta_webdav_provider_');
+    AppDatabase.debugDatabasePathOverride = p.join(tmp.path, 'test.db');
+    server = FakeWebDavServer(
+      quotaUsedBytes: 100,
+      quotaAvailableBytes: 1000000,
+    );
+    server.seedCollection(['remote.php', 'dav', 'files', 'user']);
+    storage = MockStorage();
+  });
+
+  tearDown(() async {
+    // Lascia finire il pump allegati in background del giro.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await AppDatabase.instance.close();
+    AppDatabase.debugDatabasePathOverride = null;
+    if (await tmp.exists()) await tmp.delete(recursive: true);
+  });
+
+  test('preview discovery Nextcloud e connect con conferma', () async {
+    await NotesDao().upsert(note(2, 'locale'));
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+
+    final preview = await notifier.previewWebDavConnection(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(preview.host, 'cloud.example.com');
+    expect(preview.folder, 'Scripta');
+    expect(preview.isLanHttp, isFalse);
+    expect(preview.localNoteCount, 1);
+    expect(preview.remoteNoteCount, 0);
+    expect(preview.remoteEmpty, isTrue);
+    expect(storage.webdav, isNull); // preview in sola lettura
+
+    var confirmed = false;
+    final ok = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (p) async {
+        confirmed = true;
+        return true;
+      },
+    );
+    expect(ok, isTrue);
+    expect(confirmed, isTrue);
+    final state = container.read(syncProvider);
+    expect(state.isWebDav, isTrue);
+    expect(state.isAuthenticated, isTrue);
+    expect(state.webdavHost, 'cloud.example.com');
+    expect(state.webdavFolder, 'Scripta');
+    expect(state.quotaKnown, isTrue);
+    expect(storage.webdav, isNotNull);
+    expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
+    expect(
+      await SyncMetaDao().getMetaValue('transport:v1:selected'),
+      'webdav',
+    );
+
+    await notifier.disconnectWebDav();
+    expect(storage.webdav, isNull);
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+    expect((await NotesDao().getActive()).single.content, 'locale');
+  });
+
+  test('entrambi popolati senza conferma: abort, dati intatti', () async {
+    await NotesDao().upsert(note(2, 'prima'));
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    await notifier.disconnectWebDav();
+    await NotesDao().upsert(note(3, 'seconda locale'));
+
+    final refused = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(refused, isFalse);
+    expect(storage.webdav, isNull);
+    expect(await NotesDao().getActive(), hasLength(2));
+
+    final accepted = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+    );
+    expect(accepted, isTrue);
+    expect(await NotesDao().getActive(), hasLength(2));
+  });
+
+  test('identità diversa: conferma account switch e wipe attivi', () async {
+    await NotesDao().upsert(note(2, 'vecchio account'));
+    await SyncMetaDao().setAccountIdentity('backend:https://old.example.com');
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+
+    final preview = await notifier.previewWebDavConnection(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(preview.requiresAccountSwitchWipe, isTrue);
+
+    final refused = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+    );
+    expect(refused, isFalse);
+    expect(await NotesDao().getActive(), hasLength(1));
+
+    final accepted = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+      confirmAccountSwitch: (_) async => true,
+    );
+    expect(accepted, isTrue);
+    expect(await NotesDao().getActive(), isEmpty);
+
+    // Tombstone conservato attraverso il wipe: nota presente nel vault,
+    // cancellata localmente sotto altra identità, il reconnect con
+    // switch deve propagare la cancellazione, non resuscitarla.
+    await NotesDao().upsert(note(4, 'da cancellare'));
+    await notifier.triggerSync();
+    expect(await NotesDao().getActive(), hasLength(1));
+    await notifier.disconnectWebDav();
+    final row = (await NotesDao().getActive()).single;
+    await NotesDao().upsert(
+      NoteRow(
+        id: row.id,
+        title: row.title,
+        content: row.content,
+        folderId: null,
+        isFavorite: false,
+        isPinned: false,
+        orderIndex: 0,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt + 100000,
+        deletedAt: row.updatedAt + 100000,
+      ),
+    );
+    await SyncMetaDao().setAccountIdentity('backend:https://other.example.com');
+    final switched = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+      confirmAccountSwitch: (_) async => true,
+    );
+    expect(switched, isTrue);
+    // L'originale è tombstone nel manifest; la versione remota attiva è
+    // preservata come copia conflitto (delete-vs-edit senza base).
+    final active = await NotesDao().getActive();
+    expect(active.single.id, isNot(row.id));
+    expect(active.single.title, contains('conflitto'));
+    final manifest = String.fromCharCodes(
+      server.fileBytes([...baseSegments, 'manifest.json'])!,
+    );
+    expect(manifest, contains(row.id));
+    expect(manifest, contains('deleted_at'));
+  });
+
+  test('401 in preview: errore tipizzato, nessuna credenziale salvata',
+      () async {
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    await expectLater(
+      notifier.previewWebDavConnection(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'password-sbagliata',
+      ),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.authentication,
+        ),
+      ),
+    );
+    expect(storage.webdav, isNull);
+  });
+
+  test('preview HTTP LAN segnalata', () async {
+    server.seedCollection(baseSegments);
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    final preview = await notifier.previewWebDavConnection(
+      url: 'http://192.168.1.10/remote.php/dav/files/user',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(preview.isLanHttp, isTrue);
+    expect(preview.host, '192.168.1.10');
+  });
+
+  test('startup: entrambi i bundle, vince il trasporto persistito', () async {
+    server.seedCollection(baseSegments);
+    await storage.saveSession(
+      const StoredSession(
+        token: 'tok',
+        refreshToken: 'ref',
+        serverUrl: 'https://backend.example.com',
+        username: 'nicola',
+        userId: 'uid-1',
+      ),
+    );
+    storage.webdav = const StoredWebDavCredentials(
+      url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+    await SyncMetaDao().setMetaValue('transport:v1:selected', 'webdav');
+
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    var state = container.read(syncProvider);
+    expect(state.isWebDav, isTrue);
+    expect(state.isAuthenticated, isTrue);
+    expect(state.webdavFolder, 'Scripta');
+    container.dispose();
+
+    await SyncMetaDao().setMetaValue('transport:v1:selected', 'backend');
+    final container2 = makeContainer();
+    final notifier2 = container2.read(syncProvider.notifier);
+    await notifier2.initialized;
+    state = container2.read(syncProvider);
+    expect(state.isWebDav, isFalse);
+    expect(state.isAuthenticated, isTrue);
+    expect(state.username, 'nicola');
+  });
+}
