@@ -168,6 +168,14 @@ class AttachmentsDao {
     return {for (final r in rows) r['id'] as String};
   }
 
+  /// Solo id (tombstone inclusi): controllo economico senza caricare
+  /// contenuti/metadati, es. validazione id prima del no-op WebDAV.
+  Future<List<String>> allIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT id FROM attachments');
+    return [for (final r in rows) r['id'] as String];
+  }
+
   /// Upsert "pulito" del merge WebDAV: righe finali del planner con
   /// `dirty = 0` (o 1 per [dirtyIds]: copie di conflitto blob). Lo
   /// `upload_state` è quello della riga passata (0 = blob sul server /
@@ -251,6 +259,16 @@ class AttachmentsDao {
   }
 
   /// Righe attive il cui blob va ancora caricato (`upload_state = 1`).
+  /// Solo id degli upload in attesa (check no-op senza righe intere).
+  Future<Set<String>> pendingUploadIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT id FROM attachments '
+      'WHERE deleted_at IS NULL AND upload_state = 1',
+    );
+    return {for (final r in rows) r['id'] as String};
+  }
+
   Future<List<AttachmentRow>> getPendingUploads() async {
     final db = await _db;
     final rows = await db.query(

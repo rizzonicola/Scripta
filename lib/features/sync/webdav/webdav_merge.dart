@@ -899,6 +899,14 @@ class WebDavMassDeletionGuard {
   final int activeAttachments;
   final bool triggered;
 
+  /// Impronte (id -> fingerprint della versione locale) di OGNI riga che
+  /// verrebbe eliminata: una conferma vale solo per queste righe in
+  /// questa versione, mai per conteggi uguali con righe diverse o
+  /// modificate dopo la conferma (stessa regola full_resync P1-3).
+  final Map<String, String> noteDeletions;
+  final Map<String, String> folderDeletions;
+  final Map<String, String> attachmentDeletions;
+
   const WebDavMassDeletionGuard({
     required this.notesToDelete,
     required int cleanActiveNotes,
@@ -907,6 +915,9 @@ class WebDavMassDeletionGuard {
     required this.attachmentsToDelete,
     required int cleanActiveAttachments,
     required this.triggered,
+    this.noteDeletions = const {},
+    this.folderDeletions = const {},
+    this.attachmentDeletions = const {},
   }) : activeNotes = cleanActiveNotes,
        activeFolders = cleanActiveFolders,
        activeAttachments = cleanActiveAttachments;
@@ -4865,7 +4876,8 @@ class _MergeRun {
           (o) =>
               o.remoteDrivenDeletion &&
               o.dto.deletedAt != null &&
-              localNotes[o.dto.id]?.dto.deletedAt == null,
+              localNotes[o.dto.id] != null &&
+              localNotes[o.dto.id]!.dto.deletedAt == null,
         )
         .length;
     final delFolders = folderOutcomes.values
@@ -4873,7 +4885,8 @@ class _MergeRun {
           (o) =>
               o.remoteDrivenDeletion &&
               o.dto.deletedAt != null &&
-              localFolders[o.dto.id]?.dto.deletedAt == null,
+              localFolders[o.dto.id] != null &&
+              localFolders[o.dto.id]!.dto.deletedAt == null,
         )
         .length;
     final delAttachments = attachmentOutcomes.values
@@ -4881,7 +4894,8 @@ class _MergeRun {
           (o) =>
               o.remoteDrivenDeletion &&
               o.dto.deletedAt != null &&
-              localAttachments[o.dto.id]?.dto.deletedAt == null,
+              localAttachments[o.dto.id] != null &&
+              localAttachments[o.dto.id]!.dto.deletedAt == null,
         )
         .length;
     bool overFraction(int deletions, int active) =>
@@ -4906,6 +4920,46 @@ class _MergeRun {
       attachmentsToDelete: delAttachments,
       cleanActiveAttachments: activeAttachments,
       triggered: guardTriggered,
+      noteDeletions: {
+        for (final o in noteOutcomes.values)
+          if (o.remoteDrivenDeletion &&
+              o.dto.deletedAt != null &&
+              localNotes[o.dto.id] != null &&
+              localNotes[o.dto.id]!.dto.deletedAt == null)
+            o.dto.id: _fp([
+              webDavNoteMetadataFingerprint(localNotes[o.dto.id]!.dto),
+              localNotes[o.dto.id]!.contentHash,
+              localNotes[o.dto.id]!.contentUpdatedAt,
+              localNotes[o.dto.id]!.dto.updatedAt,
+              localNotes[o.dto.id]!.dirty,
+            ]),
+      },
+      folderDeletions: {
+        for (final o in folderOutcomes.values)
+          if (o.remoteDrivenDeletion &&
+              o.dto.deletedAt != null &&
+              localFolders[o.dto.id] != null &&
+              localFolders[o.dto.id]!.dto.deletedAt == null)
+            o.dto.id: _fp([
+              webDavFolderMetadataFingerprint(localFolders[o.dto.id]!.dto),
+              localFolders[o.dto.id]!.dto.updatedAt,
+              localFolders[o.dto.id]!.dirty,
+            ]),
+      },
+      attachmentDeletions: {
+        for (final o in attachmentOutcomes.values)
+          if (o.remoteDrivenDeletion &&
+              o.dto.deletedAt != null &&
+              localAttachments[o.dto.id] != null &&
+              localAttachments[o.dto.id]!.dto.deletedAt == null)
+            o.dto.id: _fp([
+              webDavAttachmentMetadataFingerprint(
+                localAttachments[o.dto.id]!.dto,
+              ),
+              localAttachments[o.dto.id]!.dto.updatedAt,
+              localAttachments[o.dto.id]!.dirty,
+            ]),
+      },
     );
 
     // Piano provvisorio (verifica esterna pendente, conferma massa

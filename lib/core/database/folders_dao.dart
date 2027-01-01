@@ -244,6 +244,14 @@ class FoldersDao {
     return {for (final r in rows) r['id'] as String};
   }
 
+  /// Solo id (tombstone inclusi): controllo economico senza caricare
+  /// contenuti/metadati, es. validazione id prima del no-op WebDAV.
+  Future<List<String>> allIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT id FROM folders');
+    return [for (final r in rows) r['id'] as String];
+  }
+
   /// Upsert "pulito" del merge WebDAV: righe finali del planner con
   /// `dirty = 0` (o 1 per [dirtyIds]), preservando `is_expanded` e
   /// `order_index` locali esistenti (non viaggiano nel DTO per-riga).

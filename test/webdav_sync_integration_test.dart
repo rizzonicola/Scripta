@@ -101,6 +101,7 @@ class Device {
     Future<bool?> Function(dynamic guard)? confirmMass,
     Future<void> Function(String step)? faultHook,
     bool allowVaultAdoption = false,
+    bool Function()? isCurrent,
   }) {
     return on(() async {
       now += 1000;
@@ -128,6 +129,7 @@ class Device {
             deviceId: uuid(900),
             nowMillis: () => now,
             faultHook: faultHook,
+            isCurrent: isCurrent,
           ),
         );
         return await runner.run(allowVaultAdoption: allowVaultAdoption);
@@ -150,7 +152,10 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('scripta_webdav_it_');
     a = Device('a', tmp);
     b = Device('b', tmp);
-    server = FakeWebDavServer(quotaUsedBytes: 100, quotaAvailableBytes: 1000000);
+    server = FakeWebDavServer(
+      quotaUsedBytes: 100,
+      quotaAvailableBytes: 1000000,
+    );
     server.seedCollection(baseSegments);
   });
 
@@ -169,7 +174,9 @@ void main() {
     expect(first.uploaded, 1);
     expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
     expect(
-      utf8.decode(server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!),
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
       'ciao',
     );
 
@@ -182,112 +189,129 @@ void main() {
       expect(await NotesDao().dirtyIds(), isEmpty);
     });
 
+    server.requests.clear();
     final noop = await b.sync(server);
     expect(noop.noOp, isTrue);
     expect(noop.uploaded, 0);
+    // No-op vero: GET manifest condizionale + 2 PROPFIND file, basta.
+    expect(server.requests, hasLength(3));
+    expect(server.requests.map((r) => r.method), [
+      'GET',
+      'PROPFIND',
+      'PROPFIND',
+    ]);
   });
 
-  test('conflitto entrambi i lati: vince il più recente, copia preservata',
-      () async {
-    await a.on(() => NotesDao().upsert(note(2, content: 'base')));
-    await a.sync(server);
-    await b.sync(server);
+  test(
+    'conflitto entrambi i lati: vince il più recente, copia preservata',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'base')));
+      await a.sync(server);
+      await b.sync(server);
 
-    await a.on(
-      () => NotesDao().upsert(note(2, content: 'versione A', updatedAt: 5000)),
-    );
-    await b.on(
-      () => NotesDao().upsert(note(2, content: 'versione B', updatedAt: 6000)),
-    );
-    await a.sync(server);
-    final result = await b.sync(server);
-    expect(result.conflictCopyIds, hasLength(1));
-    await b.on(() async {
-      final notes = await NotesDao().getActive();
-      final contents = notes.map((n) => n.content).toSet();
-      expect(contents, containsAll(['versione B', 'versione A']));
-      final copy = notes.firstWhere((n) => n.content == 'versione A');
-      expect(copy.title, contains('conflitto'));
-      expect(await NotesDao().dirtyIds(), contains(copy.id));
-    });
-    // La copia parte al giro dopo e arriva sull'altro dispositivo.
-    await b.sync(server);
-    await a.sync(server);
-    await a.on(() async {
-      final contents = (await NotesDao().getActive())
-          .map((n) => n.content)
-          .toSet();
-      expect(contents, containsAll(['versione B', 'versione A']));
-    });
-  });
-
-  test('cascata: discendente noto cancellato, nota nuova salvata in radice',
-      () async {
-    await a.on(() async {
-      await FoldersDao().upsert(folder(1));
-      await NotesDao().upsert(note(2, folderId: uuid(1)));
-    });
-    await a.sync(server);
-    await b.sync(server);
-
-    // B crea una nota nella cartella mentre A la cancella (cascata).
-    await b.on(
-      () => NotesDao().upsert(
-        note(3, title: 'Nuova', folderId: uuid(1), updatedAt: 7000),
-      ),
-    );
-    await a.on(() async {
-      await NotesDao().upsert(
-        note(2, folderId: uuid(1), updatedAt: 8000, deletedAt: 8000),
+      await a.on(
+        () =>
+            NotesDao().upsert(note(2, content: 'versione A', updatedAt: 5000)),
       );
-      await FoldersDao().upsert(folder(1, updatedAt: 8000, deletedAt: 8000));
-    });
-    await a.sync(server);
-    await b.sync(server);
-    await b.on(() async {
-      final notes = await NotesDao().getActive();
-      expect(notes.map((n) => n.id), [uuid(3)]);
-      expect(notes.single.folderId, isNull);
-      expect(await FoldersDao().getActive(), isEmpty);
-    });
-  });
+      await b.on(
+        () =>
+            NotesDao().upsert(note(2, content: 'versione B', updatedAt: 6000)),
+      );
+      await a.sync(server);
+      final result = await b.sync(server);
+      expect(result.conflictCopyIds, hasLength(1));
+      await b.on(() async {
+        final notes = await NotesDao().getActive();
+        final contents = notes.map((n) => n.content).toSet();
+        expect(contents, containsAll(['versione B', 'versione A']));
+        final copy = notes.firstWhere((n) => n.content == 'versione A');
+        expect(copy.title, contains('conflitto'));
+        expect(await NotesDao().dirtyIds(), contains(copy.id));
+      });
+      // La copia parte al giro dopo e arriva sull'altro dispositivo.
+      await b.sync(server);
+      await a.sync(server);
+      await a.on(() async {
+        final contents = (await NotesDao().getActive())
+            .map((n) => n.content)
+            .toSet();
+        expect(contents, containsAll(['versione B', 'versione A']));
+      });
+    },
+  );
 
-  test('cancellazione di massa: blocco senza conferma, poi applicata',
-      () async {
-    await a.on(() async {
-      for (var i = 0; i < 12; i++) {
-        await NotesDao().upsert(note(100 + i, title: 'N$i'));
-      }
-    });
-    await a.sync(server);
-    await b.sync(server);
-    await a.on(() async {
-      for (var i = 0; i < 12; i++) {
+  test(
+    'cascata: discendente noto cancellato, nota nuova salvata in radice',
+    () async {
+      await a.on(() async {
+        await FoldersDao().upsert(folder(1));
+        await NotesDao().upsert(note(2, folderId: uuid(1)));
+      });
+      await a.sync(server);
+      await b.sync(server);
+
+      // B crea una nota nella cartella mentre A la cancella (cascata).
+      await b.on(
+        () => NotesDao().upsert(
+          note(3, title: 'Nuova', folderId: uuid(1), updatedAt: 7000),
+        ),
+      );
+      await a.on(() async {
         await NotesDao().upsert(
-          note(100 + i, title: 'N$i', updatedAt: 9000, deletedAt: 9000),
+          note(2, folderId: uuid(1), updatedAt: 8000, deletedAt: 8000),
         );
-      }
-    });
-    await a.sync(server);
+        await FoldersDao().upsert(folder(1, updatedAt: 8000, deletedAt: 8000));
+      });
+      await a.sync(server);
+      await b.sync(server);
+      await b.on(() async {
+        final notes = await NotesDao().getActive();
+        expect(notes.map((n) => n.id), [uuid(3)]);
+        expect(notes.single.folderId, isNull);
+        expect(await FoldersDao().getActive(), isEmpty);
+      });
+    },
+  );
 
-    await expectLater(
-      b.sync(server, confirmMass: (_) async => false),
-      throwsA(isA<WebDavMassDeletionBlocked>()),
-    );
-    await b.on(() async {
-      expect(await NotesDao().getActive(), hasLength(12));
-    });
-    await b.sync(server, confirmMass: (_) async => true);
-    await b.on(() async {
-      expect(await NotesDao().getActive(), isEmpty);
-    });
-  });
+  test(
+    'cancellazione di massa: blocco senza conferma, poi applicata',
+    () async {
+      await a.on(() async {
+        for (var i = 0; i < 12; i++) {
+          await NotesDao().upsert(note(100 + i, title: 'N$i'));
+        }
+      });
+      await a.sync(server);
+      await b.sync(server);
+      await a.on(() async {
+        for (var i = 0; i < 12; i++) {
+          await NotesDao().upsert(
+            note(100 + i, title: 'N$i', updatedAt: 9000, deletedAt: 9000),
+          );
+        }
+      });
+      await a.sync(server);
+
+      await expectLater(
+        b.sync(server, confirmMass: (_) async => false),
+        throwsA(isA<WebDavMassDeletionBlocked>()),
+      );
+      await b.on(() async {
+        expect(await NotesDao().getActive(), hasLength(12));
+      });
+      await b.sync(server, confirmMass: (_) async => true);
+      await b.on(() async {
+        expect(await NotesDao().getActive(), isEmpty);
+      });
+    },
+  );
 
   test('manifest assente con file presenti: stop, dati intatti', () async {
-    server.seedFile(
-      [...baseSegments, 'notes', '${uuid(2)}.md'],
-      utf8.encode('orfano'),
-    );
+    server.seedFile([
+      ...baseSegments,
+      'notes',
+      '${uuid(2)}.md',
+    ], utf8.encode('orfano'));
     await a.on(() => NotesDao().upsert(note(3, content: 'locale')));
     await expectLater(
       a.sync(server),
@@ -351,199 +375,317 @@ void main() {
     });
   });
 
-  test('interruzione dopo upload e dopo manifest: il giro dopo ripara',
-      () async {
-    await a.on(() => NotesDao().upsert(note(2, content: 'durevole')));
-    var crashed = false;
-    await expectLater(
-      a.sync(
+  test(
+    'interruzione dopo upload e dopo manifest: il giro dopo ripara',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'durevole')));
+      var crashed = false;
+      await expectLater(
+        a.sync(
+          server,
+          faultHook: (step) async {
+            if (step == 'afterUploads' && !crashed) {
+              crashed = true;
+              throw StateError('crash simulato');
+            }
+          },
+        ),
+        throwsStateError,
+      );
+      await a.sync(server);
+      await b.sync(server);
+      await b.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'durevole');
+      });
+
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 9000)),
+      );
+      crashed = false;
+      await expectLater(
+        a.sync(
+          server,
+          faultHook: (step) async {
+            if (step == 'afterManifestWrite' && !crashed) {
+              crashed = true;
+              throw StateError('crash simulato');
+            }
+          },
+        ),
+        throwsStateError,
+      );
+      await a.sync(server);
+      await b.sync(server);
+      await b.on(() async {
+        final notes = await NotesDao().getActive();
+        expect(notes, hasLength(1));
+        expect(notes.single.content, 'v2');
+      });
+    },
+  );
+
+  test(
+    'modifica esterna a .md: adottata, con edit locale copia conflitto',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'base')));
+      await a.sync(server);
+      await b.sync(server);
+
+      server.seedFile([
+        ...baseSegments,
+        'notes',
+        '${uuid(2)}.md',
+      ], utf8.encode('edit esterno'));
+      await b.sync(server);
+      await b.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'edit esterno');
+      });
+
+      await b.on(
+        () => NotesDao().upsert(
+          note(2, content: 'edit locale', updatedAt: 20000),
+        ),
+      );
+      server.seedFile([
+        ...baseSegments,
+        'notes',
+        '${uuid(2)}.md',
+      ], utf8.encode('altro esterno'));
+      await b.sync(server);
+      await b.on(() async {
+        final contents = (await NotesDao().getActive())
+            .map((n) => n.content)
+            .toSet();
+        expect(contents, containsAll(['edit locale', 'altro esterno']));
+      });
+    },
+  );
+
+  test(
+    'allegato: metadati solo a blob caricato, placeholder e download',
+    () async {
+      final bytes = pdfBytes(2000);
+      final sha = sha256.convert(bytes).toString();
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(bytes),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(
+          AttachmentRow(
+            id: uuid(7),
+            name: 'doc.pdf',
+            folderId: null,
+            kind: 'pdf',
+            mime: 'application/pdf',
+            sizeBytes: bytes.length,
+            sha256: sha,
+            isFavorite: false,
+            isPinned: false,
+            createdAt: 1000,
+            updatedAt: 2000,
+            deletedAt: null,
+            uploadState: 1,
+          ),
+        );
+        await NotesDao().upsert(note(2, content: 'con allegato'));
+      });
+      final result = await a.sync(server);
+      expect(result.pendingAttachmentIds, isEmpty);
+      expect(
+        server.exists([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        isTrue,
+      );
+
+      await b.sync(server);
+      await b.on(() async {
+        final rows = await AttachmentsDao().getAllActive();
+        expect(rows.single.sha256, sha);
+        expect(await b.store.exists(sha), isFalse); // placeholder
+        final client = WebDavClient(
+          baseUrl: baseUrl,
+          username: 'user',
+          password: 'app-password',
+          httpClient: server.client,
+        );
+        try {
+          final adapter = WebDavAttachmentAdapter(
+            client: client,
+            store: b.store,
+          );
+          await adapter.download(rows.single);
+        } finally {
+          client.close();
+        }
+        expect(await b.store.exists(sha), isTrue);
+        expect(await b.store.length(sha), bytes.length);
+      });
+    },
+  );
+
+  test(
+    'allegato troppo grande: pending per-file, note e manifest avanti',
+    () async {
+      final bytes = pdfBytes(5000);
+      final sha = sha256.convert(bytes).toString();
+      var rejectAttachments = true;
+      var attachmentPuts = 0;
+      // 413 solo sugli upload allegati.
+      server.intercept = (request) {
+        if (request.method == 'PUT' &&
+            request.url.path.contains('/attachments/')) {
+          attachmentPuts++;
+          if (rejectAttachments) return http.Response('', 413);
+        }
+        return null;
+      };
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(bytes),
+          fileName: 'grande.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(
+          AttachmentRow(
+            id: uuid(7),
+            name: 'grande.pdf',
+            folderId: null,
+            kind: 'pdf',
+            mime: 'application/pdf',
+            sizeBytes: bytes.length,
+            sha256: sha,
+            isFavorite: false,
+            isPinned: false,
+            createdAt: 1000,
+            updatedAt: 2000,
+            deletedAt: null,
+            uploadState: 1,
+          ),
+        );
+        await NotesDao().upsert(note(2, content: 'nota ok'));
+      });
+      final result = await a.sync(server);
+      expect(result.pendingAttachmentIds, contains(uuid(7)));
+      // Esclusione persistente nei replan: un solo tentativo di upload.
+      expect(attachmentPuts, 1);
+      final manifestText = utf8.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      expect(manifestText, isNot(contains(uuid(7))));
+      expect(manifestText, contains(uuid(2)));
+
+      rejectAttachments = false;
+      await a.on(() => AttachmentsDao().markUploadPending(uuid(7)));
+      final retry = await a.sync(server);
+      expect(retry.pendingAttachmentIds, isEmpty);
+      expect(
+        utf8.decode(server.fileBytes([...baseSegments, 'manifest.json'])!),
+        contains(uuid(7)),
+      );
+    },
+  );
+
+  test('orfano sconosciuto vecchio: segnalato, mai cancellato', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'nota')));
+    await a.sync(server);
+    server.seedFile([
+      ...baseSegments,
+      'notes',
+      'sconosciuto.md',
+    ], utf8.encode('non di Scripta'));
+    // Oltre la grazia orfani noti (30 giorni dal mtime del fake).
+    a.now = DateTime.utc(2027, 3, 1).millisecondsSinceEpoch;
+    final result = await a.sync(server);
+    expect(server.exists([...baseSegments, 'notes', 'sconosciuto.md']), isTrue);
+    expect(result.orphanFilesReported, greaterThanOrEqualTo(1));
+  });
+
+  test(
+    'apply stale: edit locale durante il giro non viene sovrascritto',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      await b.sync(server);
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v2 remota', updatedAt: 5000)),
+      );
+      await a.sync(server);
+
+      await b.sync(
         server,
         faultHook: (step) async {
-          if (step == 'afterUploads' && !crashed) {
-            crashed = true;
-            throw StateError('crash simulato');
+          if (step == 'afterDownloads') {
+            await NotesDao().upsert(
+              note(2, content: 'edit durante il giro', updatedAt: 999999),
+            );
           }
         },
-      ),
-      throwsStateError,
-    );
+      );
+      await b.on(() async {
+        final rows = await NotesDao().getActive();
+        expect(rows.single.content, 'edit durante il giro');
+        expect(await NotesDao().dirtyIds(), contains(uuid(2)));
+      });
+      // Giro di recupero: l'edit locale parte e arriva ad A.
+      await b.sync(server);
+      await a.sync(server);
+      await a.on(() async {
+        final contents = (await NotesDao().getActive())
+            .map((n) => n.content)
+            .toSet();
+        expect(contents, contains('edit durante il giro'));
+      });
+    },
+  );
+
+  test('switch durante il giro: cancellato prima di apply/manifest', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
     await a.sync(server);
     await b.sync(server);
-    await b.on(() async {
-      expect((await NotesDao().getActive()).single.content, 'durevole');
-    });
-
     await a.on(
-      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 9000)),
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
     );
-    crashed = false;
+    await a.sync(server);
+    final manifestBefore = server.fileBytes([...baseSegments, 'manifest.json']);
+
+    var current = true;
     await expectLater(
-      a.sync(
+      b.sync(
         server,
+        isCurrent: () => current,
         faultHook: (step) async {
-          if (step == 'afterManifestWrite' && !crashed) {
-            crashed = true;
-            throw StateError('crash simulato');
-          }
+          if (step == 'afterDownloads') current = false;
         },
       ),
-      throwsStateError,
+      throwsA(isA<WebDavRoundCancelled>()),
     );
+    await b.on(() async {
+      expect((await NotesDao().getActive()).single.content, 'v1');
+    });
+    expect(
+      server.fileBytes([...baseSegments, 'manifest.json']),
+      manifestBefore,
+    );
+  });
+
+  test('recovery prev di un peer: catena accettata dagli altri', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
     await a.sync(server);
     await b.sync(server);
-    await b.on(() async {
-      final notes = await NotesDao().getActive();
-      expect(notes, hasLength(1));
-      expect(notes.single.content, 'v2');
-    });
-  });
-
-  test('modifica esterna a .md: adottata, con edit locale copia conflitto',
-      () async {
-    await a.on(() => NotesDao().upsert(note(2, content: 'base')));
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
     await a.sync(server);
-    await b.sync(server);
+    await b.sync(server); // B ha visto generation 2 (prev = gen 1)
 
-    server.seedFile(
-      [...baseSegments, 'notes', '${uuid(2)}.md'],
-      utf8.encode('edit esterno'),
-    );
-    await b.sync(server);
+    server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('{rotto'));
+    await a.sync(server); // A recupera da prev e riscrive il main
+    final result = await b.sync(server); // prev = gen1, non il main visto
+    expect(result.noOp, isFalse);
     await b.on(() async {
-      expect((await NotesDao().getActive()).single.content, 'edit esterno');
+      expect((await NotesDao().getActive()).single.content, 'v2');
     });
-
-    await b.on(
-      () => NotesDao().upsert(
-        note(2, content: 'edit locale', updatedAt: 20000),
-      ),
-    );
-    server.seedFile(
-      [...baseSegments, 'notes', '${uuid(2)}.md'],
-      utf8.encode('altro esterno'),
-    );
-    await b.sync(server);
-    await b.on(() async {
-      final contents = (await NotesDao().getActive())
-          .map((n) => n.content)
-          .toSet();
-      expect(contents, containsAll(['edit locale', 'altro esterno']));
-    });
-  });
-
-  test('allegato: metadati solo a blob caricato, placeholder e download',
-      () async {
-    final bytes = pdfBytes(2000);
-    final sha = sha256.convert(bytes).toString();
-    await a.on(() async {
-      await a.store.ingestStream(
-        source: Stream.value(bytes),
-        fileName: 'doc.pdf',
-        maxBytes: 100000,
-      );
-      await AttachmentsDao().insert(
-        AttachmentRow(
-          id: uuid(7),
-          name: 'doc.pdf',
-          folderId: null,
-          kind: 'pdf',
-          mime: 'application/pdf',
-          sizeBytes: bytes.length,
-          sha256: sha,
-          isFavorite: false,
-          isPinned: false,
-          createdAt: 1000,
-          updatedAt: 2000,
-          deletedAt: null,
-          uploadState: 1,
-        ),
-      );
-      await NotesDao().upsert(note(2, content: 'con allegato'));
-    });
-    final result = await a.sync(server);
-    expect(result.pendingAttachmentIds, isEmpty);
-    expect(
-      server.exists([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
-      isTrue,
-    );
-
-    await b.sync(server);
-    await b.on(() async {
-      final rows = await AttachmentsDao().getAllActive();
-      expect(rows.single.sha256, sha);
-      expect(await b.store.exists(sha), isFalse); // placeholder
-      final client = WebDavClient(
-        baseUrl: baseUrl,
-        username: 'user',
-        password: 'app-password',
-        httpClient: server.client,
-      );
-      try {
-        final adapter = WebDavAttachmentAdapter(client: client, store: b.store);
-        await adapter.download(rows.single);
-      } finally {
-        client.close();
-      }
-      expect(await b.store.exists(sha), isTrue);
-      expect(await b.store.length(sha), bytes.length);
-    });
-  });
-
-  test('allegato troppo grande: pending per-file, note e manifest avanti',
-      () async {
-    final bytes = pdfBytes(5000);
-    final sha = sha256.convert(bytes).toString();
-    var rejectAttachments = true;
-    // 413 solo sugli upload allegati.
-    server.intercept = (request) {
-      if (rejectAttachments &&
-          request.method == 'PUT' &&
-          request.url.path.contains('/attachments/')) {
-        return http.Response('', 413);
-      }
-      return null;
-    };
-    await a.on(() async {
-      await a.store.ingestStream(
-        source: Stream.value(bytes),
-        fileName: 'grande.pdf',
-        maxBytes: 100000,
-      );
-      await AttachmentsDao().insert(
-        AttachmentRow(
-          id: uuid(7),
-          name: 'grande.pdf',
-          folderId: null,
-          kind: 'pdf',
-          mime: 'application/pdf',
-          sizeBytes: bytes.length,
-          sha256: sha,
-          isFavorite: false,
-          isPinned: false,
-          createdAt: 1000,
-          updatedAt: 2000,
-          deletedAt: null,
-          uploadState: 1,
-        ),
-      );
-      await NotesDao().upsert(note(2, content: 'nota ok'));
-    });
-    final result = await a.sync(server);
-    expect(result.pendingAttachmentIds, contains(uuid(7)));
-    final manifestText = utf8.decode(
-      server.fileBytes([...baseSegments, 'manifest.json'])!,
-    );
-    expect(manifestText, isNot(contains(uuid(7))));
-    expect(manifestText, contains(uuid(2)));
-
-    rejectAttachments = false;
-    await a.on(() => AttachmentsDao().markUploadPending(uuid(7)));
-    final retry = await a.sync(server);
-    expect(retry.pendingAttachmentIds, isEmpty);
-    expect(
-      utf8.decode(server.fileBytes([...baseSegments, 'manifest.json'])!),
-      contains(uuid(7)),
-    );
   });
 
   test('401: errore tipizzato senza credenziali nel messaggio', () async {

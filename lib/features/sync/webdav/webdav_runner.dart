@@ -14,7 +14,6 @@ import '../../../core/services/secure_storage_service.dart'
 import '../../../features/attachments/services/attachment_store.dart';
 import 'webdav_attachment_adapter.dart';
 import 'webdav_client.dart';
-import 'webdav_connect.dart';
 import 'webdav_errors.dart';
 import 'webdav_manifest.dart';
 import 'webdav_mapping.dart';
@@ -33,6 +32,7 @@ class WebDavRoundHooks {
     this.deviceId = '',
     this.nowMillis,
     this.faultHook,
+    this.isCurrent,
     this.onAttachmentProgress,
   });
 
@@ -56,6 +56,13 @@ class WebDavRoundHooks {
   /// `beforeManifestWrite`, `afterManifestWrite`, `afterDeletions`).
   /// Lanciare simula un crash: il giro successivo deve riparare.
   final FutureOr<void> Function(String step)? faultHook;
+
+  /// False quando la sessione/identità che ha avviato il giro non è più
+  /// quella attiva (disconnessione, login, cambio trasporto durante il
+  /// giro): il runner si ferma prima di applicare/scrivere altro, così
+  /// un giro vecchio non contamina la nuova identità. Null = sempre
+  /// corrente (test diretti sul runner).
+  final bool Function()? isCurrent;
 
   final void Function(String attachmentId, int done, int total)?
   onAttachmentProgress;
@@ -115,6 +122,15 @@ class WebDavRoundResult {
 
 /// Giro cancellazione di massa bloccato in attesa di conferma: il
 /// provider lo traduce nel pattern FullResync esistente.
+/// Giro interrotto perché l'identità attiva è cambiata durante il giro
+/// (switch/disconnessione): niente retry automatico, niente stato UI
+/// toccato dal giro vecchio.
+class WebDavRoundCancelled implements Exception {
+  const WebDavRoundCancelled();
+  @override
+  String toString() => 'WebDavRoundCancelled';
+}
+
 class WebDavMassDeletionBlocked implements Exception {
   const WebDavMassDeletionBlocked(this.guard);
   final WebDavMassDeletionGuard guard;
@@ -137,6 +153,7 @@ class _ManifestFetch {
   bool mainUnreadable = false;
   bool absent = false;
   bool mainAbsent = false;
+  bool notModified = false;
 }
 
 /// Esegue un giro WebDAV completo (design §6) per una identità.
@@ -184,6 +201,12 @@ class WebDavSyncRunner {
   WebDavAttachmentAdapter get _adapter =>
       WebDavAttachmentAdapter(client: client, store: _store);
 
+  void _checkCurrent() {
+    if (hooks.isCurrent != null && !hooks.isCurrent!()) {
+      throw const WebDavRoundCancelled();
+    }
+  }
+
   Future<WebDavRoundResult> run({bool allowVaultAdoption = false}) async {
     final stateStore = WebDavStateStore.forCredentials(
       credentials,
@@ -198,11 +221,104 @@ class WebDavSyncRunner {
       throw const WebDavException(WebDavErrorKind.validation);
     }
 
+    _checkCurrent();
     await _repairInvalidLocalIds();
+    _checkCurrent();
+
+    // No-op economico VERO (§3): prima di caricare righe/contenuti o
+    // hashare alcunché, solo query id/dirty. Niente dirty locale,
+    // manifest invariato (ETag forte -> 304, altrimenti hash del corpo
+    // riusato come fetch) e fingerprint file invariati => stop con
+    // 3 richieste totali (GET manifest condizionale + 2 PROPFIND file:
+    // senza i PROPFIND una modifica esterna a un .md non verrebbe mai
+    // vista finché il manifest non cambia). Niente PROPFIND radice,
+    // quota, capacità o caricamento DB completo in questo percorso.
+    final orderingLocal = await _localOrdering(state);
+    final dirtyFolderIds = await _foldersDao.dirtyIds();
+    final dirtyNoteIds = await _notesDao.dirtyIds();
+    final dirtyAttachmentIds = await _attachmentsDao.dirtyIds();
+    final pendingUploadIds = await _attachmentsDao.pendingUploadIds();
+    final hasLocalChanges =
+        dirtyFolderIds.isNotEmpty ||
+        dirtyNoteIds.isNotEmpty ||
+        dirtyAttachmentIds.isNotEmpty ||
+        pendingUploadIds.isNotEmpty ||
+        (hooks.syncOrdering &&
+            orderingLocal != null &&
+            state.ordering != null &&
+            orderingLocal.dataHash != state.ordering!.dataHash);
+    _ManifestFetch? prefetched;
+    List<WebDavRemoteFile>? prefetchedFiles;
+    if (!hasLocalChanges &&
+        state.manifestHash != null &&
+        state.vaultId != null &&
+        !allowVaultAdoption) {
+      final manifestEtag = state.files['manifest.json']?.etag;
+      final strongEtag = strongETagOrNull(manifestEtag);
+      final check = await _fetchManifestRaw(ifNoneMatch: strongEtag);
+      _checkCurrent();
+      final manifestUnchanged =
+          check.notModified ||
+          (check.rawHash != null && check.rawHash == state.manifestHash);
+      if (manifestUnchanged) {
+        final files = await _listRemoteFiles();
+        _checkCurrent();
+        // manifest.json non è tra i file notes/attachments: escluderlo
+        // dal confronto, altrimenti noMissing è sempre falso e il
+        // no-op non scatta mai (giro completo a ogni trigger).
+        final baseFiles = {
+          for (final e in baseStateFromPersisted(state).files.entries)
+            if (e.key != 'manifest.json' && e.key != 'manifest.prev.json')
+              e.key: e.value,
+        };
+        final unchanged = files.every((f) {
+          final base = baseFiles[f.path];
+          return base != null && !f.fingerprint.differsFrom(base);
+        });
+        final knownPaths = files.map((f) => f.path).toSet();
+        final noMissing = baseFiles.keys.every(knownPaths.contains);
+        if (unchanged && noMissing) {
+          return WebDavRoundResult(
+            uploaded: 0,
+            downloaded: 0,
+            applied: 0,
+            conflictCopyIds: const [],
+            pendingAttachmentIds: const [],
+            blockedNoteIds: const [],
+            blockedAttachmentIds: const [],
+            warnings: const [],
+            guard: const WebDavMassDeletionGuard(
+              notesToDelete: 0,
+              cleanActiveNotes: 0,
+              foldersToDelete: 0,
+              cleanActiveFolders: 0,
+              attachmentsToDelete: 0,
+              cleanActiveAttachments: 0,
+              triggered: false,
+            ),
+            noOp: true,
+            manifestGeneration: state.manifestGeneration ?? 0,
+            quotaKnown: state.capabilities?.quotaKnown ?? false,
+            quotaUsedBytes: state.capabilities?.quotaUsedBytes,
+            quotaAvailableBytes: state.capabilities?.quotaAvailableBytes,
+            quotaExceeded: false,
+            orphanFilesReported: 0,
+            maxRemoteTimestampSeen: state.manifestGeneratedAt ?? 0,
+          );
+        }
+        prefetchedFiles = files;
+      }
+      // Corpo già scaricato (200) o assenza già accertata (404): il
+      // fetch completo lo riusa, mai un secondo GET del manifest.
+      if (!check.notModified) prefetched = check;
+    }
+
     final local = await _loadLocal(state);
+    _checkCurrent();
 
     // --- Cartella e manifest -------------------------------------------
     final root = await _propfindRoot();
+    _checkCurrent();
     final folderExists = root != null;
     if (!folderExists) {
       await client.ensureCollection(const ['notes']);
@@ -216,77 +332,11 @@ class WebDavSyncRunner {
         await client.ensureCollection(const ['attachments']);
       }
     }
+    _checkCurrent();
 
-    // No-op economico (§3): niente dirty locale, ETag manifest invariato
-    // e fingerprint file invariati => stop senza scaricare il manifest.
-    // Il PROPFIND sui file resta: senza, una modifica esterna a un .md
-    // non verrebbe mai vista finché il manifest non cambia.
-    final orderingLocal = await _localOrdering(state);
-    final hasLocalChanges =
-        local.dirtyFolderIds.isNotEmpty ||
-        local.dirtyNoteIds.isNotEmpty ||
-        local.dirtyAttachmentIds.isNotEmpty ||
-        local.attachments.any(
-          (r) => r.deletedAt == null && r.uploadState == 1,
-        ) ||
-        (hooks.syncOrdering &&
-            orderingLocal != null &&
-            state.ordering != null &&
-            orderingLocal.dataHash != state.ordering!.dataHash);
-    if (!hasLocalChanges &&
-        state.manifestHash != null &&
-        state.vaultId != null) {
-      final manifestEtag = state.files['manifest.json']?.etag;
-      if (strongETagOrNull(manifestEtag) != null) {
-        final check = await client.getBytes(
-          WebDavClient.manifestSegments,
-          maxBytes: kWebDavManifestMaxBytes,
-          ifNoneMatch: manifestEtag,
-        );
-        if (check.notModified) {
-          final files = await _listRemoteFiles();
-          final baseFiles = baseStateFromPersisted(state).files;
-          final unchanged = files.every((f) {
-            final base = baseFiles[f.path];
-            return base != null && !f.fingerprint.differsFrom(base);
-          });
-          final knownPaths = files.map((f) => f.path).toSet();
-          final noMissing = baseFiles.keys.every(knownPaths.contains);
-          if (unchanged && noMissing) {
-            return WebDavRoundResult(
-              uploaded: 0,
-              downloaded: 0,
-              applied: 0,
-              conflictCopyIds: const [],
-              pendingAttachmentIds: const [],
-              blockedNoteIds: const [],
-              blockedAttachmentIds: const [],
-              warnings: const [],
-              guard: const WebDavMassDeletionGuard(
-                notesToDelete: 0,
-                cleanActiveNotes: 0,
-                foldersToDelete: 0,
-                cleanActiveFolders: 0,
-                attachmentsToDelete: 0,
-                cleanActiveAttachments: 0,
-                triggered: false,
-              ),
-              noOp: true,
-              manifestGeneration: state.manifestGeneration ?? 0,
-              quotaKnown: state.capabilities?.quotaKnown ?? false,
-              quotaUsedBytes: state.capabilities?.quotaUsedBytes,
-              quotaAvailableBytes: state.capabilities?.quotaAvailableBytes,
-              quotaExceeded: false,
-              orphanFilesReported: 0,
-              maxRemoteTimestampSeen: state.manifestGeneratedAt ?? 0,
-            );
-          }
-        }
-      }
-    }
-
-    final fetch = await _fetchManifest();
-    final remoteFiles = await _listRemoteFiles();
+    final fetch = await _fetchManifest(prefetched: prefetched);
+    final remoteFiles = prefetchedFiles ?? await _listRemoteFiles();
+    _checkCurrent();
     final manifest = fetch.manifest;
     final manifestCreated = manifest == null;
     if (manifestCreated && remoteFiles.isNotEmpty) {
@@ -320,6 +370,7 @@ class WebDavSyncRunner {
         state.files.clear();
         state.ordering = null;
         state.manifestHash = null;
+        state.manifestPrevHash = null;
         state.manifestGeneration = null;
         state.manifestGeneratedAt = null;
       }
@@ -337,11 +388,16 @@ class WebDavSyncRunner {
     final snapshot = manifest == null
         ? const WebDavManifestSnapshot()
         : manifestSnapshot(manifest);
+    // Orfani noti = SOLO path del manifest precedente/stato base.
+    // Includere tutti i file remoti visti renderebbe "noto" (e quindi
+    // cancellabile dopo la grazia) anche un file sconosciuto mai
+    // referenziato da Scripta: vietato da §6.12.
     final previousPaths = {
-      ...base.files.keys,
-      for (final n in snapshot.notes)
-        if (n.dto.deletedAt == null) webDavNoteRemotePath(n.dto.id),
-      for (final f in remoteFiles) f.path,
+      for (final path in base.files.keys)
+        if (path != 'manifest.json' && path != 'manifest.prev.json') path,
+      for (final n in snapshot.notes) webDavNoteRemotePath(n.dto.id),
+      for (final a in snapshot.attachments)
+        ?attachmentRemotePath(a.dto.id, a.dto.mime),
     };
 
     final verifiedHashes = <String, String>{};
@@ -352,10 +408,13 @@ class WebDavSyncRunner {
     final conflictNoteContent = <String, String>{};
     var downloadedCount = 0;
 
-    WebDavMergePlan plan({
-      bool massConfirmed = false,
-      Set<String> excludedAttachmentIds = const {},
-    }) {
+    // Esclusioni allegati falliti: stato del GIRO, non del singolo
+    // piano. Ogni ri-pianificazione (download mismatch, verifica
+    // esterna, esclusione) deve conservarle, altrimenti un blob già
+    // fallito rientra nel manifest o viene ricaricato.
+    final excludedAttachmentIds = <String>{};
+    var massConfirmed = false;
+    WebDavMergePlan plan() {
       final input = localMergeInput(
         folders: local.folders,
         notes: local.notes,
@@ -367,6 +426,7 @@ class WebDavSyncRunner {
             !excludedAttachmentIds.contains(row.id) &&
             local.blobPresent.contains(row.id),
         base: base,
+        noteContentHashes: local.noteHashes,
       );
       return const WebDavMergePlanner().plan(
         WebDavMergeInput(
@@ -389,6 +449,66 @@ class WebDavSyncRunner {
     }
 
     var currentPlan = plan();
+
+    void encodeCurrent() {
+      _encodeResulting(
+        currentPlan,
+        vaultId: vaultId!,
+        prevHash: fetch.rawHash,
+        manifestCreated: manifestCreated,
+        minGeneration: fetch.recoveredFromPrev
+            ? (state.manifestGeneration ?? 0) + 1
+            : 0,
+      );
+    }
+
+    // Guardia massa rivalidata a OGNI ri-pianificazione: una conferma
+    // copre solo le impronte mostrate; se un replan (verifica esterna,
+    // mismatch download, esclusione allegati) aggiunge o modifica
+    // righe da eliminare, si richiede una nuova conferma/blocco.
+    WebDavMassDeletionGuard? confirmedGuard;
+    bool guardCovered(WebDavMassDeletionGuard guard) {
+      final confirmed = confirmedGuard;
+      if (confirmed == null) return false;
+      bool subset(Map<String, String> a, Map<String, String> b) =>
+          b.entries.every((e) => a[e.key] == e.value);
+      return subset(confirmed.noteDeletions, guard.noteDeletions) &&
+          subset(confirmed.folderDeletions, guard.folderDeletions) &&
+          subset(confirmed.attachmentDeletions, guard.attachmentDeletions);
+    }
+
+    Future<void> ensureMassConfirmed([int depth = 0]) async {
+      _checkCurrent();
+      if (guardCovered(currentPlan.massDeletionGuard)) {
+        if (currentPlan.requiresMassDeletionConfirmation) {
+          massConfirmed = true;
+          currentPlan = plan();
+        }
+        return;
+      }
+      final confirm = hooks.confirmMassDeletion;
+      if (confirm == null) {
+        if (currentPlan.requiresMassDeletionConfirmation) {
+          throw WebDavMassDeletionBlocked(currentPlan.massDeletionGuard);
+        }
+        return;
+      }
+      final guard = currentPlan.massDeletionGuard;
+      final decision = await confirm(guard);
+      _checkCurrent();
+      if (decision == false) throw WebDavMassDeletionBlocked(guard);
+      if (decision == true) {
+        massConfirmed = true;
+        confirmedGuard = guard;
+        if (currentPlan.requiresMassDeletionConfirmation) {
+          currentPlan = plan();
+          if (depth < 3) await ensureMassConfirmed(depth + 1);
+        }
+      } else if (currentPlan.requiresMassDeletionConfirmation) {
+        throw WebDavMassDeletionBlocked(guard);
+      }
+    }
+
     // Pre-pass verifica esterna (contratto planner punto 1).
     for (
       var pass = 0;
@@ -398,6 +518,7 @@ class WebDavSyncRunner {
       for (final download in currentPlan.downloads.where(
         (d) => d.reason == WebDavDownloadReason.externalVerification,
       )) {
+        _checkCurrent();
         if (download.kind == WebDavMergeEntityKind.note) {
           final bytes = await _downloadNoteBytes(download);
           verifiedHashes[download.entityId] = sha256Hex(bytes);
@@ -423,34 +544,11 @@ class WebDavSyncRunner {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
 
-    // Guardia massa (§6.3): conferma riusando il pattern FullResync.
-    var massConfirmed = false;
-    final confirm = hooks.confirmMassDeletion;
-    if (confirm != null) {
-      final decision = await confirm(currentPlan.massDeletionGuard);
-      if (decision == false) {
-        throw WebDavMassDeletionBlocked(currentPlan.massDeletionGuard);
-      }
-      massConfirmed = decision == true;
-    } else if (currentPlan.requiresMassDeletionConfirmation) {
-      throw WebDavMassDeletionBlocked(currentPlan.massDeletionGuard);
-    }
-    if (massConfirmed && currentPlan.requiresMassDeletionConfirmation) {
-      currentPlan = plan(massConfirmed: true);
-    }
-
+    await ensureMassConfirmed();
     // Dry-run encode del manifest risultante PRIMA di applicare/caricare:
     // un manifest locale invalido non deve partire né lasciare il DB
     // applicato a metà giro.
-    _encodeResulting(
-      currentPlan,
-      vaultId: vaultId,
-      prevHash: fetch.rawHash,
-      manifestCreated: manifestCreated,
-      minGeneration: fetch.recoveredFromPrev
-          ? (state.manifestGeneration ?? 0) + 1
-          : 0,
-    );
+    encodeCurrent();
 
     // --- Download (hash verificato prima del DB) -----------------------
     // Un hash diverso dal manifest (file più nuovo del prev di fallback
@@ -458,6 +556,7 @@ class WebDavSyncRunner {
     // modifica esterna verificata, si ri-pianifica con l'hash reale.
     Future<void> executeDownloadsWithReplan() async {
       for (var pass = 0; pass < 3; pass++) {
+        _checkCurrent();
         final outcome = await _executeDownloads(
           currentPlan,
           local: local,
@@ -472,16 +571,9 @@ class WebDavSyncRunner {
           verifiedSizes[entry.key] = entry.value.size;
           downloadedNoteContent[entry.key] = entry.value.content;
         }
-        currentPlan = plan(massConfirmed: massConfirmed);
-        _encodeResulting(
-          currentPlan,
-          vaultId: vaultId!,
-          prevHash: fetch.rawHash,
-          manifestCreated: manifestCreated,
-          minGeneration: fetch.recoveredFromPrev
-              ? (state.manifestGeneration ?? 0) + 1
-              : 0,
-        );
+        currentPlan = plan();
+        await ensureMassConfirmed();
+        encodeCurrent();
       }
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
@@ -493,14 +585,23 @@ class WebDavSyncRunner {
     final uploadedAttachmentIds = <String>{};
     final failedAttachmentIds = <String>{};
     var quotaExceeded = false;
+    var quotaSpent = 0;
     Future<void> attemptAttachmentUploads(WebDavMergePlan p) async {
       final uploads = p.uploads
           .where((u) => u.kind == WebDavMergeEntityKind.attachment)
           .toList();
-      var remainingQuota = capabilities.quotaAvailableBytes;
+      var remainingQuota = capabilities.quotaAvailableBytes == null
+          ? null
+          : capabilities.quotaAvailableBytes! - quotaSpent;
       // Paralleli max 3, come gli upload note (§3: Nextcloud 423 oltre).
       await _runParallel(uploads, 3, (upload) async {
-        if (uploadedAttachmentIds.contains(upload.entityId)) return;
+        _checkCurrent();
+        // Mai due volte lo stesso blob nello stesso giro: né dopo un
+        // successo né dopo un fallimento già escluso dal piano.
+        if (uploadedAttachmentIds.contains(upload.entityId) ||
+            failedAttachmentIds.contains(upload.entityId)) {
+          return;
+        }
         final row = local.attachmentsById[upload.entityId];
         if (row == null) {
           failedAttachmentIds.add(upload.entityId);
@@ -520,6 +621,7 @@ class WebDavSyncRunner {
                       hooks.onAttachmentProgress!(row.id, done, total),
           );
           uploadedAttachmentIds.add(upload.entityId);
+          quotaSpent += upload.sizeBytes;
           if (remainingQuota != null) {
             remainingQuota = remainingQuota! - upload.sizeBytes;
           }
@@ -541,25 +643,25 @@ class WebDavSyncRunner {
       });
     }
 
-    await attemptAttachmentUploads(currentPlan);
-    if (failedAttachmentIds.isNotEmpty) {
-      // Ri-piano escludendo i blob falliti: restano pending fuori dal
-      // manifest (o con la voce precedente conservata dal planner).
-      currentPlan = plan(
-        massConfirmed: massConfirmed,
-        excludedAttachmentIds: failedAttachmentIds,
-      );
-      _encodeResulting(
-        currentPlan,
-        vaultId: vaultId,
-        prevHash: fetch.rawHash,
-        manifestCreated: manifestCreated,
-      );
-      await executeDownloadsWithReplan();
+    // Successo parziale con ri-piano: i falliti restano esclusi in
+    // OGNI piano successivo; nuovi upload emersi dal replan vengono
+    // tentati una sola volta, i loro eventuali fallimenti esclusi a
+    // loro volta. Il loop termina perché ogni pass aggiunge almeno un
+    // id nuovo all'insieme dei falliti.
+    while (true) {
+      _checkCurrent();
+      final failedBefore = failedAttachmentIds.length;
       await attemptAttachmentUploads(currentPlan);
+      if (failedAttachmentIds.length == failedBefore) break;
+      excludedAttachmentIds.addAll(failedAttachmentIds);
+      currentPlan = plan();
+      await ensureMassConfirmed();
+      encodeCurrent();
+      await executeDownloadsWithReplan();
     }
 
     // --- Applicazione locale transazionale -----------------------------
+    _checkCurrent();
     final conflictCopyIds = await _applyPlan(
       currentPlan,
       local: local,
@@ -573,9 +675,16 @@ class WebDavSyncRunner {
     if (currentPlan.orderingDecision.kind ==
             WebDavOrderingDecisionKind.applyRemote &&
         currentPlan.orderingDecision.snapshot != null) {
-      await hooks.applyOrdering?.call(
-        currentPlan.orderingDecision.snapshot!.data,
-      );
+      _checkCurrent();
+      // Ordering locale cambiato durante il giro: non sovrascriverlo
+      // con lo snapshot remoto pianificato; resta divergente dalla
+      // base e partirà al giro di recupero.
+      final currentOrdering = await _localOrdering(state);
+      if (currentOrdering?.dataHash == orderingLocal?.dataHash) {
+        await hooks.applyOrdering?.call(
+          currentPlan.orderingDecision.snapshot!.data,
+        );
+      }
     }
 
     // --- Upload note (atomici, max 3 paralleli) -------------------------
@@ -583,6 +692,7 @@ class WebDavSyncRunner {
         .where((u) => u.kind == WebDavMergeEntityKind.note)
         .toList();
     await _runParallel(noteUploads, 3, (upload) async {
+      _checkCurrent();
       final content = _finalNoteContent(
         upload.entityId,
         expectedSha256: upload.sha256,
@@ -611,7 +721,9 @@ class WebDavSyncRunner {
     String? writtenManifestHash = fetch.rawHash;
     String? writtenManifestEtag = fetch.etag;
     if (manifestWriteNeeded) {
+      _checkCurrent();
       await hooks.faultHook?.call('beforeManifestWrite');
+      _checkCurrent();
       final reread = await _fetchManifestRaw();
       final changed = manifestCreated
           ? reread.mainRawHash != null
@@ -624,7 +736,7 @@ class WebDavSyncRunner {
           retryable: true,
         );
       }
-      final encoded = _encodeResulting(
+      final encodedResult = _encodeResulting(
         currentPlan,
         vaultId: vaultId,
         prevHash: fetch.rawHash,
@@ -633,6 +745,7 @@ class WebDavSyncRunner {
             ? (state.manifestGeneration ?? 0) + 1
             : 0,
       );
+      final encoded = encodedResult.bytes;
       // Prev ruotato prima del manifest (§6.10), solo se il principale
       // corrente è leggibile: mai sovrascrivere un prev valido con un
       // principale corrotto.
@@ -653,11 +766,7 @@ class WebDavSyncRunner {
             (manifestCreated || fetch.mainAbsent) && usePreconditions,
       );
       writtenManifestHash = sha256Hex(encoded);
-      resultingGeneration = currentPlan.resultingManifest.generation;
-      if (fetch.recoveredFromPrev &&
-          resultingGeneration < (state.manifestGeneration ?? 0) + 1) {
-        resultingGeneration = (state.manifestGeneration ?? 0) + 1;
-      }
+      resultingGeneration = encodedResult.generation;
       await hooks.faultHook?.call('afterManifestWrite');
     }
 
@@ -667,6 +776,7 @@ class WebDavSyncRunner {
       ...currentPlan.postManifestFileDeletions,
       ...currentPlan.tempFileDeletions,
     ]) {
+      _checkCurrent();
       try {
         await client.deleteIfExists(pathSegments(deletion.path));
       } on WebDavException catch (e) {
@@ -690,17 +800,27 @@ class WebDavSyncRunner {
     };
     final fingerprints = <String, WebDavRemoteFileFingerprint>{};
     if (fingerprintPaths.isNotEmpty) {
-      for (final file in await _listRemoteFiles()) {
+      final subs = {for (final path in fingerprintPaths) path.split('/').first};
+      for (final file in await _listRemoteFiles(onlySubs: subs)) {
         if (fingerprintPaths.contains(file.path)) {
           fingerprints[file.path] = file.fingerprint;
         }
       }
     }
     if (writtenManifestHash != null) {
+      var etag = writtenManifestEtag;
+      if (etag == null) {
+        try {
+          etag = (await client.stat(WebDavClient.manifestSegments))?.etag;
+        } on WebDavException {
+          // Best effort: senza ETag il no-op confronta l'hash del
+          // manifest; un errore qui non deve annullare un giro già
+          // scritto sul server.
+          etag = null;
+        }
+      }
       fingerprints['manifest.json'] = WebDavRemoteFileFingerprint(
-        etag:
-            writtenManifestEtag ??
-            (await client.stat(WebDavClient.manifestSegments))?.etag,
+        etag: etag,
         sizeBytes: null,
         mtimeMillis: null,
       );
@@ -714,6 +834,9 @@ class WebDavSyncRunner {
     );
     state.vaultId = vaultId;
     state.manifestHash = writtenManifestHash;
+    state.manifestPrevHash = manifestWriteNeeded
+        ? (resultingGeneration <= 1 ? null : fetch.rawHash)
+        : manifest.prevManifestSha256;
     state.manifestGeneration = resultingGeneration;
     state.manifestGeneratedAt = currentPlan.resultingManifest.generatedAt;
     state.capabilities = WebDavServerCapabilities(
@@ -723,8 +846,10 @@ class WebDavSyncRunner {
       checkedAtMillis: hooks.now,
     );
 
+    _checkCurrent();
     final db = await AppDatabase.instance.db;
     await db.transaction((txn) async {
+      _checkCurrent();
       await stateStore.save(state, executor: txn);
       await _markCleanAndPurge(
         currentPlan,
@@ -738,6 +863,7 @@ class WebDavSyncRunner {
 
     // Blob caricati o già remoti: upload_state coerente per la UI/pump.
     for (final id in uploadedAttachmentIds) {
+      _checkCurrent();
       final row = await _attachmentsDao.getById(id);
       if (row != null && row.uploadState != 0) {
         await _attachmentsDao.markUploaded(id);
@@ -784,19 +910,19 @@ class WebDavSyncRunner {
 
   Future<void> _repairInvalidLocalIds() async {
     final now = hooks.now;
-    for (final row in await _foldersDao.getAllIncludingDeleted()) {
-      if (!isValidWebDavId(row.id)) {
-        await _foldersDao.replaceId(row.id, _uuid.v4(), now);
+    for (final id in await _foldersDao.allIds()) {
+      if (!isValidWebDavId(id)) {
+        await _foldersDao.replaceId(id, _uuid.v4(), now);
       }
     }
-    for (final row in await _notesDao.getAllIncludingDeleted()) {
-      if (!isValidWebDavId(row.id)) {
-        await _notesDao.replaceId(row.id, _uuid.v4());
+    for (final id in await _notesDao.allIds()) {
+      if (!isValidWebDavId(id)) {
+        await _notesDao.replaceId(id, _uuid.v4());
       }
     }
-    for (final row in await _attachmentsDao.getAllIncludingDeleted()) {
-      if (!isValidWebDavId(row.id)) {
-        await _attachmentsDao.replaceId(row.id, _uuid.v4());
+    for (final id in await _attachmentsDao.allIds()) {
+      if (!isValidWebDavId(id)) {
+        await _attachmentsDao.replaceId(id, _uuid.v4());
       }
     }
   }
@@ -811,7 +937,9 @@ class WebDavSyncRunner {
       Set<String> dirtyAttachmentIds,
       Set<String> blobPresent,
       Map<String, NoteRow> notesById,
+      Map<String, FolderRow> foldersById,
       Map<String, AttachmentRow> attachmentsById,
+      Map<String, ({String hash, int size})> noteHashes,
     })
   >
   _loadLocal(WebDavSyncState state) async {
@@ -819,11 +947,27 @@ class WebDavSyncRunner {
     final notes = await _notesDao.getAllIncludingDeleted();
     final attachments = await _attachmentsDao.getAllIncludingDeleted();
     final blobPresent = <String>{};
-    for (final row in attachments) {
-      if (row.deletedAt == null && await _adapter.hasLocalBlob(row)) {
-        blobPresent.add(row.id);
+    final activeAttachments = [
+      for (final row in attachments)
+        if (row.deletedAt == null) row,
+    ];
+    // Presenza blob in parallelo a blocchi: sequenziale era 2 IO per
+    // allegato a ogni giro non no-op.
+    for (var i = 0; i < activeAttachments.length; i += 16) {
+      final chunk = activeAttachments.skip(i).take(16);
+      final present = await Future.wait([
+        for (final row in chunk) _adapter.hasLocalBlob(row),
+      ]);
+      var j = 0;
+      for (final row in chunk) {
+        if (present[j++]) blobPresent.add(row.id);
       }
     }
+    // Hash contenuti calcolati UNA volta per giro (memo): ogni
+    // ri-pianificazione li riusa invece di ri-hashare la libreria.
+    final noteHashes = {
+      for (final r in notes) r.id: noteContentHashAndSize(r.content),
+    };
     return (
       folders: folders,
       notes: notes,
@@ -833,7 +977,9 @@ class WebDavSyncRunner {
       dirtyAttachmentIds: await _attachmentsDao.dirtyIds(),
       blobPresent: blobPresent,
       notesById: {for (final r in notes) r.id: r},
+      foldersById: {for (final r in folders) r.id: r},
       attachmentsById: {for (final r in attachments) r.id: r},
+      noteHashes: noteHashes,
     );
   }
 
@@ -864,9 +1010,12 @@ class WebDavSyncRunner {
     }
   }
 
-  Future<List<WebDavRemoteFile>> _listRemoteFiles() async {
+  Future<List<WebDavRemoteFile>> _listRemoteFiles({
+    Set<String>? onlySubs,
+  }) async {
     final files = <WebDavRemoteFile>[];
     for (final sub in const ['notes', 'attachments']) {
+      if (onlySubs != null && !onlySubs.contains(sub)) continue;
       try {
         final entries = await client.propfind([sub], depth: 1);
         for (final entry in entries) {
@@ -887,13 +1036,20 @@ class WebDavSyncRunner {
     return files;
   }
 
-  Future<_ManifestFetch> _fetchManifestRaw() async {
+  Future<_ManifestFetch> _fetchManifestRaw({String? ifNoneMatch}) async {
     final fetch = _ManifestFetch();
     try {
       final download = await client.getBytes(
         WebDavClient.manifestSegments,
         maxBytes: kWebDavManifestMaxBytes,
+        ifNoneMatch: ifNoneMatch,
       );
+      if (download.notModified) {
+        fetch.notModified = true;
+        fetch.etag = download.etag;
+        fetch.mainEtag = download.etag;
+        return fetch;
+      }
       fetch.rawBytes = download.bytes;
       fetch.rawHash = sha256Hex(download.bytes);
       fetch.etag = download.etag;
@@ -910,8 +1066,8 @@ class WebDavSyncRunner {
     return fetch;
   }
 
-  Future<_ManifestFetch> _fetchManifest() async {
-    final fetch = await _fetchManifestRaw();
+  Future<_ManifestFetch> _fetchManifest({_ManifestFetch? prefetched}) async {
+    final fetch = prefetched ?? await _fetchManifestRaw();
     if (fetch.rawBytes != null) {
       try {
         fetch.manifest = WebDavManifest.decode(fetch.rawBytes!);
@@ -964,12 +1120,23 @@ class WebDavSyncRunner {
       // quando il principale è illeggibile non è una regressione.
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
+    // Recovery da prev fatto da un peer: il nuovo main ha
+    // prev = prev del main corrotto (che questo dispositivo aveva
+    // visto), non prev = main visto. È riconoscibile in modo preciso
+    // dall'hash prev memorizzato; senza quel dato (stati vecchi) una
+    // generation più alta non è un rollback e la guardia massa resta
+    // a protezione delle cancellazioni.
+    final peerRecovery =
+        state.manifestPrevHash != null &&
+        manifest.prevManifestSha256 == state.manifestPrevHash;
     if (manifest.generation == seenGeneration) {
       final seenHash = state.manifestHash;
       if (seenHash != null &&
           !fetch.recoveredFromPrev &&
-          fetch.rawHash != seenHash) {
-        // Stessa generazione, contenuto diverso: fork o riscrittura.
+          fetch.rawHash != seenHash &&
+          !peerRecovery) {
+        // Stessa generazione, contenuto diverso e catena non da
+        // recovery: fork o riscrittura.
         throw const WebDavException(WebDavErrorKind.checksumMismatch);
       }
       final seenGeneratedAt = state.manifestGeneratedAt;
@@ -980,7 +1147,9 @@ class WebDavSyncRunner {
     if (manifest.generation == seenGeneration + 1 &&
         state.manifestHash != null &&
         manifest.prevManifestSha256 != state.manifestHash &&
-        !fetch.recoveredFromPrev) {
+        !fetch.recoveredFromPrev &&
+        !peerRecovery &&
+        state.manifestPrevHash != null) {
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
   }
@@ -1014,7 +1183,7 @@ class WebDavSyncRunner {
     );
   }
 
-  List<int> _encodeResulting(
+  ({List<int> bytes, int generation}) _encodeResulting(
     WebDavMergePlan plan, {
     required String vaultId,
     required String? prevHash,
@@ -1035,11 +1204,14 @@ class WebDavSyncRunner {
       attachments: snapshot.attachments,
       ordering: snapshot.ordering,
     );
-    return resultingManifest(
-      snapshot: adjusted,
-      vaultId: vaultId,
-      prevManifestSha256: generation == 1 ? null : prevHash,
-    ).encode();
+    return (
+      bytes: resultingManifest(
+        snapshot: adjusted,
+        vaultId: vaultId,
+        prevManifestSha256: generation == 1 ? null : prevHash,
+      ).encode(),
+      generation: generation,
+    );
   }
 
   // --- Download/applicazione ----------------------------------------------
@@ -1171,7 +1343,12 @@ class WebDavSyncRunner {
         final bytes = await client
             .getBytes(pathSegments(file.path), maxBytes: kWebDavNoteMaxBytes)
             .then((d) => d.bytes);
-        if (sha256Hex(bytes) != noteContentHash(row.content)) return false;
+        final memo =
+            (local.noteHashes
+                as Map<String, ({String hash, int size})>)[row.id];
+        if (sha256Hex(bytes) != (memo?.hash ?? noteContentHash(row.content))) {
+          return false;
+        }
       } else if (segments[0] == 'attachments') {
         final row = attachmentsById[id];
         if (row == null || row.deletedAt != null) return false;
@@ -1195,6 +1372,12 @@ class WebDavSyncRunner {
     // Scelta per hash atteso dal piano: in cache possono coesistere
     // contenuto locale, vincente scaricato e perdente da preservare.
     final row = (local.notesById as Map<String, NoteRow>)[noteId];
+    final memo =
+        (local.noteHashes as Map<String, ({String hash, int size})>)[noteId];
+    if (row != null &&
+        (expectedSha256 == null || memo?.hash == expectedSha256)) {
+      return row.content;
+    }
     final candidates = <String?>[
       row?.content,
       downloadedNoteContent[noteId],
@@ -1218,24 +1401,103 @@ class WebDavSyncRunner {
     required Set<String> uploadedAttachmentIds,
   }) async {
     final localNotes = local.notesById as Map<String, NoteRow>;
+    final localFolders = local.foldersById as Map<String, FolderRow>;
     final localAttachments =
         local.attachmentsById as Map<String, AttachmentRow>;
     final db = await AppDatabase.instance.db;
     final conflictCopyIds = <String>[];
     await db.transaction((txn) async {
+      _checkCurrent();
+      // Apply stale (P0): il piano è calcolato su uno snapshot; una
+      // modifica utente arrivata DURANTE il giro (download/upload
+      // allegati) non deve essere sovrascritta pulita dall'apply.
+      // Dentro la transazione si rileggono le righe correnti: se
+      // differiscono dallo snapshot (o sono apparse/sparite), quell'
+      // apply si salta e la riga resta dirty: la base avanza al
+      // manifest, quindi il giro di recupero la tratta come
+      // divergenza locale e la propaga/confligge correttamente.
+      Future<Map<String, Map<String, Object?>>> currentRows(
+        String table,
+        Iterable<String> ids,
+      ) async {
+        final list = ids.toSet().toList();
+        final result = <String, Map<String, Object?>>{};
+        for (var i = 0; i < list.length; i += 400) {
+          final chunk = list.skip(i).take(400).toList();
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await txn.rawQuery(
+            'SELECT * FROM $table WHERE id IN ($placeholders)',
+            chunk,
+          );
+          for (final row in rows) {
+            result[row['id'] as String] = row;
+          }
+        }
+        return result;
+      }
+
+      bool stale(
+        Map<String, Object?>? snapshot,
+        Map<String, Object?>? current, {
+        Set<String> ignore = const {'dirty'},
+      }) {
+        if (snapshot == null || current == null) {
+          return snapshot != null || current != null;
+        }
+        for (final key in snapshot.keys) {
+          if (ignore.contains(key)) continue;
+          if (snapshot[key] != current[key]) return true;
+        }
+        return false;
+      }
+
+      final currentFolders = await currentRows('folders', [
+        for (final dto in plan.applyFolders) dto.id,
+      ]);
+      final currentNotes = await currentRows('notes', [
+        for (final apply in plan.applyNotes) apply.dto.id,
+        for (final copy in plan.conflictCopies) copy.noteId,
+      ]);
+      final currentAttachments = await currentRows('attachments', [
+        for (final apply in plan.applyAttachments) apply.dto.id,
+      ]);
+      bool folderStale(String id) => stale(
+        localFolders[id]?.toMap(),
+        currentFolders[id],
+        ignore: const {'dirty', 'is_expanded', 'order_index'},
+      );
+      bool noteStale(String id) =>
+          stale(localNotes[id]?.toMap(), currentNotes[id]);
+      bool attachmentStale(String id) => stale(
+        localAttachments[id]?.toMap(),
+        currentAttachments[id],
+        ignore: const {'dirty', 'upload_state'},
+      );
+
       await _foldersDao.upsertCleanBatch([
-        for (final dto in plan.applyFolders) folderDtoToRow(dto),
+        for (final dto in plan.applyFolders)
+          if (!folderStale(dto.id)) folderDtoToRow(dto),
       ], executor: txn);
 
       final noteRows = <NoteRow>[];
       for (final apply in plan.applyNotes) {
+        if (noteStale(apply.dto.id)) continue;
         final content = switch (apply.contentSource) {
           WebDavContentSource.local =>
             localNotes[apply.dto.id]?.content ?? apply.dto.content,
           WebDavContentSource.remoteManifest ||
           WebDavContentSource.externalFile =>
             downloadedNoteContent[apply.dto.id] ??
-                (throw const WebDavException(WebDavErrorKind.checksumMismatch)),
+                // Contenuto già locale con lo stesso hash (es. manifest
+                // riscritto da recovery prev): nessun download era
+                // necessario, il contenuto locale è quello giusto.
+                (localNotes[apply.dto.id] != null &&
+                        noteContentHash(localNotes[apply.dto.id]!.content) ==
+                            apply.contentHash
+                    ? localNotes[apply.dto.id]!.content
+                    : throw const WebDavException(
+                        WebDavErrorKind.checksumMismatch,
+                      )),
           WebDavContentSource.tombstone =>
             localNotes[apply.dto.id]?.content ?? '',
           WebDavContentSource.none => throw const WebDavException(
@@ -1253,6 +1515,12 @@ class WebDavSyncRunner {
       final copyRows = <NoteRow>[];
       for (final copy in plan.conflictCopies) {
         if (!copy.contentAvailable) continue;
+        // Perdente locale cambiata durante il giro: l'apply è saltato
+        // e la versione corrente è preservata; la copia dello snapshot
+        // vecchio sarebbe rumore, il replan la rivaluta.
+        if (copy.loserSide == WebDavSide.local && noteStale(copy.noteId)) {
+          continue;
+        }
         final content = switch (copy.loserSide) {
           WebDavSide.local => localNotes[copy.noteId]?.content,
           WebDavSide.remote =>
@@ -1302,6 +1570,7 @@ class WebDavSyncRunner {
 
       final attachmentRows = <AttachmentRow>[];
       for (final apply in plan.applyAttachments) {
+        if (attachmentStale(apply.dto.id)) continue;
         final existing = localAttachments[apply.dto.id];
         final blobHere =
             await _store.exists(apply.dto.sha256) &&

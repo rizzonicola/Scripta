@@ -101,6 +101,14 @@ String noteContentHash(String content) =>
 
 int noteContentSize(String content) => utf8.encode(content).length;
 
+/// Hash+dimensione con UNA sola codifica UTF-8: il runner li calcola una
+/// volta per giro e li riusa in ogni ri-pianificazione (memoizzazione),
+/// invece di ri-hashare ogni nota a ogni piano.
+({String hash, int size}) noteContentHashAndSize(String content) {
+  final bytes = utf8.encode(content);
+  return (hash: sha256.convert(bytes).toString(), size: bytes.length);
+}
+
 /// Hash canonico di un blob ordering (stessa forma sanificata del
 /// manifest): solo uguaglianza/divergenza, non sicurezza.
 String orderingDataHash(Map<String, dynamic> data) {
@@ -192,6 +200,10 @@ localMergeInput({
   required Set<String> dirtyAttachmentIds,
   required bool Function(AttachmentRow row) hasLocalBlob,
   required WebDavBaseState base,
+
+  /// Hash/dimensioni precalcolati per id nota (memo del giro): senza,
+  /// ogni ri-pianificazione ri-codifica e ri-hasha tutti i contenuti.
+  Map<String, ({String hash, int size})>? noteContentHashes,
 }) {
   final descendants = tombstoneDescendants(
     folders: folders,
@@ -212,7 +224,9 @@ localMergeInput({
     notes: [
       for (final r in notes)
         () {
-          final hash = noteContentHash(r.content);
+          final memo =
+              noteContentHashes?[r.id] ?? noteContentHashAndSize(r.content);
+          final hash = memo.hash;
           final baseNote = base.notes[r.id];
           // contentUpdatedAt derivato (§5, contratto planner): se il
           // contenuto è quello base, il timestamp di testo è quello base
@@ -226,7 +240,7 @@ localMergeInput({
             dirty: dirtyNoteIds.contains(r.id),
             contentHash: hash,
             contentUpdatedAt: contentUpdatedAt,
-            contentSizeBytes: noteContentSize(r.content),
+            contentSizeBytes: memo.size,
           );
         }(),
     ],

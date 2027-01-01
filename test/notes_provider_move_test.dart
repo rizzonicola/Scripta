@@ -12,6 +12,36 @@ class FakeNotesDao implements NotesDao {
   bool failUpserts = false;
 
   @override
+  Future<List<String>> allIds() async => _rows.keys.toList();
+
+  @override
+  Future<Set<String>> dirtyIds() async => {};
+
+  @override
+  Future<List<NoteRow>> getAllIncludingDeleted() async => _rows.values.toList();
+
+  @override
+  Future<void> purgeTombstonesByIds(
+    Iterable<String> ids, {
+    DatabaseExecutor? executor,
+  }) async {
+    for (final id in ids) {
+      _rows.remove(id);
+    }
+  }
+
+  @override
+  Future<void> upsertCleanBatch(
+    List<NoteRow> rows, {
+    DatabaseExecutor? executor,
+    Set<String> dirtyIds = const {},
+  }) async {
+    for (final row in rows) {
+      _rows[row.id] = row;
+    }
+  }
+
+  @override
   Future<bool> hasAny() async => _rows.isNotEmpty;
 
   @override
@@ -67,8 +97,10 @@ class FakeNotesDao implements NotesDao {
   Future<List<NoteRow>> listDirty() async => _rows.values.toList();
 
   @override
-  Future<void> markSynced(Iterable<NoteRow> pushed,
-      {DatabaseExecutor? executor}) async {}
+  Future<void> markSynced(
+    Iterable<NoteRow> pushed, {
+    DatabaseExecutor? executor,
+  }) async {}
 
   @override
   Future<void> purgeCleanTombstones() async {}

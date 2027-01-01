@@ -190,6 +190,14 @@ class NotesDao {
     return {for (final r in rows) r['id'] as String};
   }
 
+  /// Solo id (tombstone inclusi): controllo economico senza caricare
+  /// contenuti/metadati, es. validazione id prima del no-op WebDAV.
+  Future<List<String>> allIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT id FROM notes');
+    return [for (final r in rows) r['id'] as String];
+  }
+
   /// Upsert "pulito" dedicato al merge WebDAV (design §6.5): scrive le
   /// righe finali già decise dal planner con `dirty = 0`, senza la
   /// logica LWW/copia di conflitto di [applyRemoteLWWBatch] (che creerebbe

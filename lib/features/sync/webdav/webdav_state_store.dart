@@ -279,6 +279,7 @@ class WebDavSyncState {
   WebDavSyncState({
     this.vaultId,
     this.manifestHash,
+    this.manifestPrevHash,
     this.manifestGeneration,
     this.manifestGeneratedAt,
     this.capabilities,
@@ -295,6 +296,12 @@ class WebDavSyncState {
   /// Sha256 dell'ultimo manifest visto/scritto: no-op economico e guardia
   /// anti-regressione insieme a [manifestGeneration]/[manifestGeneratedAt].
   String? manifestHash;
+
+  /// `prev_manifest_sha256` dell'ultimo manifest visto: permette di
+  /// riconoscere il recovery da prev fatto da un ALTRO dispositivo
+  /// (nuovo main con prev = prev del main corrotto, non = main visto)
+  /// senza indebolire la guardia anti-rollback/fork.
+  String? manifestPrevHash;
   int? manifestGeneration;
   int? manifestGeneratedAt;
 
@@ -331,6 +338,7 @@ class WebDavSyncState {
     'v': 1,
     if (vaultId != null) 'vault_id': vaultId,
     if (manifestHash != null) 'manifest_hash': manifestHash,
+    if (manifestPrevHash != null) 'manifest_prev_hash': manifestPrevHash,
     if (manifestGeneration != null) 'manifest_generation': manifestGeneration,
     if (manifestGeneratedAt != null)
       'manifest_generated_at': manifestGeneratedAt,
@@ -421,6 +429,7 @@ class WebDavSyncState {
     return WebDavSyncState(
       vaultId: strictString('vault_id'),
       manifestHash: strictString('manifest_hash'),
+      manifestPrevHash: strictString('manifest_prev_hash'),
       manifestGeneration: strictNonNegativeInt('manifest_generation'),
       manifestGeneratedAt: strictNonNegativeInt('manifest_generated_at'),
       capabilities: switch (strictContainer('capabilities')) {
