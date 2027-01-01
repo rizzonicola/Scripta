@@ -136,6 +136,38 @@ void main() {
     );
   });
 
+  test('forCredentials segmenta per cartella normalizzata/default', () async {
+    StoredWebDavCredentials creds(String folder) => StoredWebDavCredentials(
+      url: 'https://cloud.example.com/dav',
+      username: 'mario',
+      appPassword: 'secret',
+      folder: folder,
+    );
+
+    // Spazi ai bordi: stesso segmento della forma normalizzata salvata.
+    await WebDavStateStore.forCredentials(creds('  Scripta  '))
+        .save(_sampleState());
+    expect(
+      (await WebDavStateStore.forCredentials(creds('Scripta')).load()).vaultId,
+      'vault-1',
+    );
+
+    // Vuota/solo spazi: segmento della cartella di default.
+    await WebDavStateStore.forCredentials(creds('')).reset();
+    expect(
+      (await WebDavStateStore.forCredentials(creds('Scripta')).load()).isEmpty,
+      isTrue,
+    );
+    await WebDavStateStore.forCredentials(creds('   '))
+        .save(WebDavSyncState(vaultId: 'vault-default'));
+    expect(
+      (await WebDavStateStore.forCredentials(
+        creds(StoredWebDavCredentials.defaultFolder),
+      ).load()).vaultId,
+      'vault-default',
+    );
+  });
+
   test('reset selettivo: cursore e identità backend intatti', () async {
     final dao = SyncMetaDao();
     await dao.setSyncCursor(9999);
@@ -206,8 +238,18 @@ void main() {
       for (final raw in [
         '{"vault_id":"v1"}', // v assente
         '{"v":"1","vault_id":"v1"}', // v tipo errato
+        '{"v":1.0,"vault_id":"v1"}', // v double, non intero 1
         '{"v":1,"vault_id":42}',
         '{"v":1,"vault_id":""}',
+        '{"v":1,"vault_id":"   "}', // solo spazi
+        '{"v":1,"manifest_hash":"   "}',
+        // Contenitori presenti ma di tipo errato: non vuoti silenziosi.
+        '{"v":1,"base":[]}',
+        '{"v":1,"base":"x"}',
+        '{"v":1,"files":[]}',
+        '{"v":1,"files":42}',
+        '{"v":1,"capabilities":42}',
+        '{"v":1,"capabilities":"x"}',
         '{"v":1,"manifest_hash":42}',
         '{"v":1,"manifest_generation":"42"}',
         '{"v":1,"manifest_generation":-1}',

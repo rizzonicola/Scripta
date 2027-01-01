@@ -18,6 +18,10 @@ class _TestSecureStorage extends FlutterSecureStorage {
   bool readFails;
   bool deleteFails;
 
+  /// Delete rifiutata solo per queste chiavi (es. legacy irremovibile
+  /// mentre la corrente si cancella).
+  final Set<String> deleteFailsForKeys = {};
+
   @override
   Future<void> write({
     required String key,
@@ -61,7 +65,9 @@ class _TestSecureStorage extends FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
-    if (deleteFails) throw Exception('secure storage delete failed');
+    if (deleteFails || deleteFailsForKeys.contains(key)) {
+      throw Exception('secure storage delete failed');
+    }
     data.remove(key);
   }
 }
@@ -304,6 +310,103 @@ void main() {
     expect(storage.data.containsKey('scripta_webdav_v1'), isFalse);
   });
 
+  test(
+    'clearAuth fallback: delete bundle fallita non viene inghiottita',
+    () async {
+      // P1: nel fallback iOS/macOS le delete delle altre chiavi assorbono
+      // l'errore del Keychain, ma un bundle WebDAV persistito e
+      // irremovibile deve propagare, come in clearWebDavCredentials.
+      final storage = _TestSecureStorage(
+        data: {
+          'scripta_webdav_v1':
+              '{"v":1,"url":"https://cloud.example.com/dav",'
+              '"username":"mario","app_password":"secret","folder":"Scripta"}',
+        },
+        deleteFails: true,
+      );
+      final service = SecureStorageService.withFallback(
+        storage,
+        fallbackEnabled: true,
+      );
+
+      const usernameFallbackKey =
+          '${AppConstants.prefSecureFallbackPrefix}scripta_username';
+      await prefs.setString(usernameFallbackKey, 'mario');
+      await expectLater(service.clearAuth(), throwsException);
+      expect(storage.data.containsKey('scripta_webdav_v1'), isTrue);
+      // La pulizia del resto avviene comunque, prima di propagare.
+      expect(prefs.containsKey(usernameFallbackKey), isFalse);
+    },
+  );
+
+  test(
+    'clearAuth fallback: delete fallita ma assenza verificata assorbe',
+    () async {
+      // Stessa semantica di _deleteWebDavBundle: delete rifiutata ma
+      // riverifica di entrambe le chiavi conferma che non c'è bundle.
+      final storage = _TestSecureStorage(deleteFails: true);
+      final service = SecureStorageService.withFallback(
+        storage,
+        fallbackEnabled: true,
+      );
+
+      await service.clearAuth(); // non deve lanciare
+    },
+  );
+
+  test('riverifica post-delete copre anche la chiave legacy', () async {
+    // Corrente cancellata, legacy irremovibile: la riverifica deve
+    // guardare anche inkflow_webdav_v1, non assorbire perché la corrente
+    // non c'è più.
+    const bundle =
+        '{"v":1,"url":"https://cloud.example.com/dav",'
+        '"username":"mario","app_password":"secret","folder":"Scripta"}';
+    final storage = _TestSecureStorage(
+      data: {'scripta_webdav_v1': bundle, 'inkflow_webdav_v1': bundle},
+    );
+    storage.deleteFailsForKeys.add('inkflow_webdav_v1');
+    final service = SecureStorageService.withFallback(
+      storage,
+      fallbackEnabled: false,
+      webDavMemoryFallback: true,
+    );
+
+    await expectLater(service.clearWebDavCredentials(), throwsException);
+    expect(storage.data.containsKey('scripta_webdav_v1'), isFalse);
+    expect(storage.data.containsKey('inkflow_webdav_v1'), isTrue);
+  });
+
+  test(
+    'knownNeverPersisted non prevale se la rilettura trova un bundle',
+    () async {
+      // Solo memoria, mai persistito per quanto ne sa l'istanza; poi un
+      // bundle compare nello storage (altra istanza/build) e la delete
+      // fallisce: la riverifica lo trova e l'errore va propagato, sia da
+      // clearWebDavCredentials sia da clearAuth.
+      for (final useClearAuth in [false, true]) {
+        final storage = _TestSecureStorage(writeFails: true);
+        final service = SecureStorageService.withFallback(
+          storage,
+          fallbackEnabled: true,
+        );
+        await service.saveWebDavCredentials(_credentials);
+        expect(service.isWebDavCredentialsMemoryOnly, isTrue);
+
+        storage.data['scripta_webdav_v1'] =
+            '{"v":1,"url":"https://cloud.example.com/dav",'
+            '"username":"mario","app_password":"secret","folder":"Scripta"}';
+        storage.deleteFails = true;
+
+        await expectLater(
+          useClearAuth ? service.clearAuth() : service.clearWebDavCredentials(),
+          throwsException,
+          reason: 'useClearAuth=$useClearAuth',
+        );
+        expect(storage.data.containsKey('scripta_webdav_v1'), isTrue);
+      }
+    },
+  );
+
   test('bundle corrotto = null, non eccezione', () async {
     final service = SecureStorageService.withFallback(
       _TestSecureStorage(data: {'scripta_webdav_v1': '{broken'}),
@@ -389,7 +492,24 @@ void main() {
       fallbackEnabled: false,
       webDavMemoryFallback: false,
     );
-    for (final folder in ['..', '.', 'a/b', r'a\b', '/Scripta', 'x' * 101]) {
+    // Allineata a isValidWebDavFolderName del client: anche punto finale
+    // e controlli bidi/invisibili sono rifiutati.
+    expect(StoredWebDavCredentials.isValidFolderName('Scripta.'), isFalse);
+    expect(StoredWebDavCredentials.isValidFolderName('Scr\u202eipta'), isFalse);
+    expect(StoredWebDavCredentials.isValidFolderName('\u2066Scripta'), isFalse);
+    expect(StoredWebDavCredentials.isValidFolderName(' Scripta'), isFalse);
+    expect(StoredWebDavCredentials.isValidFolderName('Le mie note'), isTrue);
+    for (final folder in [
+      '..',
+      '.',
+      'a/b',
+      r'a\b',
+      '/Scripta',
+      'x' * 101,
+      'Scripta.',
+      'Scr\u202eipta',
+      'Scripta\u200f',
+    ]) {
       await expectLater(
         service.saveWebDavCredentials(
           StoredWebDavCredentials(
@@ -406,6 +526,26 @@ void main() {
   });
 
   test('bundle di versione futura rifiutato', () async {
+    // Anche v:1.0 (double) non è la versione 1, pur valendo 1.0 == 1.
+    for (final version in ['2', '1.0', '"1"']) {
+      final service = SecureStorageService.withFallback(
+        _TestSecureStorage(
+          data: {
+            'scripta_webdav_v1':
+                '{"v":$version,"url":"https://cloud.example.com/dav",'
+                '"username":"mario","app_password":"secret",'
+                '"folder":"Scripta"}',
+          },
+        ),
+        fallbackEnabled: false,
+        webDavMemoryFallback: false,
+      );
+      expect(
+        await service.getWebDavCredentials(),
+        isNull,
+        reason: 'versione da rifiutare: $version',
+      );
+    }
     final service = SecureStorageService.withFallback(
       _TestSecureStorage(
         data: {

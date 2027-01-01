@@ -86,7 +86,9 @@ void main() {
       _TestSecureStorage(writeFails: true, readFails: true, deleteFails: true),
       fallbackEnabled: true,
     );
-    await service.clearAuth();
+    // Niente clearAuth di pulizia: con Keychain morto e bundle WebDAV
+    // potenzialmente persistito non verificabile, clearAuth propaga
+    // l'errore (vedi test dedicato). Prefs mock e istanza sono freschi.
   });
 
   test('non persiste i token nel fallback in chiaro', () async {
@@ -134,7 +136,10 @@ void main() {
       await service.saveUsername('mario');
       await service.saveServerUrl('https://notes.example');
 
-      await service.clearAuth();
+      // Keychain morto: memoria e fallback vengono comunque ripuliti, ma
+      // il bundle WebDAV potenzialmente persistito non è verificabile e
+      // clearAuth propaga l'errore invece di inghiottirlo.
+      await expectLater(service.clearAuth(), throwsException);
 
       expect(await service.getAuthToken(), isNull);
       expect(await service.getRefreshToken(), isNull);

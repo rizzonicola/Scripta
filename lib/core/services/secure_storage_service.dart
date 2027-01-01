@@ -109,18 +109,32 @@ class StoredWebDavCredentials {
   /// stessa regola del client WebDAV, [isValidFolderName]).
   final String folder;
 
-  /// Cartella valida: nome singolo non vuoto, max 100 caratteri, niente
-  /// `.`/`..`, slash, backslash o caratteri di controllo. Coerente con
-  /// `isValidWebDavFolderName` del client: un bundle con cartella non
-  /// valida è corrotto e non viene mai usato.
+  /// Cartella valida: stessa regola di `isValidWebDavFolderName` del
+  /// client WebDAV, duplicata qui per non importare il layer feature in
+  /// core — le due devono restare allineate: nome singolo non vuoto, max
+  /// 100 caratteri, niente `.`/`..`, spazi ai bordi, punto finale (Windows
+  /// lo rimuove in silenzio), slash, backslash, caratteri di controllo o
+  /// controlli bidi/invisibili (spoofing visivo del nome). Un bundle con
+  /// cartella non valida è corrotto e non viene mai usato.
   static bool isValidFolderName(String name) =>
       name.isNotEmpty &&
       name.length <= 100 &&
       name != '.' &&
       name != '..' &&
+      name.trim() == name &&
+      !name.endsWith('.') &&
       !name.contains('/') &&
       !name.contains(r'\') &&
-      name.runes.every((r) => r >= 0x20 && r != 0x7f);
+      name.runes.every(
+        (r) =>
+            r >= 0x20 &&
+            r != 0x7f &&
+            !(r >= 0x202a && r <= 0x202e) &&
+            !(r >= 0x2066 && r <= 0x2069) &&
+            r != 0x200e &&
+            r != 0x200f &&
+            r != 0xfeff,
+      );
 
   bool get isUsable =>
       url.trim().isNotEmpty &&
@@ -268,8 +282,10 @@ class StoredWebDavCredentials {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       // Versione futura o assente: bundle non interpretabile da questa
-      // versione, mai usato a metà.
-      if (decoded['v'] != 1) return null;
+      // versione, mai usato a metà. Il tipo conta: `1.0` (double) non è
+      // la versione 1 scritta da [toJson], anche se `1.0 == 1` in Dart.
+      final version = decoded['v'];
+      if (version is! int || version != 1) return null;
       final url = decoded['url'];
       final username = decoded['username'];
       final appPassword = decoded['app_password'];
@@ -856,28 +872,66 @@ class SecureStorageService {
       _webDavMemoryFallbackOverride ??
       (_fallbackEnabled || Platform.isLinux || Platform.isWindows);
 
-  /// Cancella il bundle WebDAV dallo storage sicuro. Se la delete fallisce
-  /// ma una rilettura conferma che il bundle non c'è, l'errore è innocuo e
-  /// viene assorbito; se il bundle c'è ancora (o non si riesce a
-  /// verificarlo) l'errore viene propagato.
+  /// Cancella il bundle WebDAV dallo storage sicuro, chiave corrente e
+  /// legacy. Se una delete fallisce ma la rilettura di ENTRAMBE le chiavi
+  /// conferma che il bundle non c'è, l'errore è innocuo e viene assorbito;
+  /// se una delle due chiavi contiene ancora un bundle (o non si riesce a
+  /// verificarlo) l'errore viene propagato e [_webDavPersisted] riflette
+  /// l'esito della verifica (true = bundle trovato, null = non verificato).
   Future<void> _deleteWebDavBundle() async {
-    try {
-      await _storage.delete(key: _webDavKey);
-      await _storage.delete(key: _legacyWebDavKey);
-      _webDavPersisted = false;
-    } catch (e) {
-      String? raw;
+    Object? firstError;
+    for (final key in [_webDavKey, _legacyWebDavKey]) {
       try {
-        raw = await _storage.read(key: _webDavKey);
-      } catch (_) {
-        _webDavPersisted = null;
-        rethrow;
+        await _storage.delete(key: key);
+      } catch (e) {
+        firstError ??= e;
       }
-      if (raw != null) {
-        _webDavPersisted = true;
-        rethrow;
-      }
+    }
+    if (firstError == null) {
       _webDavPersisted = false;
+      return;
+    }
+    var found = false;
+    var unverified = false;
+    for (final key in [_webDavKey, _legacyWebDavKey]) {
+      try {
+        if (await _storage.read(key: key) != null) found = true;
+      } catch (_) {
+        unverified = true;
+      }
+    }
+    if (found) {
+      _webDavPersisted = true;
+      throw firstError;
+    }
+    if (unverified) {
+      _webDavPersisted = null;
+      throw firstError;
+    }
+    _webDavPersisted = false;
+  }
+
+  /// Cancella il bundle assorbendo l'errore SOLO se è certo che non era
+  /// mai stato persistito ([knownNeverPersisted]) e la riverifica non ha
+  /// trovato un bundle: se la rilettura lo trova, la certezza precedente
+  /// era sbagliata e l'errore va propagato. Restituisce l'errore da
+  /// propagare, o null se la cancellazione è riuscita o assorbibile.
+  Future<Object?> _clearWebDavBundle({
+    required bool knownNeverPersisted,
+  }) async {
+    try {
+      await _deleteWebDavBundle();
+      return null;
+    } catch (e) {
+      if (knownNeverPersisted && _webDavPersisted != true) {
+        debugPrint(
+          'SecureStorage: delete bundle WebDAV fallita ($e), ma non era '
+          'mai stato persistito.',
+        );
+        _webDavPersisted = false;
+        return null;
+      }
+      return e;
     }
   }
 
@@ -962,36 +1016,54 @@ class SecureStorageService {
     await _ensureLegacyMigration();
     final knownNeverPersisted = _webDavPersisted == false;
     _memoryOnlyWebDav = null;
-    try {
-      await _deleteWebDavBundle();
-    } catch (e) {
-      if (!knownNeverPersisted) rethrow;
-      debugPrint(
-        'SecureStorage: delete bundle WebDAV fallita ($e), ma non era mai '
-        'stato persistito.',
-      );
-    }
+    final error = await _clearWebDavBundle(
+      knownNeverPersisted: knownNeverPersisted,
+    );
     if (_fallbackEnabled) {
       // Difesa in profondità: il bundle non viene mai scritto nel fallback,
-      // ma una copia in chiaro non deve sopravvivere alla disconnessione.
+      // ma una copia in chiaro non deve sopravvivere alla disconnessione,
+      // anche quando la delete sicura fallisce e l'errore viene propagato.
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_fallbackKey(_webDavKey));
       await prefs.remove(_fallbackKey(_legacyWebDavKey));
     }
+    if (error != null) throw error;
   }
 
+  /// Logout/disconnessione completa: cancella sessione, token, identità e
+  /// bundle WebDAV (l'URL del server resta per comodità).
+  ///
+  /// Il bundle WebDAV segue la stessa semantica di
+  /// [clearWebDavCredentials], anche nel fallback iOS/macOS: lì le delete
+  /// delle altre chiavi assorbono l'errore del Keychain (valori solo in
+  /// memoria/fallback già rimossi), ma una password app potenzialmente
+  /// persistita non deve restare sul dispositivo in silenzio — se la
+  /// delete fallisce e la riverifica trova il bundle o non può
+  /// verificarne l'assenza, l'errore viene propagato dopo aver comunque
+  /// tentato la pulizia di tutto il resto.
   Future<void> clearAuth() async {
     await _ensureLegacyMigration();
+    final knownNeverPersisted = _webDavPersisted == false;
     _memoryOnlyToken = null;
     _memoryOnlyRefreshToken = null;
     _memoryOnlySession = null;
     _memoryOnlyWebDav = null;
-    final firstError = await _deleteKeys(_clearedKeys);
-    // Keep serverUrl for user convenience unless explicitly cleared
-    if (firstError != null) {
-      _webDavPersisted = null;
-      throw firstError;
+    var firstError = await _clearWebDavBundle(
+      knownNeverPersisted: knownNeverPersisted,
+    );
+    // Valutata sempre, anche con errore WebDAV già presente: `??=` con
+    // await a destra cortocircuiterebbe e salterebbe la pulizia.
+    final otherError = await _deleteKeys(
+      _clearedKeys.where((spec) => !identical(spec, _webDavKeys)),
+    );
+    firstError ??= otherError;
+    if (_fallbackEnabled) {
+      // Come in clearWebDavCredentials: nessuna copia in chiaro del bundle
+      // deve sopravvivere, anche se la delete sicura è fallita.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_fallbackKey(_webDavKey));
+      await prefs.remove(_fallbackKey(_legacyWebDavKey));
     }
-    _webDavPersisted = false;
+    if (firstError != null) throw firstError;
   }
 }
