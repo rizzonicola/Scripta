@@ -127,9 +127,16 @@ class _ManifestFetch {
   String? etag;
   List<int>? rawBytes;
   String? rawHash;
+
+  /// Hash/ETag del principale così com'è sul server (anche corrotto):
+  /// la rilettura pre-scrittura e If-Match confrontano questo, mentre
+  /// [rawHash] è la base logica (prev valido in caso di fallback).
+  String? mainRawHash;
+  String? mainEtag;
   bool recoveredFromPrev = false;
   bool mainUnreadable = false;
   bool absent = false;
+  bool mainAbsent = false;
 }
 
 /// Esegue un giro WebDAV completo (design §6) per una identità.
@@ -284,9 +291,16 @@ class WebDavSyncRunner {
     final manifestCreated = manifest == null;
     if (manifestCreated && remoteFiles.isNotEmpty) {
       // Manifest assente ma file presenti: stop (§6.2), mai automatico.
-      throw const WebDavConnectException(
-        WebDavConnectError.manifestMissingWithFiles,
-      );
+      // Unica eccezione: ripresa di un primo sync interrotto dopo gli
+      // upload ma prima del manifest — ogni file presente corrisponde
+      // esattamente (id+hash) a una riga locale, quindi non si adotta
+      // nulla di estraneo, si completa solo la scrittura del manifest.
+      final resumable = await _isResumableFirstSync(remoteFiles, local);
+      if (!resumable) {
+        throw const WebDavConnectException(
+          WebDavConnectError.manifestMissingWithFiles,
+        );
+      }
     }
     if (fetch.mainUnreadable && manifest == null) {
       throw const WebDavConnectException(WebDavConnectError.manifestUnreadable);
@@ -333,6 +347,9 @@ class WebDavSyncRunner {
     final verifiedHashes = <String, String>{};
     final verifiedSizes = <String, int>{};
     final downloadedNoteContent = <String, String>{};
+    // Contenuti perdenti da preservare: separati dai contenuti vincenti,
+    // altrimenti l'upload finale prenderebbe la versione sbagliata.
+    final conflictNoteContent = <String, String>{};
     var downloadedCount = 0;
 
     WebDavMergePlan plan({
@@ -430,15 +447,46 @@ class WebDavSyncRunner {
       vaultId: vaultId,
       prevHash: fetch.rawHash,
       manifestCreated: manifestCreated,
+      minGeneration: fetch.recoveredFromPrev
+          ? (state.manifestGeneration ?? 0) + 1
+          : 0,
     );
 
     // --- Download (hash verificato prima del DB) -----------------------
-    downloadedCount += await _executeDownloads(
-      currentPlan,
-      local: local,
-      snapshot: snapshot,
-      downloadedNoteContent: downloadedNoteContent,
-    );
+    // Un hash diverso dal manifest (file più nuovo del prev di fallback
+    // o edit esterno a pari dimensione) non è un errore fatale: è una
+    // modifica esterna verificata, si ri-pianifica con l'hash reale.
+    Future<void> executeDownloadsWithReplan() async {
+      for (var pass = 0; pass < 3; pass++) {
+        final outcome = await _executeDownloads(
+          currentPlan,
+          local: local,
+          snapshot: snapshot,
+          downloadedNoteContent: downloadedNoteContent,
+          conflictNoteContent: conflictNoteContent,
+        );
+        downloadedCount += outcome.count;
+        if (outcome.mismatches.isEmpty) return;
+        for (final entry in outcome.mismatches.entries) {
+          verifiedHashes[entry.key] = entry.value.hash;
+          verifiedSizes[entry.key] = entry.value.size;
+          downloadedNoteContent[entry.key] = entry.value.content;
+        }
+        currentPlan = plan(massConfirmed: massConfirmed);
+        _encodeResulting(
+          currentPlan,
+          vaultId: vaultId!,
+          prevHash: fetch.rawHash,
+          manifestCreated: manifestCreated,
+          minGeneration: fetch.recoveredFromPrev
+              ? (state.manifestGeneration ?? 0) + 1
+              : 0,
+        );
+      }
+      throw const WebDavException(WebDavErrorKind.checksumMismatch);
+    }
+
+    await executeDownloadsWithReplan();
     await hooks.faultHook?.call('afterDownloads');
 
     // --- Upload allegati: successo parziale ----------------------------
@@ -507,12 +555,7 @@ class WebDavSyncRunner {
         prevHash: fetch.rawHash,
         manifestCreated: manifestCreated,
       );
-      downloadedCount += await _executeDownloads(
-        currentPlan,
-        local: local,
-        snapshot: snapshot,
-        downloadedNoteContent: downloadedNoteContent,
-      );
+      await executeDownloadsWithReplan();
       await attemptAttachmentUploads(currentPlan);
     }
 
@@ -521,6 +564,7 @@ class WebDavSyncRunner {
       currentPlan,
       local: local,
       downloadedNoteContent: downloadedNoteContent,
+      conflictNoteContent: conflictNoteContent,
       uploadedAttachmentIds: uploadedAttachmentIds,
     );
     await hooks.faultHook?.call('afterApply');
@@ -541,8 +585,10 @@ class WebDavSyncRunner {
     await _runParallel(noteUploads, 3, (upload) async {
       final content = _finalNoteContent(
         upload.entityId,
+        expectedSha256: upload.sha256,
         local: local,
         downloadedNoteContent: downloadedNoteContent,
+        conflictNoteContent: conflictNoteContent,
       );
       final bytes = utf8.encode(content);
       if (sha256Hex(bytes) != upload.sha256) {
@@ -568,8 +614,8 @@ class WebDavSyncRunner {
       await hooks.faultHook?.call('beforeManifestWrite');
       final reread = await _fetchManifestRaw();
       final changed = manifestCreated
-          ? reread.rawHash != null
-          : reread.rawHash != fetch.rawHash;
+          ? reread.mainRawHash != null
+          : reread.mainRawHash != fetch.mainRawHash;
       if (changed) {
         // Concorrenza: abortire e riprovare l'intero giro (§6.9).
         throw const WebDavException(
@@ -583,6 +629,9 @@ class WebDavSyncRunner {
         vaultId: vaultId,
         prevHash: fetch.rawHash,
         manifestCreated: manifestCreated,
+        minGeneration: fetch.recoveredFromPrev
+            ? (state.manifestGeneration ?? 0) + 1
+            : 0,
       );
       // Prev ruotato prima del manifest (§6.10), solo se il principale
       // corrente è leggibile: mai sovrascrivere un prev valido con un
@@ -599,11 +648,16 @@ class WebDavSyncRunner {
         WebDavClient.manifestSegments,
         encoded,
         contentType: 'application/json',
-        ifMatch: usePreconditions ? fetch.etag : null,
-        ifNoneMatchStar: manifestCreated && usePreconditions,
+        ifMatch: usePreconditions ? fetch.mainEtag : null,
+        ifNoneMatchStar:
+            (manifestCreated || fetch.mainAbsent) && usePreconditions,
       );
       writtenManifestHash = sha256Hex(encoded);
       resultingGeneration = currentPlan.resultingManifest.generation;
+      if (fetch.recoveredFromPrev &&
+          resultingGeneration < (state.manifestGeneration ?? 0) + 1) {
+        resultingGeneration = (state.manifestGeneration ?? 0) + 1;
+      }
       await hooks.faultHook?.call('afterManifestWrite');
     }
 
@@ -676,6 +730,7 @@ class WebDavSyncRunner {
         currentPlan,
         local: local,
         downloadedNoteContent: downloadedNoteContent,
+        conflictNoteContent: conflictNoteContent,
         uploadedAttachmentIds: uploadedAttachmentIds,
         executor: txn,
       );
@@ -842,9 +897,12 @@ class WebDavSyncRunner {
       fetch.rawBytes = download.bytes;
       fetch.rawHash = sha256Hex(download.bytes);
       fetch.etag = download.etag;
+      fetch.mainRawHash = fetch.rawHash;
+      fetch.mainEtag = download.etag;
     } on WebDavException catch (e) {
       if (e.isNotFound) {
         fetch.absent = true;
+        fetch.mainAbsent = true;
         return fetch;
       }
       rethrow;
@@ -899,7 +957,11 @@ class WebDavSyncRunner {
     final manifest = fetch.manifest!;
     final seenGeneration = state.manifestGeneration;
     if (seenGeneration == null) return;
-    if (manifest.generation < seenGeneration) {
+    if (manifest.generation < seenGeneration &&
+        !(fetch.recoveredFromPrev &&
+            manifest.generation == seenGeneration - 1)) {
+      // Il prev è per costruzione una generazione indietro: recuperarlo
+      // quando il principale è illeggibile non è una regressione.
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
     if (manifest.generation == seenGeneration) {
@@ -943,8 +1005,7 @@ class WebDavSyncRunner {
     // Test reale una volta (§10); su server in sola lettura fallisce
     // con forbidden e il giro si ferma con errore chiaro.
     final preconditions =
-        previous?.preconditionsSupported ??
-        await client.verifyPreconditions();
+        previous?.preconditionsSupported ?? await client.verifyPreconditions();
     return WebDavServerCapabilities(
       preconditionsSupported: preconditions,
       quotaUsedBytes: quotaUsed,
@@ -958,12 +1019,14 @@ class WebDavSyncRunner {
     required String vaultId,
     required String? prevHash,
     required bool manifestCreated,
+    int minGeneration = 0,
   }) {
     final snapshot = plan.resultingManifest;
     // Generation 0 = primo manifest: la forma valida è generation 1
     // senza prev. Il planner incrementa da 0 a 1 se scrive; se il piano
     // è no-op su cartella vuota si scrive comunque il manifest iniziale.
-    final generation = snapshot.generation < 1 ? 1 : snapshot.generation;
+    var generation = snapshot.generation < 1 ? 1 : snapshot.generation;
+    if (generation < minGeneration) generation = minGeneration;
     final adjusted = WebDavManifestSnapshot(
       generation: generation,
       generatedAt: snapshot.generatedAt > 0 ? snapshot.generatedAt : hooks.now,
@@ -997,13 +1060,21 @@ class WebDavSyncRunner {
     }
   }
 
-  Future<int> _executeDownloads(
+  Future<
+    ({
+      int count,
+      Map<String, ({String hash, int size, String content})> mismatches,
+    })
+  >
+  _executeDownloads(
     WebDavMergePlan plan, {
     required dynamic local,
     required WebDavManifestSnapshot snapshot,
     required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
   }) async {
     var count = 0;
+    final mismatches = <String, ({String hash, int size, String content})>{};
     for (final download in plan.downloads) {
       switch (download.reason) {
         case WebDavDownloadReason.externalVerification:
@@ -1021,11 +1092,22 @@ class WebDavSyncRunner {
             }
             final bytes = await _downloadNoteBytes(download);
             final hash = sha256Hex(bytes);
+            final content = _decodeNote(bytes);
             if (download.expectedSha256 != null &&
                 hash != download.expectedSha256) {
-              throw const WebDavException(WebDavErrorKind.checksumMismatch);
+              mismatches[download.entityId] = (
+                hash: hash,
+                size: bytes.length,
+                content: content,
+              );
+              count++;
+              break;
             }
-            downloadedNoteContent[download.entityId] = _decodeNote(bytes);
+            if (download.reason == WebDavDownloadReason.remoteConflictCopy) {
+              conflictNoteContent[download.entityId] = content;
+            } else {
+              downloadedNoteContent[download.entityId] = content;
+            }
             count++;
           } else if (download.kind == WebDavMergeEntityKind.attachment) {
             // Blob perdente da preservare: scaricato e verificato nello
@@ -1065,27 +1147,74 @@ class WebDavSyncRunner {
           }
       }
     }
-    return count;
+    return (count: count, mismatches: mismatches);
+  }
+
+  /// Ripresa primo sync interrotto: ogni file remoto è temp oppure
+  /// corrisponde a una riga locale attiva con stesso hash/dimensione.
+  Future<bool> _isResumableFirstSync(
+    List<WebDavRemoteFile> remoteFiles,
+    dynamic local,
+  ) async {
+    final notesById = local.notesById as Map<String, NoteRow>;
+    final attachmentsById = local.attachmentsById as Map<String, AttachmentRow>;
+    for (final file in remoteFiles) {
+      if (file.path.contains('.scripta-tmp-')) continue;
+      final segments = file.path.split('/');
+      if (segments.length != 2) return false;
+      final dot = segments[1].lastIndexOf('.');
+      if (dot <= 0) return false;
+      final id = segments[1].substring(0, dot);
+      if (segments[0] == 'notes') {
+        final row = notesById[id];
+        if (row == null || row.deletedAt != null) return false;
+        final bytes = await client
+            .getBytes(pathSegments(file.path), maxBytes: kWebDavNoteMaxBytes)
+            .then((d) => d.bytes);
+        if (sha256Hex(bytes) != noteContentHash(row.content)) return false;
+      } else if (segments[0] == 'attachments') {
+        final row = attachmentsById[id];
+        if (row == null || row.deletedAt != null) return false;
+        if (file.sizeBytes != null && file.sizeBytes != row.sizeBytes) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+    return true;
   }
 
   String _finalNoteContent(
     String noteId, {
+    required String? expectedSha256,
     required dynamic local,
     required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
   }) {
-    final downloaded = downloadedNoteContent[noteId];
-    if (downloaded != null) return downloaded;
+    // Scelta per hash atteso dal piano: in cache possono coesistere
+    // contenuto locale, vincente scaricato e perdente da preservare.
     final row = (local.notesById as Map<String, NoteRow>)[noteId];
-    if (row == null) {
-      throw const WebDavException(WebDavErrorKind.localError);
+    final candidates = <String?>[
+      row?.content,
+      downloadedNoteContent[noteId],
+      conflictNoteContent[noteId],
+    ];
+    for (final candidate in candidates) {
+      if (candidate == null) continue;
+      if (expectedSha256 == null ||
+          noteContentHash(candidate) == expectedSha256) {
+        return candidate;
+      }
     }
-    return row.content;
+    throw const WebDavException(WebDavErrorKind.localError);
   }
 
   Future<List<String>> _applyPlan(
     WebDavMergePlan plan, {
     required dynamic local,
     required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
   }) async {
     final localNotes = local.notesById as Map<String, NoteRow>;
@@ -1126,8 +1255,12 @@ class WebDavSyncRunner {
         if (!copy.contentAvailable) continue;
         final content = switch (copy.loserSide) {
           WebDavSide.local => localNotes[copy.noteId]?.content,
-          WebDavSide.remote ||
-          WebDavSide.external => downloadedNoteContent[copy.noteId],
+          WebDavSide.remote =>
+            conflictNoteContent[copy.noteId] ??
+                downloadedNoteContent[copy.noteId],
+          WebDavSide.external =>
+            downloadedNoteContent[copy.noteId] ??
+                conflictNoteContent[copy.noteId],
         };
         if (content == null || noteContentHash(content) != copy.contentHash) {
           throw const WebDavException(WebDavErrorKind.checksumMismatch);
@@ -1242,6 +1375,7 @@ class WebDavSyncRunner {
     WebDavMergePlan plan, {
     required dynamic local,
     required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
     required DatabaseExecutor executor,
   }) async {
@@ -1274,8 +1408,10 @@ class WebDavSyncRunner {
                 ? (localNotes[id]?.content ?? '')
                 : _finalNoteContent(
                     id,
+                    expectedSha256: n.sha256,
                     local: local,
                     downloadedNoteContent: downloadedNoteContent,
+                    conflictNoteContent: conflictNoteContent,
                   ),
           ),
     ], executor: executor);
