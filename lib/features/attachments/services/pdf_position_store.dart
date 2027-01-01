@@ -8,10 +8,9 @@ import '../../../core/constants/app_constants.dart';
 /// Nessun metodo lancia eccezioni: se le preferenze non sono leggibili si
 /// riparte dalla prima pagina, senza impedire l'apertura del documento.
 ///
-/// Limite noto: la posizione di un allegato rimosso da un ALTRO dispositivo
-/// (tombstone remoto o full-resync) resta finché non si cambia account. È un
-/// intero locale, mai letto e non sincronizzato. Pulizia completa: prune
-/// contro gli id attivi in `AttachmentsNotifier._refreshOnce`.
+/// La posizione di un allegato rimosso da un ALTRO dispositivo (tombstone
+/// remoto o full-resync) viene ripulita da [pruneOrphans], una volta per
+/// sessione dal primo refresh degli allegati.
 class PdfPositionStore {
   const PdfPositionStore._();
 
@@ -47,6 +46,30 @@ class PdfPositionStore {
       await prefs.remove(_key(attachmentId));
     } catch (_) {
       // Residuo di un intero: non vale bloccare la cancellazione.
+    }
+  }
+
+  /// Rimuove le posizioni di allegati non più attivi (es. cancellati da un
+  /// altro dispositivo). Best effort: un errore lascia solo interi locali
+  /// mai letti. Scansiona solo le chiavi col prefisso posizioni, già in
+  /// memoria in SharedPreferences.
+  static Future<void> pruneOrphans(Set<String> activeIds) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const prefix = AppConstants.prefPdfLastPagePrefix;
+      final orphans = prefs
+          .getKeys()
+          .where(
+            (k) =>
+                k.startsWith(prefix) &&
+                !activeIds.contains(k.substring(prefix.length)),
+          )
+          .toList();
+      for (final key in orphans) {
+        await prefs.remove(key);
+      }
+    } catch (_) {
+      // Best effort: restano solo interi non sincronizzati.
     }
   }
 

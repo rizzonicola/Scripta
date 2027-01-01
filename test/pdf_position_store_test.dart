@@ -36,6 +36,25 @@ void main() {
     expect(await PdfPositionStore.read('a2'), 5);
   });
 
+  test('pruneOrphans rimuove solo le posizioni non più attive', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      '${AppConstants.prefPdfLastPagePrefix}attivo': 7,
+      '${AppConstants.prefPdfLastPagePrefix}cancellato-altrove': 12,
+      AppConstants.prefLocale: 'it',
+    });
+    await PdfPositionStore.pruneOrphans({'attivo'});
+    expect(await PdfPositionStore.read('attivo'), 7);
+    expect(await PdfPositionStore.read('cancellato-altrove'), 1);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.containsKey(
+        '${AppConstants.prefPdfLastPagePrefix}cancellato-altrove',
+      ),
+      isFalse,
+    );
+    expect(prefs.getString(AppConstants.prefLocale), 'it');
+  });
+
   test('clear cancella tutte le posizioni PDF e nient\'altro', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
       '${AppConstants.prefPdfLastPagePrefix}a1': 3,

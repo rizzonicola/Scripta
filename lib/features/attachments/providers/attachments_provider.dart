@@ -93,6 +93,7 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
   late final AttachmentTransferService _transfer;
   final _uuid = const Uuid();
   bool _warnedServerOld = false;
+  bool _pdfPositionsPruned = false;
   Timer? _gcTimer;
   Future<void>? _refreshing;
   bool _refreshAgain = false;
@@ -170,6 +171,14 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
       availableShas: available,
       transfers: _transfer.progress.value,
     );
+    // Una volta per sessione, fuori dal percorso critico: ripulisce le
+    // posizioni PDF di allegati cancellati da un altro dispositivo.
+    if (!_pdfPositionsPruned) {
+      _pdfPositionsPruned = true;
+      unawaited(
+        PdfPositionStore.pruneOrphans({for (final row in rows) row.id}),
+      );
+    }
   }
 
   // ---- aggiunta -----------------------------------------------------------
