@@ -1005,13 +1005,13 @@ abstract class AppLocalizations {
   /// No description provided for @webdavPreviewCounts.
   ///
   /// In en, this message translates to:
-  /// **'Notes on this device: {local}. Notes already in the cloud folder: {remote}. They will be merged: nothing is overwritten silently.'**
+  /// **'Notes on this device: {local}.\nNotes already in the cloud folder: {remote}.\nThey will be merged: nothing is overwritten silently.'**
   String webdavPreviewCounts(int local, int remote);
 
   /// No description provided for @webdavPreviewRemoteEmpty.
   ///
   /// In en, this message translates to:
-  /// **'The cloud folder is empty: {local} notes from this device will be uploaded.'**
+  /// **'The cloud folder is empty.\nNotes to upload from this device: {local}.'**
   String webdavPreviewRemoteEmpty(int local);
 
   /// No description provided for @webdavPreviewUnknownFiles.
@@ -1043,6 +1043,114 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'WebDAV connected: synchronization completed.'**
   String get webdavConnectedSuccess;
+
+  /// No description provided for @requiredField.
+  ///
+  /// In en, this message translates to:
+  /// **'Required field'**
+  String get requiredField;
+
+  /// No description provided for @webdavAddressInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid cloud address, starting with https:// (http:// is allowed only on a local network or VPN).'**
+  String get webdavAddressInvalid;
+
+  /// No description provided for @webdavAddressComponentsInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove credentials, query parameters and fragments from the cloud address.'**
+  String get webdavAddressComponentsInvalid;
+
+  /// No description provided for @webdavAddressInsecure.
+  ///
+  /// In en, this message translates to:
+  /// **'http:// is allowed only for localhost or a private local network. Use https:// for this address.'**
+  String get webdavAddressInsecure;
+
+  /// No description provided for @webdavUsernameInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid username, without slashes or control characters.'**
+  String get webdavUsernameInvalid;
+
+  /// No description provided for @webdavFolderInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a single folder name, without slashes or a trailing dot.'**
+  String get webdavFolderInvalid;
+
+  /// No description provided for @webdavPreviewFolderWillBeCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder to create in your cloud: “{folder}”.'**
+  String webdavPreviewFolderWillBeCreated(String folder);
+
+  /// No description provided for @webdavPreviewManifestRecovered.
+  ///
+  /// In en, this message translates to:
+  /// **'The main Scripta manifest could not be read, so the previous valid copy will be used.'**
+  String get webdavPreviewManifestRecovered;
+
+  /// No description provided for @webdavPreviewQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud storage declared by the server — used: {used}; available: {available}.'**
+  String webdavPreviewQuota(String used, String available);
+
+  /// No description provided for @webdavPreviewQuotaUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud storage declared by the server — used: {used}.'**
+  String webdavPreviewQuotaUsed(String used);
+
+  /// No description provided for @webdavPreviewQuotaAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud storage declared by the server — available: {available}.'**
+  String webdavPreviewQuotaAvailable(String available);
+
+  /// No description provided for @webdavConnectStillWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Still working… This can take a while on a slow connection. Keep Scripta open; cancelling is not available while this check is running.'**
+  String get webdavConnectStillWorking;
+
+  /// No description provided for @backendDisconnectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect from the Scripta server?'**
+  String get backendDisconnectTitle;
+
+  /// No description provided for @backendDisconnectMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your notes stay on this device. Scripta will close this session and forget its credentials; you will need to sign in again to reconnect.'**
+  String get backendDisconnectMessage;
+
+  /// No description provided for @webdavQuotaExceededMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The storage space declared by your cloud is full. Changes stay on this device and will sync once space is available again.'**
+  String get webdavQuotaExceededMessage;
+
+  /// No description provided for @webdavMemoryOnlyNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials are kept in memory only on this device: you will need to enter them again after restarting the app.'**
+  String get webdavMemoryOnlyNotice;
+
+  /// No description provided for @syncCancelledLocalDataKept.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection cancelled: local data kept.'**
+  String get syncCancelledLocalDataKept;
+
+  /// No description provided for @syncCompletedWithPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Synchronized, with some items still pending.'**
+  String get syncCompletedWithPending;
 
   /// No description provided for @showPassword.
   ///
@@ -1323,7 +1431,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountSwitchWipeMessage.
   ///
   /// In en, this message translates to:
-  /// **'Signing in with a different account or server will delete {notes} notes, {folders} folders and {attachments} attachments from this device. {unsynced} unsynced changes would be lost permanently. Cancel to keep everything as it is.'**
+  /// **'Signing in with a different account or server will delete local data from this device.\nNotes to delete: {notes}.\nFolders to delete: {folders}.\nAttachments to delete: {attachments}.\nUnsynced changes that would be lost permanently: {unsynced}.\nCancel to keep everything as it is.'**
   String accountSwitchWipeMessage(
     int notes,
     int folders,
@@ -1352,7 +1460,7 @@ abstract class AppLocalizations {
   /// No description provided for @fullResyncConfirmMessage.
   ///
   /// In en, this message translates to:
-  /// **'The server reports a much smaller archive than this device. Applying it would delete {notes} notes, {folders} folders and {attachments} attachments from this device. Sync is paused and local data is kept until you decide.'**
+  /// **'The server reports a much smaller archive than this device. Sync is paused and local data is kept until you decide.\nNotes that applying it would delete from this device: {notes}.\nFolders: {folders}.\nAttachments: {attachments}.'**
   String fullResyncConfirmMessage(int notes, int folders, int attachments);
 
   /// No description provided for @fullResyncAcceptAction.

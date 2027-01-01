@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+
+import 'dart:async';
+
 import 'package:http/testing.dart';
 import 'package:scripta/core/database/sync_meta_dao.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
@@ -12,10 +15,16 @@ import 'package:scripta/features/settings/presentation/account_sync_section.dart
 import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_errors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MemorySecureStorage extends SecureStorageService {
-  _MemorySecureStorage() : super(null);
+  _MemorySecureStorage({this.memoryOnly = false}) : super(null);
+
+  final bool memoryOnly;
+
+  @override
+  bool get isWebDavCredentialsMemoryOnly => memoryOnly;
 
   @override
   Future<StoredSession?> getSession() async => null;
@@ -97,7 +106,19 @@ class _FakeSyncNotifier extends SyncNotifier {
   int previewCalls = 0;
   int connectCalls = 0;
   int disconnectCalls = 0;
+  int logoutCalls = 0;
   WebDavConnectPreview? confirmedPreview;
+  WebDavConnectPreview? previewOverride;
+  Completer<void>? connectGate;
+  WebDavErrorKind? fakeErrorKind;
+  FullResyncConfirmation? fakePendingFullResync;
+
+  @override
+  WebDavErrorKind? get lastWebDavErrorKind =>
+      fakeErrorKind ?? super.lastWebDavErrorKind;
+
+  @override
+  FullResyncConfirmation? get pendingFullResync => fakePendingFullResync;
 
   void debugSetState(SyncConfig config) => state = config;
 
@@ -109,6 +130,7 @@ class _FakeSyncNotifier extends SyncNotifier {
     String folder = 'Scripta',
   }) async {
     previewCalls++;
+    if (previewOverride != null) return previewOverride!;
     return WebDavConnectPreview(
       host: 'cloud.example.com',
       folder: folder,
@@ -133,6 +155,7 @@ class _FakeSyncNotifier extends SyncNotifier {
     AccountSwitchConfirmation? confirmAccountSwitch,
   }) async {
     connectCalls++;
+    if (connectGate != null) await connectGate!.future;
     final preview = await previewWebDavConnection(
       url: url,
       username: username,
@@ -163,16 +186,33 @@ class _FakeSyncNotifier extends SyncNotifier {
     disconnectCalls++;
     state = state.copyWith(isAuthenticated: false, isOnline: false);
   }
+
+  @override
+  Future<void> logout() async {
+    logoutCalls++;
+    state = state.copyWith(isAuthenticated: false, isOnline: false);
+  }
 }
 
 Future<_FakeSyncNotifier> _pumpSection(
   WidgetTester tester, {
   SyncConfig config = const SyncConfig(),
+  Size? surfaceSize,
+  double textScale = 1,
+  bool memoryOnlyCredentials = false,
 }) async {
+  if (surfaceSize != null) {
+    tester.view.physicalSize = surfaceSize;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
   late _FakeSyncNotifier notifier;
   final container = ProviderContainer(
     overrides: [
-      secureStorageProvider.overrideWithValue(_MemorySecureStorage()),
+      secureStorageProvider.overrideWithValue(
+        _MemorySecureStorage(memoryOnly: memoryOnlyCredentials),
+      ),
       syncApiServiceProvider.overrideWithValue(
         SyncApiService(MockClient((request) async => http.Response('ok', 200))),
       ),
@@ -191,10 +231,15 @@ Future<_FakeSyncNotifier> _pumpSection(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: const MaterialApp(
+      child: MaterialApp(
         localizationsDelegates: kAppLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: const Scaffold(
           body: SingleChildScrollView(child: AccountSyncSection()),
         ),
       ),
@@ -497,5 +542,528 @@ void main() {
     expect(find.text('Sign out of all devices'), findsNothing);
     // Quota sconosciuta: mai "0 B".
     expect(find.textContaining('0 B'), findsNothing);
+  });
+
+  testWidgets('prefill separato: backend non finisce nel form cloud', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.backend,
+        serverUrl: 'https://sync.example.com',
+        username: 'backend.user',
+      ),
+    );
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .toList();
+    expect(fields[0].controller?.text, isEmpty);
+    expect(fields[1].controller?.text, isEmpty);
+  });
+
+  testWidgets('prefill separato: URL DAV non finisce nel form backend', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        serverUrl: 'https://cloud.example.com/nextcloud/remote.php/dav/files/mario.rossi/Note',
+        username: 'mario.rossi',
+        webdavFolder: 'Note',
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    // Selettore già su WebDAV, indirizzo cloud senza percorso DAV.
+    var fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields[0].controller?.text, isEmpty);
+    expect(fields[1].controller?.text, 'mario.rossi');
+    await tester.tap(find.text('Scripta Server'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields[0].controller?.text, isEmpty);
+    expect(fields[1].controller?.text, isEmpty);
+  });
+
+  testWidgets('race init: selettore segue trasporto scoperto dopo', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(tester);
+    expect(find.text('Backend Server URL'), findsOneWidget);
+    notifier.debugSetState(
+      const SyncConfig(
+        transport: SyncTransport.webdav,
+        serverUrl: 'https://cloud.example.com',
+        username: 'mario.rossi',
+        webdavFolder: 'Note',
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Your cloud address'), findsOneWidget);
+    final segmented = tester.widget<SegmentedButton<SyncTransport>>(
+      find.byType(SegmentedButton<SyncTransport>),
+    );
+    expect(segmented.selected, {SyncTransport.webdav});
+  });
+
+  testWidgets('card WebDAV: un solo messaggio localizzato, niente grezzo', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+        lastSyncMessage: 'Credenziali WebDAV rifiutate: testo grezzo',
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastError: 'Credenziali WebDAV rifiutate: testo grezzo',
+        webdavErrorKind: WebDavErrorKind.authentication,
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('WebDAV credentials rejected'), findsOneWidget);
+    expect(find.textContaining('testo grezzo'), findsNothing);
+    // liveRegion sul messaggio.
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.liveRegion == true,
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('validazione locale: errorText, focus, cartella espansa', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(tester);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'http://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario/rossi');
+    // password vuota; cartella invalida nelle opzioni avanzate chiuse.
+    await tester.ensureVisible(find.text('Advanced options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced options'));
+    await tester.pump();
+    await tester.enterText(fields.at(3), 'a/b');
+    await tester.tap(find.text('Advanced options'));
+    await tester.pump();
+
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(notifier.connectCalls, 0);
+    expect(find.textContaining('http:// is allowed only'), findsOneWidget);
+    expect(find.textContaining('without slashes'), findsWidgets);
+    expect(find.text('Required field'), findsOneWidget);
+    // Cartella invalida: sezione riespansa con il suo errore.
+    expect(find.text('Folder name'), findsOneWidget);
+    expect(find.textContaining('single folder name'), findsOneWidget);
+    // Focus sul primo campo invalido.
+    final urlField = tester.widget<TextField>(fields.at(0));
+    expect(urlField.focusNode?.hasFocus, isTrue);
+  });
+
+  testWidgets('dialog credenziali: scheme://host:porta e cartella effettiva', (
+    tester,
+  ) async {
+    await _pumpSection(tester);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(
+      fields.at(0),
+      'https://cloud.example.com:8443/remote.php/dav/files/mario.rossi/NotePrecise',
+    );
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.textContaining('https://cloud.example.com:8443'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.textContaining('NotePrecise')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.textContaining('remote.php')),
+      findsNothing,
+    );
+    // Target 48dp sui pulsanti del dialog.
+    final cancelSize = tester.getSize(
+      find.ancestor(of: find.text('Cancel'), matching: find.byType(TextButton)),
+    );
+    final sendSize = tester.getSize(
+      find.ancestor(
+        of: find.text('Send and check'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(cancelSize.height, greaterThanOrEqualTo(48));
+    expect(sendSize.height, greaterThanOrEqualTo(48));
+  });
+
+  testWidgets('anteprima ricca: conteggi neutri, cartella, quota, prev', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(tester);
+    notifier.previewOverride = const WebDavConnectPreview(
+      host: 'cloud.example.com',
+      folder: 'Note',
+      isLanHttp: false,
+      memoryOnlyCredentials: true,
+      localNoteCount: 1,
+      remoteNoteCount: 1,
+      remoteHasUnknownFiles: false,
+      remoteEmpty: false,
+      vaultMismatch: false,
+      requiresAccountSwitchWipe: false,
+      folderExists: false,
+      manifestRecoveredFromPrev: true,
+      quotaKnown: true,
+      quotaUsedBytes: 1024,
+      quotaAvailableBytes: 2048,
+    );
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Send and check'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Notes on this device: 1'), findsOneWidget);
+    expect(find.textContaining('Folder to create'), findsOneWidget);
+    expect(find.textContaining('previous valid copy'), findsOneWidget);
+    expect(find.textContaining('used: 1.0 KB'), findsOneWidget);
+    expect(find.textContaining('available: 2.0 KB'), findsOneWidget);
+    expect(find.textContaining('kept in memory only'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('attesa lunga dichiarata, niente annulla finto', (tester) async {
+    final notifier = await _pumpSection(tester);
+    notifier.connectGate = Completer<void>();
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Send and check'));
+    await tester.pump();
+    expect(find.textContaining('Still working'), findsNothing);
+    await tester.pump(const Duration(seconds: 16));
+    expect(find.textContaining('Still working'), findsOneWidget);
+    expect(find.textContaining('cancelling is not available'), findsOneWidget);
+    notifier.connectGate!.complete();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Anteprima: annulla per chiudere il flusso.
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('quota WebDAV dichiarata ed esaurita con testo neutro', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: true,
+        storageUsageBytes: 1024,
+        storageQuotaBytes: 4096,
+      ),
+    );
+    expect(
+      find.textContaining('Storage used: 1.0 KB / 4.0 KB'),
+      findsOneWidget,
+    );
+    notifier.debugSetState(notifier.state.copyWith(quotaExceeded: true));
+    await tester.pump();
+    expect(
+      find.textContaining('declared by your cloud is full'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('administrator'), findsNothing);
+  });
+
+  testWidgets('disconnect backend: dialog danger prima del logout', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.backend,
+        serverUrl: 'https://sync.example.com',
+        username: 'mario.rossi',
+        isAuthenticated: true,
+        isOnline: true,
+      ),
+    );
+    await tester.ensureVisible(find.text('Disconnect'));
+    await tester.pump();
+    await tester.tap(find.text('Disconnect'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Disconnect from the Scripta server?'), findsOneWidget);
+    expect(notifier.logoutCalls, 0);
+    final confirm = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Disconnect'),
+        ),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(confirm.style?.backgroundColor?.resolve({}), isNotNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(notifier.logoutCalls, 0);
+    await tester.tap(find.text('Disconnect'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Disconnect'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(notifier.logoutCalls, 1);
+  });
+
+  testWidgets('320dp textScale 1.3: niente overflow, target 48', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      surfaceSize: const Size(320, 1200),
+      textScale: 1.3,
+      config: SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi.molto.lungo',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: true,
+        storageUsageBytes: 1024,
+        storageQuotaBytes: 4096,
+        lastSyncTime: DateTime(2027, 1, 1, 12, 30),
+        syncOnInactivity: true,
+        inactivitySeconds: 120,
+      ),
+    );
+    notifier.fakePendingFullResync = const FullResyncConfirmation(
+      notesToDelete: 1,
+      cleanNotes: 2,
+      foldersToDelete: 1,
+      cleanFolders: 2,
+      attachmentsToDelete: 1,
+      cleanAttachments: 2,
+    );
+    notifier.debugSetState(notifier.state.copyWith(isOnline: true));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    // Full resync: liveRegion + target.
+    expect(find.text('Keep local data'), findsOneWidget);
+    for (final label in ['Keep local data', 'Apply and delete']) {
+      final finder = find.ancestor(
+        of: find.text(label),
+        matching: find.byWidgetPredicate(
+          (w) => w is TextButton || w is FilledButton,
+        ),
+      );
+      expect(tester.getSize(finder.first).height, greaterThanOrEqualTo(48));
+    }
+    await tester.ensureVisible(find.text('Sync Now'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final syncNow = find.ancestor(
+      of: find.text('Sync Now'),
+      matching: find.byType(FilledButton),
+    );
+    expect(tester.getSize(syncNow).height, greaterThanOrEqualTo(48));
+    await tester.ensureVisible(find.textContaining('Inactivity Interval'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Delete positioning data'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final deleteOrdering = find.ancestor(
+      of: find.text('Delete positioning data'),
+      matching: find.byType(TextButton),
+    );
+    expect(tester.getSize(deleteOrdering).height, greaterThanOrEqualTo(48));
+  });
+
+  testWidgets('AnimatedSwitcher: form in uscita fuori dalla semantica', (
+    tester,
+  ) async {
+    await _pumpSection(tester);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.byWidgetPredicate((w) => w is ExcludeSemantics && w.excluding),
+      findsWidgets,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Your cloud address'), findsOneWidget);
+    expect(find.text('Backend Server URL'), findsNothing);
+  });
+
+  testWidgets('avviso LAN connesso da webdavIsLanHttp, non da serverUrl', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        serverUrl: 'http://192.168.1.10',
+        username: 'mario.rossi',
+        webdavHost: '192.168.1.10',
+        webdavFolder: 'Note',
+        webdavIsLanHttp: false,
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+      ),
+    );
+    expect(
+      find.text('Unencrypted connection on the local network or VPN'),
+      findsNothing,
+    );
+    notifier.debugSetState(
+      notifier.state.copyWith(serverUrl: '', webdavIsLanHttp: true),
+    );
+    await tester.pump();
+    expect(
+      find.text('Unencrypted connection on the local network or VPN'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('card connect-error tipizzato localizzato senza grezzo', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        isAuthenticated: false,
+        quotaKnown: false,
+        lastSyncMessage: 'testo grezzo italiano',
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastError: 'testo grezzo italiano',
+        webdavConnectError: WebDavConnectError.manifestMissingWithFiles,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('manifest is missing'), findsOneWidget);
+    expect(find.textContaining('testo grezzo'), findsNothing);
+  });
+
+  testWidgets('credenziali memory-only: avviso persistente da connesso', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      memoryOnlyCredentials: true,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+      ),
+    );
+    expect(find.textContaining('kept in memory only'), findsOneWidget);
+  });
+
+  testWidgets('320dp textScale 1.3: selettore, form e dialog senza overflow', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      surfaceSize: const Size(320, 1200),
+      textScale: 1.3,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 }

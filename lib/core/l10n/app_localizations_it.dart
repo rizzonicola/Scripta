@@ -501,12 +501,12 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String webdavPreviewCounts(int local, int remote) {
-    return 'Note su questo dispositivo: $local. Note già nella cartella cloud: $remote. Verranno unite: niente viene sovrascritto in silenzio.';
+    return 'Note su questo dispositivo: $local.\nNote già nella cartella cloud: $remote.\nVerranno unite: niente viene sovrascritto in silenzio.';
   }
 
   @override
   String webdavPreviewRemoteEmpty(int local) {
-    return 'La cartella cloud è vuota: verranno caricate $local note da questo dispositivo.';
+    return 'La cartella cloud è vuota.\nNote da caricare da questo dispositivo: $local.';
   }
 
   @override
@@ -528,6 +528,80 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String get webdavConnectedSuccess =>
       'WebDAV collegato: sincronizzazione completata.';
+
+  @override
+  String get requiredField => 'Campo obbligatorio';
+
+  @override
+  String get webdavAddressInvalid =>
+      'Inserisci un indirizzo cloud valido, che inizi con https:// (http:// è ammesso solo su rete locale o VPN).';
+
+  @override
+  String get webdavAddressComponentsInvalid =>
+      'Rimuovi credenziali, parametri di query e frammenti dall’indirizzo cloud.';
+
+  @override
+  String get webdavAddressInsecure =>
+      'http:// è ammesso solo per localhost o una rete privata locale. Per questo indirizzo usa https://.';
+
+  @override
+  String get webdavUsernameInvalid =>
+      'Inserisci uno username valido, senza barre o caratteri di controllo.';
+
+  @override
+  String get webdavFolderInvalid =>
+      'Inserisci un singolo nome di cartella, senza barre o punto finale.';
+
+  @override
+  String webdavPreviewFolderWillBeCreated(String folder) {
+    return 'Cartella da creare nel tuo cloud: «$folder».';
+  }
+
+  @override
+  String get webdavPreviewManifestRecovered =>
+      'Il manifest Scripta principale non è leggibile, quindi verrà usata la copia precedente valida.';
+
+  @override
+  String webdavPreviewQuota(String used, String available) {
+    return 'Spazio cloud dichiarato dal server — usato: $used; disponibile: $available.';
+  }
+
+  @override
+  String webdavPreviewQuotaUsed(String used) {
+    return 'Spazio cloud dichiarato dal server — usato: $used.';
+  }
+
+  @override
+  String webdavPreviewQuotaAvailable(String available) {
+    return 'Spazio cloud dichiarato dal server — disponibile: $available.';
+  }
+
+  @override
+  String get webdavConnectStillWorking =>
+      'Operazione ancora in corso… Con una connessione lenta può richiedere tempo. Tieni Scripta aperta; durante questa verifica non è possibile annullare.';
+
+  @override
+  String get backendDisconnectTitle => 'Disconnettere il server Scripta?';
+
+  @override
+  String get backendDisconnectMessage =>
+      'Le note restano su questo dispositivo. Scripta chiuderà questa sessione e dimenticherà le sue credenziali; per ricollegarti dovrai accedere di nuovo.';
+
+  @override
+  String get webdavQuotaExceededMessage =>
+      'Lo spazio di archiviazione dichiarato dal tuo cloud è esaurito. Le modifiche restano su questo dispositivo e verranno sincronizzate quando lo spazio sarà di nuovo disponibile.';
+
+  @override
+  String get webdavMemoryOnlyNotice =>
+      'Le credenziali restano solo in memoria su questo dispositivo: dovrai reinserirle dopo il riavvio dell’app.';
+
+  @override
+  String get syncCancelledLocalDataKept =>
+      'Collegamento annullato: dati locali conservati.';
+
+  @override
+  String get syncCompletedWithPending =>
+      'Sincronizzazione completata, con alcuni elementi ancora in attesa.';
 
   @override
   String get showPassword => 'Mostra password';
@@ -705,7 +779,7 @@ class AppLocalizationsIt extends AppLocalizations {
     int attachments,
     int unsynced,
   ) {
-    return 'Accedendo con un altro account o server verranno eliminati da questo dispositivo $notes note, $folders cartelle e $attachments allegati. $unsynced modifiche non sincronizzate andrebbero perse definitivamente. Annulla per conservare tutto com\'è.';
+    return 'Accedere con un account o un server diverso eliminerà i dati locali da questo dispositivo.\nNote da eliminare: $notes.\nCartelle da eliminare: $folders.\nAllegati da eliminare: $attachments.\nModifiche non sincronizzate che andrebbero perse definitivamente: $unsynced.\nAnnulla per conservare tutto com’è.';
   }
 
   @override
@@ -721,7 +795,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String fullResyncConfirmMessage(int notes, int folders, int attachments) {
-    return 'Il server dichiara un archivio molto più piccolo di quello di questo dispositivo. Applicarlo eliminerebbe $notes note, $folders cartelle e $attachments allegati da questo dispositivo. La sincronizzazione è sospesa e i dati locali sono conservati finché non decidi.';
+    return 'Il server dichiara un archivio molto più piccolo di quello di questo dispositivo. La sincronizzazione è sospesa e i dati locali sono conservati finché non decidi.\nNote che applicarlo eliminerebbe da questo dispositivo: $notes.\nCartelle: $folders.\nAllegati: $attachments.';
   }
 
   @override

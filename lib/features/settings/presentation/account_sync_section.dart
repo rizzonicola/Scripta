@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,11 +7,13 @@ import 'package:intl/intl.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/services/secure_storage_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../../core/utils/server_url.dart';
 import '../../sync/models/sync_config.dart';
 import '../../sync/providers/sync_provider.dart';
+import '../../sync/webdav/webdav_client.dart' show isValidWebDavFolderName;
 import '../../sync/webdav/webdav_errors.dart' show WebDavErrorKind;
 import 'settings_section_header.dart';
 
@@ -33,16 +37,32 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   late final TextEditingController _webDavFolderController;
   bool _obscurePassword = true;
   bool _obscureWebDavPassword = true;
+  final _webDavUrlFocus = FocusNode();
+  final _webDavUsernameFocus = FocusNode();
+  final _webDavPasswordFocus = FocusNode();
+  final _webDavFolderFocus = FocusNode();
+  String? _webDavUrlError;
+  String? _webDavUsernameError;
+  String? _webDavPasswordError;
+  String? _webDavFolderError;
 
   /// Trasporto scelto nel selettore (solo da non connessi). Parte dal
   /// trasporto dell'ultima connessione, così dopo un Disconnetti WebDAV
   /// si resta sul form WebDAV.
   late SyncTransport _selectedTransport;
+
+  /// Finché l'utente non tocca il selettore, la scelta segue lo stato
+  /// del provider: l'init asincrono può scoprire il trasporto salvato
+  /// dopo il primo frame e non deve restare selezionato il default.
+  bool _transportChosenByUser = false;
   bool _webDavBusy = false;
   _WebDavPhase? _webDavPhase;
+  bool _webDavLongWait = false;
+  Timer? _webDavWaitTimer;
   bool _appPasswordHelpExpanded = false;
   bool _webDavAdvancedExpanded = false;
   bool _disconnectingWebDav = false;
+  bool _disconnectingBackend = false;
   bool _loggingOutAll = false;
   bool _resettingOrdering = false;
   bool _acceptingFullResync = false;
@@ -51,15 +71,20 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   void initState() {
     super.initState();
     final syncConfig = ref.read(syncProvider);
-    _serverUrlController = TextEditingController(text: syncConfig.serverUrl);
+    // Prefill rigorosamente per trasporto: l'URL/username backend non
+    // finiscono nel form cloud e l'URL DAV (che contiene lo username
+    // nel path) non finisce nel form backend. Per il cloud si ricava
+    // solo l'indirizzo base, senza percorso DAV.
+    _serverUrlController = TextEditingController(
+      text: syncConfig.isWebDav ? '' : syncConfig.serverUrl,
+    );
     _usernameController = TextEditingController(
-      text: syncConfig.username ?? '',
+      text: syncConfig.isWebDav ? '' : (syncConfig.username ?? ''),
     );
     _passwordController = TextEditingController();
     _selectedTransport = syncConfig.transport;
-    _webDavUrlController = TextEditingController(
-      text: syncConfig.isWebDav ? syncConfig.serverUrl : '',
-    );
+    // serverUrl è solo backend: mai usarlo come prefill cloud.
+    _webDavUrlController = TextEditingController();
     _webDavUsernameController = TextEditingController(
       text: syncConfig.isWebDav ? (syncConfig.username ?? '') : '',
     );
@@ -78,8 +103,66 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     _webDavUsernameController.dispose();
     _webDavPasswordController.dispose();
     _webDavFolderController.dispose();
+    _webDavUrlFocus.dispose();
+    _webDavUsernameFocus.dispose();
+    _webDavPasswordFocus.dispose();
+    _webDavFolderFocus.dispose();
+    _webDavWaitTimer?.cancel();
     super.dispose();
   }
+
+  /// Destinazione da dichiarare prima dell'invio credenziali:
+  /// `scheme://host[:porta]`, senza path (che può contenere username).
+  static String _originForDisplay(String cleanedUrl) {
+    final uri = Uri.parse(cleanedUrl);
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme}://$host$port';
+  }
+
+  /// Cartella effettiva dichiarata nel dialog: se l'indirizzo è già un
+  /// percorso DAV preciso, la cartella è quella nel path, non il campo
+  /// avanzato (che in quel caso il provider rispetta com'è).
+  static String _effectiveFolderForDisplay(
+    String cleanedUrl,
+    String requestedFolder,
+  ) {
+    final segments = Uri.parse(cleanedUrl).pathSegments
+        .where((s) => s.isNotEmpty)
+        .toList();
+    for (var i = 0; i + 3 < segments.length; i++) {
+      if (segments[i] == 'remote.php' &&
+          segments[i + 1] == 'dav' &&
+          segments[i + 2] == 'files') {
+        return segments.length > i + 4 ? segments[i + 4] : requestedFolder;
+      }
+    }
+    for (var i = 0; i + 1 < segments.length; i++) {
+      if (segments[i] == 'remote.php' && segments[i + 1] == 'webdav') {
+        return segments.length > i + 2 ? segments[i + 2] : requestedFolder;
+      }
+    }
+    return requestedFolder;
+  }
+
+  ButtonStyle _dialogTextButtonStyle({Color? foregroundColor}) =>
+      TextButton.styleFrom(
+        foregroundColor: foregroundColor,
+        minimumSize: const Size(64, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
+
+  ButtonStyle _dialogFilledButtonStyle({
+    Color? backgroundColor,
+    Color? foregroundColor,
+  }) => FilledButton.styleFrom(
+    backgroundColor: backgroundColor,
+    foregroundColor: foregroundColor,
+    minimumSize: const Size(64, 48),
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
 
   String _formatTimestamp(DateTime? dateTime, String neverText) {
     if (dateTime == null) return neverText;
@@ -116,11 +199,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         content: Text(message),
         actions: [
           TextButton(
+            style: _dialogTextButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(l10n.cancel),
           ),
           TextButton(
-            style: TextButton.styleFrom(
+            style: _dialogTextButtonStyle(
               foregroundColor: Theme.of(dialogContext).dangerColor,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -218,84 +302,89 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     AppLocalizations l10n,
     FullResyncConfirmation pending,
   ) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.warningColor.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-        border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.warning_amber_rounded,
-                size: 16,
-                color: theme.warningColor,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  l10n.fullResyncConfirmTitle,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.warningColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.warningColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+          border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: theme.warningColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    l10n.fullResyncConfirmTitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.warningColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            l10n.fullResyncConfirmMessage(
-              pending.notesToDelete,
-              pending.foldersToDelete,
-              pending.attachmentsToDelete,
+              ],
             ),
-            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            children: [
-              TextButton(
-                onPressed: _acceptingFullResync
-                    ? null
-                    : () => ref
-                          .read(syncProvider.notifier)
-                          .dismissPendingFullResync(),
-                child: Text(l10n.fullResyncKeepLocalAction),
+            const SizedBox(height: 4),
+            Text(
+              l10n.fullResyncConfirmMessage(
+                pending.notesToDelete,
+                pending.foldersToDelete,
+                pending.attachmentsToDelete,
               ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: theme.dangerColor,
-                ),
-                onPressed: _acceptingFullResync
-                    ? null
-                    : () async {
-                        setState(() => _acceptingFullResync = true);
-                        final ok = await ref
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  style: _dialogTextButtonStyle(),
+                  onPressed: _acceptingFullResync
+                      ? null
+                      : () => ref
                             .read(syncProvider.notifier)
-                            .acceptPendingFullResync();
-                        if (!mounted || !context.mounted) return;
-                        setState(() => _acceptingFullResync = false);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              ok ? l10n.syncSuccess : l10n.syncFailed,
+                            .dismissPendingFullResync(),
+                  child: Text(l10n.fullResyncKeepLocalAction),
+                ),
+                FilledButton(
+                  style: _dialogFilledButtonStyle(
+                    backgroundColor: theme.dangerColor,
+                    foregroundColor: theme.colorScheme.onError,
+                  ),
+                  onPressed: _acceptingFullResync
+                      ? null
+                      : () async {
+                          setState(() => _acceptingFullResync = true);
+                          final ok = await ref
+                              .read(syncProvider.notifier)
+                              .acceptPendingFullResync();
+                          if (!mounted || !context.mounted) return;
+                          setState(() => _acceptingFullResync = false);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                ok ? l10n.syncSuccess : l10n.syncFailed,
+                              ),
+                              behavior: SnackBarBehavior.floating,
                             ),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
-                child: Text(l10n.fullResyncAcceptAction),
-              ),
-            ],
-          ),
-        ],
+                          );
+                        },
+                  child: Text(l10n.fullResyncAcceptAction),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -373,10 +462,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         content: Text(l10n.lanHttpWarningMessage),
         actions: [
           TextButton(
+            style: _dialogTextButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(l10n.cancel),
           ),
           FilledButton(
+            style: _dialogFilledButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.lanHttpConfirmAction),
           ),
@@ -392,9 +483,38 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
 
-    if (_serverUrlController.text.isEmpty && syncConfig.serverUrl.isNotEmpty) {
-      _serverUrlController.text = syncConfig.serverUrl;
-    }
+    // Race init: il provider può scoprire trasporto/identità salvati
+    // dopo il primo frame. Finché l'utente non sceglie un segmento, il
+    // selettore segue lo stato; i prefill riempiono solo campi vuoti e
+    // solo dal trasporto corrispondente (mai backend <-> cloud).
+    ref.listen<SyncConfig>(syncProvider, (previous, next) {
+      if (!mounted) return;
+      if (next.isWebDav) {
+        // Niente prefill indirizzo cloud da serverUrl (solo backend).
+        if (_webDavUsernameController.text.isEmpty &&
+            (next.username?.isNotEmpty ?? false)) {
+          _webDavUsernameController.text = next.username!;
+        }
+        final folder = next.webdavFolder;
+        if (folder != null &&
+            folder.isNotEmpty &&
+            (_webDavFolderController.text.isEmpty ||
+                _webDavFolderController.text == 'Scripta')) {
+          _webDavFolderController.text = folder;
+        }
+      } else {
+        if (_serverUrlController.text.isEmpty && next.serverUrl.isNotEmpty) {
+          _serverUrlController.text = next.serverUrl;
+        }
+        if (_usernameController.text.isEmpty &&
+            (next.username?.isNotEmpty ?? false)) {
+          _usernameController.text = next.username!;
+        }
+      }
+      if (!_transportChosenByUser && _selectedTransport != next.transport) {
+        setState(() => _selectedTransport = next.transport);
+      }
+    });
 
     return AutofillGroup(
       child: Column(
@@ -412,196 +532,251 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
+  /// Unico messaggio della card, localizzato. Il provider può tenere
+  /// testo grezzo in [SyncConfig.lastSyncMessage]/[SyncConfig.lastError]
+  /// (spesso identici): la UI non li mostra mai entrambi e, per WebDAV,
+  /// non mostra mai il testo grezzo — solo la mappatura tipizzata
+  /// kind/connect-error sulle chiavi l10n. Un kind residuo di un giro
+  /// precedente non viene mostrato se lo stato corrente non è di errore
+  /// (il provider lo azzera a inizio giro/successo; qui è difensivo).
+  ({String text, SyncMessageKind kind})? _cardMessage(
+    AppLocalizations l10n,
+    SyncConfig syncConfig,
+  ) {
+    final hasTypedWebDavError =
+        syncConfig.isWebDav &&
+        (syncConfig.webdavErrorKind != null ||
+            syncConfig.webdavConnectError != null);
+    final hasRaw =
+        syncConfig.lastSyncMessage != null || syncConfig.lastError != null;
+    if (!hasRaw && !hasTypedWebDavError) return null;
+    final kind =
+        syncConfig.lastSyncMessageKind ??
+        (syncConfig.lastError != null || hasTypedWebDavError
+            ? SyncMessageKind.error
+            : SyncMessageKind.info);
+    // Il riquadro dedicato sotto spiega già tutto: niente duplicato.
+    if (kind == SyncMessageKind.warning &&
+        ref.read(syncProvider.notifier).pendingFullResync != null) {
+      return null;
+    }
+    if (kind == SyncMessageKind.warning &&
+        syncConfig.quotaExceeded &&
+        syncConfig.quotaKnown) {
+      return null;
+    }
+    if (syncConfig.isWebDav) {
+      final text = switch (kind) {
+        SyncMessageKind.error => _webDavErrorText(l10n, syncConfig),
+        SyncMessageKind.success => l10n.syncSuccess,
+        SyncMessageKind.info => l10n.syncing,
+        SyncMessageKind.warning =>
+          syncConfig.quotaExceeded
+              ? l10n.webdav_error_quotaExceeded
+              : !syncConfig.isAuthenticated
+              ? l10n.syncCancelledLocalDataKept
+              : ref.read(secureStorageProvider).isWebDavCredentialsMemoryOnly
+              ? l10n.webdavMemoryOnlyNotice
+              : l10n.syncCompletedWithPending,
+      };
+      return (text: text, kind: kind);
+    }
+    final raw = kind == SyncMessageKind.error
+        ? (syncConfig.lastError ?? syncConfig.lastSyncMessage)
+        : (syncConfig.lastSyncMessage ?? syncConfig.lastError);
+    if (raw == null || raw.isEmpty) return null;
+    return (text: raw, kind: kind);
+  }
+
+  Widget _buildCardMessage(
+    ThemeData theme,
+    ({String text, SyncMessageKind kind}) message,
+  ) {
+    final color = switch (message.kind) {
+      SyncMessageKind.error => theme.dangerColor,
+      SyncMessageKind.warning => theme.warningColor,
+      SyncMessageKind.success ||
+      SyncMessageKind.info => theme.colorScheme.primary,
+    };
+    final icon = switch (message.kind) {
+      SyncMessageKind.error => Icons.error_outline_rounded,
+      SyncMessageKind.warning => Icons.warning_amber_rounded,
+      SyncMessageKind.success => Icons.check_circle_outline_rounded,
+      SyncMessageKind.info => Icons.sync_rounded,
+    };
+    final quiet =
+        message.kind == SyncMessageKind.success ||
+        message.kind == SyncMessageKind.info;
+    // liveRegion: esito/errore annunciato quando compare o cambia.
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: quiet
+            ? EdgeInsets.zero
+            : const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: quiet
+            ? null
+            : BoxDecoration(
+                color: color.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+                border: message.kind == SyncMessageKind.error
+                    ? Border.all(color: color.withValues(alpha: 0.35))
+                    : null,
+              ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                message.text,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: quiet ? theme.mutedTextColor : color,
+                  fontSize: 12,
+                  fontWeight: quiet ? null : FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildAccountCard(
     BuildContext context,
     ThemeData theme,
     SyncConfig syncConfig,
     AppLocalizations l10n,
   ) {
-    // La severità arriva dallo stato, non dal testo: un errore non deve
-    // essere mostrato con l'icona verde del successo.
-    final messageKind = syncConfig.lastSyncMessageKind ?? SyncMessageKind.info;
-    final messageColor = switch (messageKind) {
-      SyncMessageKind.error => theme.dangerColor,
-      SyncMessageKind.warning => theme.warningColor,
-      SyncMessageKind.success ||
-      SyncMessageKind.info => theme.colorScheme.primary,
-    };
-    final messageIcon = switch (messageKind) {
-      SyncMessageKind.error => Icons.error_outline_rounded,
-      SyncMessageKind.warning => Icons.warning_amber_rounded,
-      SyncMessageKind.success => Icons.check_circle_outline_rounded,
-      SyncMessageKind.info => Icons.sync_rounded,
-    };
+    final cardMessage = _cardMessage(l10n, syncConfig);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                _buildStatusBadge(theme, syncConfig, l10n),
-                const Spacer(),
-                if (syncConfig.lastSyncTime != null) ...[
-                  Icon(
-                    Icons.history_rounded,
-                    size: 15,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    '${l10n.lastSync}: ${_formatTimestamp(syncConfig.lastSyncTime, l10n.never)}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.mutedTextColor,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final lastSync = syncConfig.lastSyncTime == null
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.history_rounded,
+                            size: 15,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              '${l10n.lastSync}: ${_formatTimestamp(syncConfig.lastSyncTime, l10n.never)}',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.mutedTextColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                // 320dp / textScale alto: badge e ultimo sync vanno a
+                // capo invece di comprimersi o traboccare.
+                final stack =
+                    constraints.maxWidth < 420 ||
+                    MediaQuery.textScalerOf(context).scale(12) > 15;
+                if (stack) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildStatusBadge(theme, syncConfig, l10n),
+                      if (lastSync != null) ...[
+                        const SizedBox(height: 4),
+                        lastSync,
+                      ],
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    _buildStatusBadge(theme, syncConfig, l10n),
+                    const SizedBox(width: 12),
+                    if (lastSync != null)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: lastSync,
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
 
-            if (syncConfig.lastSyncMessage != null) ...[
+            if (cardMessage != null) ...[
               const SizedBox(height: 10),
-              // Successo e informazioni sono già detti dal badge e da
-              // "Ultimo sync": restano una riga sobria. Solo errori e avvisi
-              // meritano il riquadro tinto che chiede attenzione.
-              if (messageKind == SyncMessageKind.success ||
-                  messageKind == SyncMessageKind.info)
-                Row(
-                  children: [
-                    Icon(
-                      messageIcon,
-                      size: 15,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        syncConfig.lastSyncMessage!,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.mutedTextColor,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: messageColor.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(messageIcon, size: 14, color: messageColor),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          syncConfig.lastSyncMessage!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: messageColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-
-            if (syncConfig.lastError != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: theme.dangerColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                  border: Border.all(
-                    color: theme.dangerColor.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.error_outline_rounded,
-                      size: 14,
-                      color: theme.dangerColor,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        syncConfig.lastError!,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.dangerColor,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              _buildCardMessage(theme, cardMessage),
             ],
 
             if (syncConfig.quotaExceeded && syncConfig.quotaKnown) ...[
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.warningColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                  border: Border.all(
-                    color: theme.warningColor.withValues(alpha: 0.45),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: theme.warningColor.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+                    border: Border.all(
+                      color: theme.warningColor.withValues(alpha: 0.45),
+                    ),
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.pause_circle_outline_rounded,
-                          size: 16,
-                          color: theme.warningColor,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            l10n.quotaExceededTitle,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.warningColor,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.pause_circle_outline_rounded,
+                            size: 16,
+                            color: theme.warningColor,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              l10n.quotaExceededTitle,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.warningColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        // WebDAV: testo neutro, niente account/amministratore.
+                        syncConfig.isWebDav
+                            ? l10n.webdavQuotaExceededMessage
+                            : l10n.quotaExceededMessage,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (syncConfig.storageQuotaBytes > 0) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '${l10n.storageUsageLabel}: ${_formatBytes(syncConfig.storageUsageBytes)} / ${_formatBytes(syncConfig.storageQuotaBytes)}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      l10n.quotaExceededMessage,
-                      style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-                    ),
-                    if (syncConfig.storageQuotaBytes > 0) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        '${l10n.storageUsageLabel}: ${_formatBytes(syncConfig.storageUsageBytes)} / ${_formatBytes(syncConfig.storageQuotaBytes)}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -649,9 +824,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Flexible(
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 220),
                               child: Text(
                                 syncConfig.username ?? l10n.usernameLabel,
                                 maxLines: 1,
@@ -659,21 +838,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                                 style: theme.textTheme.titleMedium,
                               ),
                             ),
-                            const SizedBox(width: 8),
                             _buildTransportChip(
                               theme,
                               syncConfig.isWebDav
                                   ? l10n.transportWebDavChip
                                   : l10n.transportBackendChip,
                             ),
-                            if (syncConfig.isWebDav) ...[
-                              const SizedBox(width: 6),
+                            if (syncConfig.isWebDav)
                               _buildTransportChip(
                                 theme,
                                 l10n.betaChip,
                                 beta: true,
                               ),
-                            ],
                           ],
                         ),
                         const SizedBox(height: 1),
@@ -696,6 +872,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               if (syncConfig.isWebDav) ...[
                 const SizedBox(height: 10),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
                       Icons.info_outline_rounded,
@@ -714,10 +891,78 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     ),
                   ],
                 ),
+                if (ref
+                    .read(secureStorageProvider)
+                    .isWebDavCredentialsMemoryOnly) ...[
+                  const SizedBox(height: 6),
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.memory_outlined,
+                          size: 15,
+                          color: theme.warningColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            l10n.webdavMemoryOnlyNotice,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.warningColor,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                // Quota dichiarata dal server: mostrata anche senza
+                // esaurimento, con testo neutro. Mai inventata: solo
+                // se nota e con un totale/uso reale.
+                if (syncConfig.quotaKnown &&
+                    !syncConfig.quotaExceeded &&
+                    (syncConfig.storageQuotaBytes > 0 ||
+                        syncConfig.storageUsageBytes > 0)) ...[
+                  const SizedBox(height: 6),
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.storage_outlined,
+                          size: 15,
+                          color: theme.mutedTextColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            syncConfig.storageQuotaBytes > 0
+                                ? '${l10n.storageUsageLabel}: '
+                                      '${_formatBytes(syncConfig.storageUsageBytes)} / '
+                                      '${_formatBytes(syncConfig.storageQuotaBytes)}'
+                                : '${l10n.storageUsageLabel}: '
+                                      '${_formatBytes(syncConfig.storageUsageBytes)}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.mutedTextColor,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
-              // Avviso persistente anche a connessione già configurata:
-              // finché il trasporto è http in LAN, il rischio resta.
-              if (isLanHttpServerUrl(syncConfig.serverUrl)) ...[
+              // Avviso persistente anche a connessione già configurata.
+              // WebDAV: dal flag tipizzato, mai da serverUrl (solo
+              // backend, vuoto sul WebDAV).
+              if (syncConfig.isWebDav
+                  ? syncConfig.webdavIsLanHttp
+                  : isLanHttpServerUrl(syncConfig.serverUrl)) ...[
                 const SizedBox(height: 12),
                 _buildLanHttpWarning(theme, l10n, webDav: syncConfig.isWebDav),
               ],
@@ -747,41 +992,37 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                   ),
                 )
               else
-                Row(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton(
-                          onPressed: _loggingOutAll
-                              ? null
-                              : () => _confirmLogoutAll(context, l10n),
-                          style: TextButton.styleFrom(
-                            foregroundColor: theme.dangerColor.withValues(
-                              alpha: 0.8,
-                            ),
-                            disabledForegroundColor: theme.dangerColor
-                                .withValues(alpha: 0.4),
-                            minimumSize: const Size(0, 48),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            textStyle: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          child: Text(
-                            l10n.logoutAllDevices,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                    TextButton(
+                      onPressed: _loggingOutAll
+                          ? null
+                          : () => _confirmLogoutAll(context, l10n),
+                      style: TextButton.styleFrom(
+                        foregroundColor: theme.dangerColor.withValues(
+                          alpha: 0.8,
+                        ),
+                        disabledForegroundColor: theme.dangerColor.withValues(
+                          alpha: 0.4,
+                        ),
+                        minimumSize: const Size(0, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
+                      child: Text(l10n.logoutAllDevices),
                     ),
                     TextButton(
-                      onPressed: () {
-                        ref.read(syncProvider.notifier).logout();
-                      },
+                      onPressed: _disconnectingBackend
+                          ? null
+                          : () => _confirmDisconnectBackend(l10n),
                       style: TextButton.styleFrom(
                         foregroundColor: theme.dangerColor,
                         minimumSize: const Size(0, 48),
@@ -814,8 +1055,25 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 200),
+                // Il form in uscita non deve restare in albero semantico
+                // né ricevere tocchi/focus durante la transizione: solo
+                // il form selezionato è annunciato e interattivo.
+                transitionBuilder: (child, animation) {
+                  final isCurrent =
+                      child.key == ValueKey<SyncTransport>(_selectedTransport);
+                  return FadeTransition(
+                    opacity: animation,
+                    child: IgnorePointer(
+                      ignoring: !isCurrent,
+                      child: ExcludeSemantics(
+                        excluding: !isCurrent,
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
                 child: KeyedSubtree(
-                  key: ValueKey(_selectedTransport),
+                  key: ValueKey<SyncTransport>(_selectedTransport),
                   child: _selectedTransport == SyncTransport.webdav
                       ? _buildWebDavForm(context, theme, syncConfig, l10n)
                       : _buildBackendForm(context, theme, syncConfig, l10n),
@@ -888,7 +1146,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         onSelectionChanged: _webDavBusy
             ? null
             : (selection) {
-                setState(() => _selectedTransport = selection.first);
+                setState(() {
+                  _transportChosenByUser = true;
+                  _selectedTransport = selection.first;
+                });
               },
       ),
     );
@@ -960,14 +1221,24 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       children: [
         TextField(
           controller: _webDavUrlController,
+          focusNode: _webDavUrlFocus,
           enabled: !busy,
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.url],
+          onChanged: (_) {
+            if (_webDavUrlError != null) {
+              setState(() => _webDavUrlError = null);
+            }
+          },
+          onSubmitted: (_) => _webDavUsernameFocus.requestFocus(),
           decoration: InputDecoration(
             labelText: l10n.cloudAddressLabel,
             hintText: 'https://cloud.example.com',
-            helperText: l10n.cloudAddressHelper,
+            helperText: _webDavUrlError == null
+                ? l10n.cloudAddressHelper
+                : null,
+            errorText: _webDavUrlError,
             prefixIcon: const Icon(Icons.cloud_outlined, size: 20),
           ),
         ),
@@ -987,27 +1258,45 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         const SizedBox(height: 12),
         TextField(
           controller: _webDavUsernameController,
+          focusNode: _webDavUsernameFocus,
           enabled: !busy,
           textInputAction: TextInputAction.next,
           textCapitalization: TextCapitalization.none,
           autofillHints: const [AutofillHints.username],
           autocorrect: false,
           enableSuggestions: false,
+          onChanged: (_) {
+            if (_webDavUsernameError != null) {
+              setState(() => _webDavUsernameError = null);
+            }
+          },
+          onSubmitted: (_) => _webDavPasswordFocus.requestFocus(),
           decoration: InputDecoration(
             labelText: l10n.usernameLabel,
             hintText: 'mario.rossi',
+            errorText: _webDavUsernameError,
             prefixIcon: const Icon(Icons.person_outline_rounded, size: 20),
           ),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _webDavPasswordController,
+          focusNode: _webDavPasswordFocus,
           enabled: !busy,
           obscureText: _obscureWebDavPassword,
           textInputAction: TextInputAction.done,
           autofillHints: const [AutofillHints.password],
+          onChanged: (_) {
+            if (_webDavPasswordError != null) {
+              setState(() => _webDavPasswordError = null);
+            }
+          },
+          onSubmitted: (_) {
+            if (!busy) _connectWebDav(context, l10n);
+          },
           decoration: InputDecoration(
             labelText: l10n.appPasswordLabel,
+            errorText: _webDavPasswordError,
             prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
             suffixIcon: IconButton(
               tooltip: _obscureWebDavPassword
@@ -1054,15 +1343,24 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             padding: const EdgeInsets.only(bottom: 12),
             child: TextField(
               controller: _webDavFolderController,
+              focusNode: _webDavFolderFocus,
               enabled: !busy,
               textInputAction: TextInputAction.done,
               textCapitalization: TextCapitalization.none,
               autocorrect: false,
               enableSuggestions: false,
+              onChanged: (_) {
+                if (_webDavFolderError != null) {
+                  setState(() => _webDavFolderError = null);
+                }
+              },
               decoration: InputDecoration(
                 labelText: l10n.webdavFolderLabel,
                 hintText: 'Scripta',
-                helperText: l10n.webdavFolderHelper,
+                helperText: _webDavFolderError == null
+                    ? l10n.webdavFolderHelper
+                    : null,
+                errorText: _webDavFolderError,
                 prefixIcon: const Icon(Icons.folder_outlined, size: 20),
               ),
             ),
@@ -1094,16 +1392,68 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             onPressed: busy ? null : () => _connectWebDav(context, l10n),
           ),
         ),
+        if (busy && _webDavLongWait) ...[
+          const SizedBox(height: 8),
+          Semantics(
+            liveRegion: true,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.hourglass_top_rounded,
+                  size: 15,
+                  color: theme.mutedTextColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    l10n.webdavConnectStillWorking,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.mutedTextColor,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }
 
   /// Testo errore WebDAV nella lingua dell'interfaccia: il provider
   /// espone il kind tipizzato, la UI lo mappa sulle chiavi l10n.
-  String _webDavErrorText(AppLocalizations l10n) {
-    final kind = ref.read(syncProvider.notifier).lastWebDavErrorKind;
+  String _webDavConnectErrorText(
+    AppLocalizations l10n,
+    WebDavConnectError error,
+  ) => switch (error) {
+    WebDavConnectError.manifestMissingWithFiles =>
+      l10n.webdav_connect_error_manifestMissingWithFiles,
+    WebDavConnectError.manifestUnreadable =>
+      l10n.webdav_connect_error_manifestUnreadable,
+    WebDavConnectError.vaultMismatch => l10n.webdav_connect_error_vaultMismatch,
+    WebDavConnectError.confirmationRequired =>
+      l10n.webdav_connect_error_confirmationRequired,
+    WebDavConnectError.accountSwitchConfirmationRequired =>
+      l10n.webdav_connect_error_accountSwitchConfirmationRequired,
+  };
+
+  String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {
+    final SyncConfig configState = config ?? ref.read(syncProvider);
+    final connectError =
+        configState.webdavConnectError ??
+        ref.read(syncProvider.notifier).lastWebDavConnectError;
+    if (connectError != null) {
+      return _webDavConnectErrorText(l10n, connectError);
+    }
+    final kind =
+        configState.webdavErrorKind ??
+        ref.read(syncProvider.notifier).lastWebDavErrorKind;
     if (kind == null) {
-      return ref.read(syncProvider).lastError ?? l10n.syncFailed;
+      // Mai testo grezzo del provider: senza kind tipizzato resta solo
+      // la chiave generica localizzata.
+      return l10n.webdav_error_internal;
     }
     return switch (kind) {
       WebDavErrorKind.invalidConfig => l10n.webdav_error_invalidConfig,
@@ -1131,12 +1481,6 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       WebDavErrorKind.checksumMismatch => l10n.webdav_error_checksumMismatch,
       WebDavErrorKind.validation => l10n.webdav_error_validation,
     };
-  }
-
-  String _webDavHostForDisplay(String url) {
-    final withScheme = url.contains('://') ? url : 'https://$url';
-    final host = Uri.tryParse(withScheme)?.host ?? '';
-    return host.isEmpty ? url : host;
   }
 
   /// Conferma prima che le credenziali lascino il dispositivo: host di
@@ -1174,10 +1518,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ),
         actions: [
           TextButton(
+            style: _dialogTextButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(l10n.cancel),
           ),
           FilledButton(
+            style: _dialogFilledButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.webdavSendCredentialsAction),
           ),
@@ -1195,6 +1541,17 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     WebDavConnectPreview preview,
   ) async {
     final theme = Theme.of(context);
+    Widget infoLine(String text, IconData icon) => Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 15, color: theme.mutedTextColor),
+          const SizedBox(width: 6),
+          Expanded(child: Text(text)),
+        ],
+      ),
+    );
     Widget warningLine(String text) => Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(
@@ -1241,15 +1598,47 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         preview.remoteNoteCount,
                       ),
               ),
+              if (!preview.folderExists)
+                infoLine(
+                  l10n.webdavPreviewFolderWillBeCreated(preview.folder),
+                  Icons.create_new_folder_outlined,
+                ),
+              if (preview.manifestRecoveredFromPrev)
+                warningLine(l10n.webdavPreviewManifestRecovered),
+              if (preview.quotaKnown &&
+                  (preview.quotaUsedBytes != null ||
+                      preview.quotaAvailableBytes != null))
+                infoLine(
+                  preview.quotaUsedBytes != null &&
+                          preview.quotaAvailableBytes != null
+                      ? l10n.webdavPreviewQuota(
+                          _formatBytes(preview.quotaUsedBytes!),
+                          _formatBytes(preview.quotaAvailableBytes!),
+                        )
+                      : preview.quotaUsedBytes != null
+                      ? l10n.webdavPreviewQuotaUsed(
+                          _formatBytes(preview.quotaUsedBytes!),
+                        )
+                      : l10n.webdavPreviewQuotaAvailable(
+                          _formatBytes(preview.quotaAvailableBytes!),
+                        ),
+                  Icons.storage_outlined,
+                ),
               if (preview.manifestMissingWithFiles)
-                warningLine(l10n.webdav_connect_error_manifestMissingWithFiles)
+                warningLine(
+                  _webDavConnectErrorText(
+                    l10n,
+                    WebDavConnectError.manifestMissingWithFiles,
+                  ),
+                )
               else if (preview.remoteHasUnknownFiles)
                 warningLine(l10n.webdavPreviewUnknownFiles),
               if (preview.vaultMismatch)
                 warningLine(l10n.webdavPreviewVaultMismatch),
               if (preview.requiresAccountSwitchWipe)
                 warningLine(l10n.webdavPreviewAccountSwitch),
-              if (preview.memoryOnlyCredentials)
+              if (preview.memoryOnlyCredentials ||
+                  ref.read(secureStorageProvider).isWebDavCredentialsMemoryOnly)
                 warningLine(l10n.webdavPreviewMemoryOnly),
               if (preview.isLanHttp) ...[
                 const SizedBox(height: 12),
@@ -1260,10 +1649,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ),
         actions: [
           TextButton(
+            style: _dialogTextButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(l10n.cancel),
           ),
           FilledButton(
+            style: _dialogFilledButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.webdavConnectAction),
           ),
@@ -1273,34 +1664,112 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     return confirmed == true && mounted;
   }
 
-  /// Flusso unico "Collega e sincronizza": conferma host/scope prima
-  /// dell'invio credenziali → anteprima con conteggi → collegamento.
-  /// In caso di errore i campi restano compilati.
-  Future<void> _connectWebDav(
-    BuildContext context,
-    AppLocalizations l10n,
-  ) async {
-    final url = _webDavUrlController.text.trim();
+  /// Validazione locale prima di qualsiasi dialog/rete: errorText sul
+  /// campo, focus sul primo invalido, opzioni avanzate espanse se la
+  /// cartella è invalida. Restituisce i valori puliti o null.
+  ({String url, String username, String password, String folder})?
+  _validateWebDavForm(AppLocalizations l10n) {
+    final rawUrl = _webDavUrlController.text.trim();
     final username = _webDavUsernameController.text.trim();
     final password = _webDavPasswordController.text;
     final folder = _webDavFolderController.text.trim().isEmpty
         ? 'Scripta'
         : _webDavFolderController.text.trim();
 
-    if (url.isEmpty || username.isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n.fillRequiredFields),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
+    String? urlError;
+    String? cleanedUrl;
+    if (rawUrl.isEmpty) {
+      urlError = l10n.requiredField;
+    } else {
+      try {
+        cleanedUrl = cleanServerUrl(rawUrl);
+      } on ServerUrlException catch (e) {
+        urlError = switch (e.problem) {
+          ServerUrlProblem.scheme => l10n.webdavAddressInvalid,
+          ServerUrlProblem.components => l10n.webdavAddressComponentsInvalid,
+          ServerUrlProblem.insecure => l10n.webdavAddressInsecure,
+        };
+      }
     }
+    final usernameError = username.isEmpty
+        ? l10n.requiredField
+        : (username == '.' ||
+                  username == '..' ||
+                  username.contains('/') ||
+                  username.contains(r'\') ||
+                  username.runes.any((r) => r < 0x20 || r == 0x7f)
+              ? l10n.webdavUsernameInvalid
+              : null);
+    final passwordError = password.trim().isEmpty ? l10n.requiredField : null;
+    final folderError = isValidWebDavFolderName(folder)
+        ? null
+        : l10n.webdavFolderInvalid;
+
+    setState(() {
+      _webDavUrlError = urlError;
+      _webDavUsernameError = usernameError;
+      _webDavPasswordError = passwordError;
+      _webDavFolderError = folderError;
+      if (folderError != null) _webDavAdvancedExpanded = true;
+    });
+
+    final firstInvalid = urlError != null
+        ? _webDavUrlFocus
+        : usernameError != null
+        ? _webDavUsernameFocus
+        : passwordError != null
+        ? _webDavPasswordFocus
+        : folderError != null
+        ? _webDavFolderFocus
+        : null;
+    if (firstInvalid != null) {
+      // Post-frame: se la cartella era collassata, il campo deve prima
+      // esistere per ricevere focus ed essere portato in vista.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        firstInvalid.requestFocus();
+        final focusContext = firstInvalid.context;
+        if (focusContext != null) {
+          Scrollable.ensureVisible(
+            focusContext,
+            alignment: 0.2,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
+          );
+        }
+      });
+      return null;
+    }
+    return (
+      url: cleanedUrl!,
+      username: username,
+      password: password,
+      folder: folder,
+    );
+  }
+
+  /// Flusso unico "Collega e sincronizza": validazione locale →
+  /// conferma destinazione/scope prima dell'invio credenziali →
+  /// anteprima con conteggi → collegamento. In caso di errore i campi
+  /// restano compilati.
+  Future<void> _connectWebDav(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    final validated = _validateWebDavForm(l10n);
+    if (validated == null) return;
+    final url = validated.url;
+    final username = validated.username;
+    final password = validated.password;
+    final folder = validated.folder;
 
     final confirmedSend = await _confirmWebDavCredentials(
       l10n,
-      host: _webDavHostForDisplay(url),
-      folder: folder,
+      // Destinazione esatta senza path: scheme://host[:porta] e
+      // cartella effettiva (dal path DAV preciso, se presente).
+      host: _originForDisplay(url),
+      folder: _effectiveFolderForDisplay(url, folder),
       lanHttp: isLanHttpServerUrl(url),
     );
     if (!confirmedSend || !context.mounted) return;
@@ -1308,6 +1777,15 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     setState(() {
       _webDavBusy = true;
       _webDavPhase = _WebDavPhase.checking;
+      _webDavLongWait = false;
+    });
+    // L'API provider non espone cancellazione: dopo un'attesa lunga lo
+    // si dichiara in chiaro invece di offrire un annulla finto.
+    _webDavWaitTimer?.cancel();
+    _webDavWaitTimer = Timer(const Duration(seconds: 15), () {
+      if (mounted && _webDavBusy) {
+        setState(() => _webDavLongWait = true);
+      }
     });
     var cancelledByUser = false;
     // Un solo flusso provider: risoluzione e anteprima interne, il
@@ -1334,10 +1812,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             return confirmed;
           },
         );
+    _webDavWaitTimer?.cancel();
     if (!mounted || !context.mounted) return;
     setState(() {
       _webDavBusy = false;
       _webDavPhase = null;
+      _webDavLongWait = false;
     });
 
     if (success) {
@@ -1345,13 +1825,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       _webDavPasswordController.clear();
       final config = ref.read(syncProvider);
       final syncOk = config.lastSyncMessageKind == SyncMessageKind.success;
+      final detail = _cardMessage(l10n, config)?.text;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             syncOk
                 ? l10n.webdavConnectedSuccess
-                : '${l10n.loginSuccess}: '
-                      '${config.lastSyncMessage ?? l10n.syncFailed}',
+                : '${l10n.loginSuccess}: ${detail ?? l10n.syncFailed}',
           ),
           behavior: SnackBarBehavior.floating,
         ),
@@ -1366,10 +1846,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     }
   }
 
-  /// Disconnetti WebDAV: dialog che dichiara la semantica (note intatte
-  /// ovunque, si dimenticano solo le credenziali), poi si resta sul
-  /// form WebDAV da non connessi.
+  /// Disconnetti WebDAV: dialog danger che dichiara la semantica (note
+  /// intatte ovunque, si dimenticano solo le credenziali), poi si resta
+  /// sul form WebDAV da non connessi.
   Future<void> _confirmDisconnectWebDav(AppLocalizations l10n) async {
+    final theme = Theme.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1377,10 +1858,15 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         content: Text(l10n.webdavDisconnectMessage),
         actions: [
           TextButton(
+            style: _dialogTextButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(l10n.cancel),
           ),
           FilledButton(
+            style: _dialogFilledButtonStyle(
+              backgroundColor: theme.dangerColor,
+              foregroundColor: theme.colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.disconnect),
           ),
@@ -1393,7 +1879,45 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     if (!mounted) return;
     setState(() {
       _disconnectingWebDav = false;
+      _transportChosenByUser = true;
       _selectedTransport = SyncTransport.webdav;
+    });
+  }
+
+  /// Disconnetti backend: stessa conferma danger del WebDAV, niente
+  /// logout immediato al tocco.
+  Future<void> _confirmDisconnectBackend(AppLocalizations l10n) async {
+    final theme = Theme.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.backendDisconnectTitle),
+        content: Text(l10n.backendDisconnectMessage),
+        actions: [
+          TextButton(
+            style: _dialogTextButtonStyle(),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: _dialogFilledButtonStyle(
+              backgroundColor: theme.dangerColor,
+              foregroundColor: theme.colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.disconnect),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _disconnectingBackend = true);
+    await ref.read(syncProvider.notifier).logout();
+    if (!mounted) return;
+    setState(() {
+      _disconnectingBackend = false;
+      _transportChosenByUser = true;
+      _selectedTransport = SyncTransport.backend;
     });
   }
 
@@ -1560,19 +2084,22 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                             syncOk
                                 ? l10n.syncSuccess
                                 : '${l10n.loginSuccess}: '
-                                      '${config.lastSyncMessage ?? l10n.syncFailed}',
+                                      '${_cardMessage(l10n, config)?.text ?? l10n.syncFailed}',
                           ),
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
                     } else {
-                      final error = ref.read(syncProvider).lastError;
+                      final detail = _cardMessage(
+                        l10n,
+                        ref.read(syncProvider),
+                      )?.text;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
                             cancelledByUser
                                 ? l10n.loginCancelledLocalDataKept
-                                : error ?? l10n.syncFailed,
+                                : detail ?? l10n.syncFailed,
                           ),
                           behavior: SnackBarBehavior.floating,
                         ),
@@ -1650,31 +2177,32 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.manualSync,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final texts = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.manualSync,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        l10n.manualSyncDesc,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.6,
                           ),
                         ),
-                        Text(
-                          l10n.manualSyncDesc,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
+                    ],
+                  );
+                  final button = FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton.tonalIcon(
                     icon: syncConfig.isSyncing
                         ? const SizedBox(
                             width: 14,
@@ -1688,12 +2216,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         ? () async {
                             final success = await notifier.triggerSync();
                             if (context.mounted) {
+                              final detail = success
+                                  ? null
+                                  : _cardMessage(
+                                      l10n,
+                                      ref.read(syncProvider),
+                                    )?.text;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
                                     success
                                         ? l10n.syncSuccess
-                                        : l10n.syncFailed,
+                                        : detail ?? l10n.syncFailed,
                                   ),
                                   behavior: SnackBarBehavior.floating,
                                 ),
@@ -1701,8 +2235,26 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                             }
                           }
                         : null,
-                  ),
-                ],
+                  );
+                  // 320dp / textScale alto: pulsante sotto i testi, a
+                  // tutta larghezza, invece di schiacciare la riga.
+                  final stack =
+                      constraints.maxWidth < 420 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 17.5;
+                  if (stack) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [texts, const SizedBox(height: 8), button],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: texts),
+                      const SizedBox(width: 12),
+                      button,
+                    ],
+                  );
+                },
               ),
             ),
 
@@ -1763,8 +2315,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 6,
                       children: [
                         Text(
                           '${l10n.inactivityInterval}:',
@@ -1853,6 +2408,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     label: Text(l10n.deleteOrderingData),
                     style: TextButton.styleFrom(
                       foregroundColor: theme.dangerColor,
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       textStyle: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
