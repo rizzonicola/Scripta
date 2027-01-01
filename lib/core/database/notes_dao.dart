@@ -175,6 +175,65 @@ class NotesDao {
     return rows;
   }
 
+  /// Tutte le righe, tombstone inclusi (sync WebDAV: il manifest è lo
+  /// stato completo e i tombstone locali vanno propagati, non nascosti).
+  Future<List<NoteRow>> getAllIncludingDeleted() async {
+    final db = await _db;
+    final rows = await db.query('notes');
+    return rows.map(NoteRow.fromMap).toList();
+  }
+
+  /// Id delle righe `dirty = 1` (una query, solo id).
+  Future<Set<String>> dirtyIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT id FROM notes WHERE dirty = 1');
+    return {for (final r in rows) r['id'] as String};
+  }
+
+  /// Upsert "pulito" dedicato al merge WebDAV (design §6.5): scrive le
+  /// righe finali già decise dal planner con `dirty = 0`, senza la
+  /// logica LWW/copia di conflitto di [applyRemoteLWWBatch] (che creerebbe
+  /// una seconda copia). [dirtyIds] marca invece `dirty = 1` (copie di
+  /// conflitto da caricare al giro successivo). [executor] permette di
+  /// scrivere nella transazione del chiamante insieme a cartelle/allegati.
+  Future<void> upsertCleanBatch(
+    List<NoteRow> rows, {
+    DatabaseExecutor? executor,
+    Set<String> dirtyIds = const {},
+  }) async {
+    if (rows.isEmpty) return;
+    final db = executor ?? await _db;
+    final batch = db.batch();
+    for (final row in rows) {
+      batch.insert('notes', {
+        ...row.toMap(),
+        'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
+        'dirty': dirtyIds.contains(row.id) ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Purge mirata di tombstone: cancella solo gli [ids] ancora tombstone
+  /// E puliti nello stesso statement (una riga ri-modificata durante il
+  /// giro resta). A differenza di [purgeCleanTombstones] non tocca
+  /// tombstone che questo giro non ha confermato.
+  Future<void> purgeTombstonesByIds(
+    Iterable<String> ids, {
+    DatabaseExecutor? executor,
+  }) async {
+    final list = ids.toList();
+    if (list.isEmpty) return;
+    final db = executor ?? await _db;
+    for (final chunk in chunked(list)) {
+      await db.rawDelete(
+        'DELETE FROM notes WHERE deleted_at IS NOT NULL AND dirty = 0 '
+        'AND id IN (${sqlPlaceholders(chunk.length)})',
+        chunk,
+      );
+    }
+  }
+
   /// Scrittura LOCALE (mutazione dell'utente): la riga viene marcata
   /// `dirty = 1`, cioè "da inviare al server". Il flag è la sola fonte di
   /// verità per la selezione del push: NON si confronta più `updated_at`
@@ -424,11 +483,13 @@ class NotesDao {
   /// `updated_at`, copre anche una seconda modifica avvenuta nello stesso
   /// millisecondo durante il round-trip: un timestamp uguale non basta a
   /// dimostrare che il contenuto non sia cambiato.
-  Future<void> markSynced(Iterable<NoteRow> pushed) async {
+  Future<void> markSynced(
+    Iterable<NoteRow> pushed, {
+    DatabaseExecutor? executor,
+  }) async {
     final sent = {for (final row in pushed) row.id: row};
     if (sent.isEmpty) return;
-    final db = await _db;
-    await db.transaction((txn) async {
+    Future<void> run(DatabaseExecutor txn) async {
       final toClear = <String>[];
       for (final ids in chunked(sent.keys.toList())) {
         final rows = await txn.query(
@@ -453,7 +514,14 @@ class NotesDao {
         );
       }
       await batch.commit(noResult: true);
-    });
+    }
+
+    if (executor != null) {
+      await run(executor);
+    } else {
+      final db = await _db;
+      await db.transaction(run);
+    }
   }
 
   /// Elimina fisicamente i tombstone già confermati dal server

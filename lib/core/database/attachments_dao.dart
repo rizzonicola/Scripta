@@ -159,6 +159,55 @@ class AttachmentsDao {
     return rows.map(AttachmentRow.fromMap).toList();
   }
 
+  /// Id delle righe `dirty = 1`.
+  Future<Set<String>> dirtyIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT id FROM attachments WHERE dirty = 1',
+    );
+    return {for (final r in rows) r['id'] as String};
+  }
+
+  /// Upsert "pulito" del merge WebDAV: righe finali del planner con
+  /// `dirty = 0` (o 1 per [dirtyIds]: copie di conflitto blob). Lo
+  /// `upload_state` è quello della riga passata (0 = blob sul server /
+  /// placeholder scaricabile, 1 = da caricare): decide il chiamante,
+  /// che conosce esito upload e presenza locale del blob.
+  Future<void> upsertCleanBatch(
+    List<AttachmentRow> rows, {
+    DatabaseExecutor? executor,
+    Set<String> dirtyIds = const {},
+  }) async {
+    if (rows.isEmpty) return;
+    final db = executor ?? await _db;
+    final batch = db.batch();
+    for (final row in rows) {
+      batch.insert('attachments', {
+        ...row.toMap(),
+        'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
+        'dirty': dirtyIds.contains(row.id) ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Purge mirata: solo tombstone puliti tra [ids] (vedi NotesDao).
+  Future<void> purgeTombstonesByIds(
+    Iterable<String> ids, {
+    DatabaseExecutor? executor,
+  }) async {
+    final list = ids.toList();
+    if (list.isEmpty) return;
+    final db = executor ?? await _db;
+    for (final chunk in chunked(list)) {
+      await db.rawDelete(
+        'DELETE FROM attachments WHERE deleted_at IS NOT NULL AND dirty = 0 '
+        'AND id IN (${sqlPlaceholders(chunk.length)})',
+        chunk,
+      );
+    }
+  }
+
   /// Tombstone locale: `deleted_at` e `updated_at` = [now], `dirty = 1`.
   /// Il nome resta invariato (il server salva comunque `""` per i tombstone).
   Future<void> softDelete(String id, int now) async {
@@ -233,11 +282,13 @@ class AttachmentsDao {
   /// identiche alla copia spedita (stessa guardia anti-race di
   /// [NotesDao.markSynced]: una modifica avvenuta durante il round-trip,
   /// anche nello stesso millisecondo, lascia la riga `dirty = 1`).
-  Future<void> markSynced(Iterable<AttachmentRow> pushed) async {
+  Future<void> markSynced(
+    Iterable<AttachmentRow> pushed, {
+    DatabaseExecutor? executor,
+  }) async {
     final sent = {for (final row in pushed) row.id: row};
     if (sent.isEmpty) return;
-    final db = await _db;
-    await db.transaction((txn) async {
+    Future<void> run(DatabaseExecutor txn) async {
       final toClear = <String>[];
       for (final ids in chunked(sent.keys.toList())) {
         final rows = await txn.query(
@@ -262,7 +313,14 @@ class AttachmentsDao {
         );
       }
       await batch.commit(noResult: true);
-    });
+    }
+
+    if (executor != null) {
+      await run(executor);
+    } else {
+      final db = await _db;
+      await db.transaction(run);
+    }
   }
 
   static int _normalizeCreatedAt(int createdAt, int updatedAt) {

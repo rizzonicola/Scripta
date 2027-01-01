@@ -20,6 +20,9 @@ class WebDavEntityBase {
     required this.hash,
     required this.updatedAt,
     required this.contentUpdatedAt,
+    this.fingerprint,
+    this.metaFingerprint,
+    this.deleted = false,
   });
 
   /// Hash del contenuto all'ultimo sync (per le note: sha256 del `.md`;
@@ -34,10 +37,24 @@ class WebDavEntityBase {
   /// entità senza contenuto separato vale [updatedAt].
   final int contentUpdatedAt;
 
+  /// Fingerprint metadati canonico del merge (note/cartelle/allegati).
+  /// Null negli stati scritti prima dell'integrazione: il mapping ricade
+  /// su [hash] per le cartelle e tratta note/allegati in modo conservativo.
+  final String? fingerprint;
+
+  /// Solo allegati: fingerprint dei soli metadati (senza identità blob).
+  final String? metaFingerprint;
+
+  /// L'entità era un tombstone all'ultimo sync riuscito.
+  final bool deleted;
+
   Map<String, Object?> toJson() => {
     'h': hash,
     'u': updatedAt,
     'c': contentUpdatedAt,
+    if (fingerprint != null) 'f': fingerprint,
+    if (metaFingerprint != null) 'm': metaFingerprint,
+    if (deleted) 'd': true,
   };
 
   static WebDavEntityBase? fromJson(Object? raw) {
@@ -51,10 +68,19 @@ class WebDavEntityBase {
         (contentUpdatedAt is! int || contentUpdatedAt < 0)) {
       return null;
     }
+    final fingerprint = raw['f'];
+    final metaFingerprint = raw['m'];
     return WebDavEntityBase(
       hash: hash,
       updatedAt: updatedAt,
       contentUpdatedAt: contentUpdatedAt is int ? contentUpdatedAt : updatedAt,
+      fingerprint: fingerprint is String && fingerprint.isNotEmpty
+          ? fingerprint
+          : null,
+      metaFingerprint: metaFingerprint is String && metaFingerprint.isNotEmpty
+          ? metaFingerprint
+          : null,
+      deleted: raw['d'] == true,
     );
   }
 
@@ -63,10 +89,20 @@ class WebDavEntityBase {
       other is WebDavEntityBase &&
       other.hash == hash &&
       other.updatedAt == updatedAt &&
-      other.contentUpdatedAt == contentUpdatedAt;
+      other.contentUpdatedAt == contentUpdatedAt &&
+      other.fingerprint == fingerprint &&
+      other.metaFingerprint == metaFingerprint &&
+      other.deleted == deleted;
 
   @override
-  int get hashCode => Object.hash(hash, updatedAt, contentUpdatedAt);
+  int get hashCode => Object.hash(
+    hash,
+    updatedAt,
+    contentUpdatedAt,
+    fingerprint,
+    metaFingerprint,
+    deleted,
+  );
 }
 
 /// ETag/size/mtime di un file remoto visti all'ultimo giro: confronto
@@ -179,6 +215,62 @@ class WebDavServerCapabilities {
   );
 }
 
+/// Snapshot ordering base persistito (design §5): senza, il planner non
+/// può distinguere una modifica locale di posizionamento da una remota.
+class WebDavOrderingBase {
+  const WebDavOrderingBase({
+    required this.version,
+    required this.updatedAt,
+    required this.deviceId,
+    required this.data,
+    required this.dataHash,
+  });
+
+  final int version;
+  final int updatedAt;
+  final String deviceId;
+  final Map<String, dynamic> data;
+  final String dataHash;
+
+  Map<String, Object?> toJson() => {
+    'version': version,
+    'updated_at': updatedAt,
+    'device_id': deviceId,
+    'data': data,
+    'data_hash': dataHash,
+  };
+
+  static WebDavOrderingBase? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final version = raw['version'];
+    final updatedAt = raw['updated_at'];
+    final deviceId = raw['device_id'];
+    final data = raw['data'];
+    final dataHash = raw['data_hash'];
+    if (version is! int ||
+        version < 0 ||
+        updatedAt is! int ||
+        updatedAt < 0 ||
+        deviceId is! String ||
+        deviceId.isEmpty ||
+        data is! Map ||
+        dataHash is! String ||
+        dataHash.isEmpty) {
+      return null;
+    }
+    return WebDavOrderingBase(
+      version: version,
+      updatedAt: updatedAt,
+      deviceId: deviceId,
+      data: {
+        for (final e in data.entries)
+          if (e.key is String) e.key as String: e.value,
+      },
+      dataHash: dataHash,
+    );
+  }
+}
+
 /// Stato locale WebDAV di UNA identità (URL+username[+cartella]): stato base
 /// per entità, file remoti visti, ultimo manifest visto, `vault_id`,
 /// capacità server. Mutabile di proposito: un giro lo carica una volta, lo
@@ -190,6 +282,7 @@ class WebDavSyncState {
     this.manifestGeneration,
     this.manifestGeneratedAt,
     this.capabilities,
+    this.ordering,
     Map<String, WebDavEntityBase>? base,
     Map<String, WebDavRemoteFileState>? files,
   }) : base = base ?? {},
@@ -206,6 +299,10 @@ class WebDavSyncState {
   int? manifestGeneratedAt;
 
   WebDavServerCapabilities? capabilities;
+
+  /// Ordering all'ultimo sync riuscito; null se mai sincronizzato o
+  /// stato scritto da una versione precedente (retrocompatibile).
+  WebDavOrderingBase? ordering;
 
   /// Stato base per entità, chiave `kind:id` (vedi [baseKey]). I tombstone
   /// locali NON vivono qui: restano nelle tabelle note/cartelle e si
@@ -238,16 +335,19 @@ class WebDavSyncState {
     if (manifestGeneratedAt != null)
       'manifest_generated_at': manifestGeneratedAt,
     if (capabilities != null) 'capabilities': capabilities!.toJson(),
+    if (ordering != null) 'ordering': ordering!.toJson(),
     'base': {for (final e in base.entries) e.key: e.value.toJson()},
     'files': {for (final e in files.entries) e.key: e.value.toJson()},
   };
 
   /// Parsing rigido sui campi di fiducia, tollerante sulle singole voci.
   ///
-  /// Rigido (lancia [FormatException]): JSON illeggibile, `v` diverso da 1
-  /// (assente, tipo errato o versione futura), e `vault_id`/`manifest_hash`/
-  /// `manifest_generation`/`manifest_generated_at` presenti ma di tipo
-  /// errato, vuoti o negativi. Trattare uno stato così come "vuoto"
+  /// Rigido (lancia [FormatException]): JSON illeggibile, `v` diverso
+  /// dall'intero 1 (assente, `1.0`, tipo errato o versione futura),
+  /// `vault_id`/`manifest_hash`/`manifest_generation`/
+  /// `manifest_generated_at` presenti ma di tipo errato, vuoti (anche solo
+  /// spazi) o negativi, e contenitori `base`/`files`/`capabilities`
+  /// presenti ma non oggetti. Trattare uno stato così come "vuoto"
   /// perderebbe `vault_id` e guardia anti-regressione in silenzio: il
   /// chiamante decide (reset esplicito o stop).
   ///
@@ -259,7 +359,10 @@ class WebDavSyncState {
     if (decoded is! Map) {
       throw const FormatException('stato WebDAV: struttura non valida');
     }
-    if (decoded['v'] != 1) {
+    // Il tipo conta: `1.0` (double) non è la versione 1 scritta da
+    // [toJson], anche se `1.0 == 1` in Dart.
+    final version = decoded['v'];
+    if (version is! int || version != 1) {
       throw FormatException(
         'stato WebDAV: versione non supportata (${decoded['v']})',
       );
@@ -267,7 +370,7 @@ class WebDavSyncState {
     String? strictString(String key) {
       final value = decoded[key];
       if (value == null) return null;
-      if (value is! String || value.isEmpty) {
+      if (value is! String || value.trim().isEmpty) {
         throw FormatException('stato WebDAV: $key non valido');
       }
       return value;
@@ -282,9 +385,22 @@ class WebDavSyncState {
       return value;
     }
 
+    // Contenitore presente ma di tipo errato = stato corrotto, non
+    // contenitore vuoto: azzerare base/files/capabilities in silenzio
+    // perderebbe stato base e capacità rilevate. Null = assente, come
+    // per gli altri campi opzionali.
+    Map<dynamic, dynamic>? strictContainer(String key) {
+      final value = decoded[key];
+      if (value == null) return null;
+      if (value is! Map) {
+        throw FormatException('stato WebDAV: $key non valido');
+      }
+      return value;
+    }
+
     final base = <String, WebDavEntityBase>{};
-    final rawBase = decoded['base'];
-    if (rawBase is Map) {
+    final rawBase = strictContainer('base');
+    if (rawBase != null) {
       for (final entry in rawBase.entries) {
         final key = entry.key;
         if (key is! String || !_isValidBaseKey(key)) continue;
@@ -293,8 +409,8 @@ class WebDavSyncState {
       }
     }
     final files = <String, WebDavRemoteFileState>{};
-    final rawFiles = decoded['files'];
-    if (rawFiles is Map) {
+    final rawFiles = strictContainer('files');
+    if (rawFiles != null) {
       for (final entry in rawFiles.entries) {
         final key = entry.key;
         if (key is! String || !_isValidFileKey(key)) continue;
@@ -307,7 +423,11 @@ class WebDavSyncState {
       manifestHash: strictString('manifest_hash'),
       manifestGeneration: strictNonNegativeInt('manifest_generation'),
       manifestGeneratedAt: strictNonNegativeInt('manifest_generated_at'),
-      capabilities: WebDavServerCapabilities.fromJson(decoded['capabilities']),
+      capabilities: switch (strictContainer('capabilities')) {
+        null => null,
+        final raw => WebDavServerCapabilities.fromJson(raw),
+      },
+      ordering: WebDavOrderingBase.fromJson(decoded['ordering']),
       base: base,
       files: files,
     );
@@ -355,14 +475,21 @@ class WebDavStateStore {
   /// Store per le credenziali collegate. [includeFolder] segmenta anche per
   /// cartella: consigliato, così un cambio cartella sullo stesso account non
   /// eredita stato base/vault della cartella precedente (il controllo
-  /// `vault_id` resta comunque obbligatorio).
+  /// `vault_id` resta comunque obbligatorio). La cartella segmenta nella
+  /// forma normalizzata (trim, default se vuota: la stessa di
+  /// [StoredWebDavCredentials.normalized]), così credenziali non ancora
+  /// normalizzate e bundle salvato cadono sullo stesso segmento.
   factory WebDavStateStore.forCredentials(
     StoredWebDavCredentials credentials, {
     bool includeFolder = true,
     SyncMetaDao? dao,
   }) {
+    final folder = credentials.folder.trim();
     final identity = includeFolder
-        ? jsonEncode([credentials.identityKey, credentials.folder])
+        ? jsonEncode([
+            credentials.identityKey,
+            folder.isEmpty ? StoredWebDavCredentials.defaultFolder : folder,
+          ])
         : credentials.identityKey;
     return WebDavStateStore(identityKey: identity, dao: dao);
   }

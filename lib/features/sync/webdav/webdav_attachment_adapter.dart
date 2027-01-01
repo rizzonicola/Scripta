@@ -1,0 +1,202 @@
+import 'dart:async';
+
+import 'package:crypto/crypto.dart' show Digest, sha256;
+
+import '../../../core/database/attachments_dao.dart';
+import '../../../features/attachments/services/attachment_exceptions.dart';
+import '../../../features/attachments/services/attachment_store.dart';
+import 'webdav_client.dart';
+import 'webdav_errors.dart';
+import 'webdav_manifest.dart';
+import 'webdav_mapping.dart';
+
+/// Adattatore blob WebDAV sopra lo store allegati esistente (design §3):
+/// streaming in entrambe le direzioni, mai il file intero in RAM.
+///
+/// - Upload: `putStreamAtomically` dal file dello store con
+///   Content-Length noto (niente chunked).
+/// - Download: stream del client dentro `AttachmentStore.ingestStream`,
+///   che conta i byte, sniffa il MIME, calcola lo sha256 e promuove con
+///   rename atomico (dedupe per hash). L'hash risultante DEVE coincidere
+///   con quello atteso: altrimenti il blob scaricato non viene usato
+///   (resta nello store indirizzato dal suo vero hash, innocuo) e il
+///   chiamante riceve un errore tipizzato.
+/// - Verifica esterna: stream hashato e ingerito nello store, così i
+///   byte di un blob modificato fuori dall'app sono già preservati se
+///   devono diventare una copia di conflitto.
+class WebDavAttachmentAdapter {
+  WebDavAttachmentAdapter({required this.client, required this.store});
+
+  final WebDavClient client;
+  final AttachmentStore store;
+
+  /// Path remoto per la riga, o errore di configurazione se id/mime non
+  /// sono ammessi (mai costruire percorsi da dati non validati).
+  List<String> segmentsFor(AttachmentRow row) {
+    final path = attachmentRemotePath(row.id, row.mime);
+    if (path == null) {
+      throw const WebDavException(WebDavErrorKind.validation);
+    }
+    return pathSegments(path);
+  }
+
+  List<String> segmentsForPath(String path) => pathSegments(path);
+
+  /// True se i byte locali ci sono e hanno la dimensione dichiarata.
+  /// L'hash completo non si ricalcola a ogni giro (costo): lo hanno
+  /// verificato ingest/promozione, e l'upload dichiara Content-Length.
+  Future<bool> hasLocalBlob(AttachmentRow row) async {
+    if (!isValidSha256(row.sha256)) return false;
+    if (!await store.exists(row.sha256)) return false;
+    return await store.length(row.sha256) == row.sizeBytes;
+  }
+
+  /// Carica il blob della riga in streaming atomico. Restituisce l'ETag
+  /// di risposta se il server lo fornisce.
+  Future<String?> upload(
+    AttachmentRow row, {
+    void Function(int bytesDone, int bytesTotal)? onProgress,
+  }) async {
+    final segments = segmentsFor(row);
+    final file = await store.fileFor(row.sha256);
+    if (!await store.exists(row.sha256)) {
+      throw const WebDavException(WebDavErrorKind.localError);
+    }
+    final length = await file.length();
+    if (length != row.sizeBytes) {
+      throw const WebDavException(WebDavErrorKind.localError);
+    }
+    var sent = 0;
+    final stream = file.openRead().map((chunk) {
+      sent += chunk.length;
+      onProgress?.call(sent, length);
+      return chunk;
+    });
+    return client.putStreamAtomically(
+      segments,
+      stream,
+      contentLength: length,
+      contentType: row.mime,
+    );
+  }
+
+  /// Scarica il blob remoto di [row] nello store verificando hash e
+  /// dimensione. [remotePath] è il path visto nel PROPFIND/manifest
+  /// (l'estensione può differire da quella canonica per file esterni).
+  Future<void> download(
+    AttachmentRow row, {
+    String? remotePath,
+    void Function(int bytesDone, int bytesTotal)? onProgress,
+  }) async {
+    final segments = remotePath != null
+        ? segmentsForPath(remotePath)
+        : segmentsFor(row);
+    final ext = webDavAttachmentExtension(row.mime);
+    if (ext == null || !isValidSha256(row.sha256)) {
+      throw const WebDavException(WebDavErrorKind.validation);
+    }
+    final download = await client.download(segments, maxBytes: row.sizeBytes);
+    if (download.notModified) {
+      throw const WebDavException(WebDavErrorKind.invalidResponse);
+    }
+    final IngestResult result;
+    try {
+      result = await store.ingestStream(
+        source: download.stream,
+        fileName: 'blob.$ext',
+        maxBytes: row.sizeBytes,
+        onProgress: onProgress == null
+            ? null
+            : (bytes) => onProgress(bytes, row.sizeBytes),
+      );
+    } on AttachmentTooLargeException {
+      throw const WebDavException(WebDavErrorKind.invalidResponse);
+    } on AttachmentUnsupportedException {
+      throw const WebDavException(WebDavErrorKind.validation);
+    }
+    if (result.sha256 != row.sha256 || result.sizeBytes != row.sizeBytes) {
+      // Byte diversi dal manifest: mai applicare, mai fingere successo.
+      throw const WebDavException(WebDavErrorKind.checksumMismatch);
+    }
+    if (result.mime != row.mime) {
+      throw const WebDavException(WebDavErrorKind.validation);
+    }
+  }
+
+  /// Pre-pass verifica esterna: scarica in streaming, ingerisce nello
+  /// store (preservazione) e restituisce hash+dimensione reali.
+  /// Un contenuto non riconosciuto come PDF/immagine viene comunque
+  /// hashato in streaming senza conservarlo: l'hash serve al planner,
+  /// i byte non validi non entrano nello store.
+  Future<({String sha256, int sizeBytes, bool stored})> verifyExternal(
+    String remotePath, {
+    required String mime,
+  }) async {
+    final ext = webDavAttachmentExtension(mime);
+    final download = await client.download(
+      segmentsForPath(remotePath),
+      maxBytes: kWebDavAttachmentMaxBytes,
+    );
+    if (ext == null) {
+      final hashed = await _hashStream(download.stream);
+      return (
+        sha256: hashed.sha256,
+        sizeBytes: hashed.sizeBytes,
+        stored: false,
+      );
+    }
+    // Tee: ingest consuma lo stream; se il contenuto non è un tipo
+    // ammesso ingest lancia dopo aver letto tutto, e l'hash calcolato
+    // in parallelo resta disponibile per la ri-pianificazione.
+    var size = 0;
+    final digestSink = _DigestSink();
+    final hashInput = sha256.startChunkedConversion(digestSink);
+    final tee = download.stream.map((chunk) {
+      size += chunk.length;
+      hashInput.add(chunk);
+      return chunk;
+    });
+    try {
+      final result = await store.ingestStream(
+        source: tee,
+        fileName: 'blob.$ext',
+        maxBytes: kAttachmentAbsoluteMaxBytes,
+      );
+      hashInput.close();
+      return (sha256: result.sha256, sizeBytes: result.sizeBytes, stored: true);
+    } on AttachmentUnsupportedException {
+      hashInput.close();
+      return (
+        sha256: digestSink.digest.toString(),
+        sizeBytes: size,
+        stored: false,
+      );
+    } on AttachmentTooLargeException {
+      throw const WebDavException(WebDavErrorKind.invalidResponse);
+    }
+  }
+
+  Future<({String sha256, int sizeBytes})> _hashStream(
+    Stream<List<int>> stream,
+  ) async {
+    var size = 0;
+    final digestSink = _DigestSink();
+    final input = sha256.startChunkedConversion(digestSink);
+    await for (final chunk in stream) {
+      size += chunk.length;
+      input.add(chunk);
+    }
+    input.close();
+    return (sha256: digestSink.digest.toString(), sizeBytes: size);
+  }
+}
+
+class _DigestSink implements Sink<Digest> {
+  late Digest digest;
+
+  @override
+  void add(Digest data) => digest = data;
+
+  @override
+  void close() {}
+}

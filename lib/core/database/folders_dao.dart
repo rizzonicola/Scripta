@@ -230,6 +230,77 @@ class FoldersDao {
     return FolderRow.fromMap(rows.first);
   }
 
+  /// Tutte le righe, tombstone inclusi (sync WebDAV).
+  Future<List<FolderRow>> getAllIncludingDeleted() async {
+    final db = await _db;
+    final rows = await db.query('folders');
+    return rows.map(FolderRow.fromMap).toList();
+  }
+
+  /// Id delle righe `dirty = 1`.
+  Future<Set<String>> dirtyIds() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT id FROM folders WHERE dirty = 1');
+    return {for (final r in rows) r['id'] as String};
+  }
+
+  /// Upsert "pulito" del merge WebDAV: righe finali del planner con
+  /// `dirty = 0` (o 1 per [dirtyIds]), preservando `is_expanded` e
+  /// `order_index` locali esistenti (non viaggiano nel DTO per-riga).
+  Future<void> upsertCleanBatch(
+    List<FolderRow> rows, {
+    DatabaseExecutor? executor,
+    Set<String> dirtyIds = const {},
+  }) async {
+    if (rows.isEmpty) return;
+    final db = executor ?? await _db;
+    final local = <String, ({bool isExpanded, int orderIndex})>{};
+    for (final ids in chunked([for (final r in rows) r.id])) {
+      final found = await db.rawQuery(
+        'SELECT id, is_expanded, order_index FROM folders '
+        'WHERE id IN (${sqlPlaceholders(ids.length)})',
+        ids,
+      );
+      for (final row in found) {
+        local[row['id'] as String] = (
+          isExpanded: (row['is_expanded'] as int) != 0,
+          orderIndex: (row['order_index'] as int?) ?? 0,
+        );
+      }
+    }
+    final batch = db.batch();
+    for (final row in rows) {
+      final existing = local[row.id];
+      batch.insert('folders', {
+        ...row
+            .copyWith(
+              isExpanded: existing?.isExpanded ?? row.isExpanded,
+              orderIndex: existing?.orderIndex ?? row.orderIndex,
+            )
+            .toMap(),
+        'dirty': dirtyIds.contains(row.id) ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Purge mirata: solo tombstone puliti tra [ids] (vedi NotesDao).
+  Future<void> purgeTombstonesByIds(
+    Iterable<String> ids, {
+    DatabaseExecutor? executor,
+  }) async {
+    final list = ids.toList();
+    if (list.isEmpty) return;
+    final db = executor ?? await _db;
+    for (final chunk in chunked(list)) {
+      await db.rawDelete(
+        'DELETE FROM folders WHERE deleted_at IS NOT NULL AND dirty = 0 '
+        'AND id IN (${sqlPlaceholders(chunk.length)})',
+        chunk,
+      );
+    }
+  }
+
   /// Inserisce o sovrascrive integralmente una riga (usato sia per le
   /// mutazioni locali sia per applicare le entità ricevute dal server).
   /// Scrittura LOCALE: marca la riga `dirty = 1` (da inviare al server).
@@ -327,11 +398,13 @@ class FoldersDao {
   /// Vedi `NotesDao.markSynced`: azzera `dirty` solo se la riga è ancora
   /// identica a quella inviata. `isExpanded` e `orderIndex` restano fuori dal
   /// confronto perché non fanno parte del push per-riga.
-  Future<void> markSynced(Iterable<FolderRow> pushed) async {
+  Future<void> markSynced(
+    Iterable<FolderRow> pushed, {
+    DatabaseExecutor? executor,
+  }) async {
     final sent = {for (final row in pushed) row.id: row};
     if (sent.isEmpty) return;
-    final db = await _db;
-    await db.transaction((txn) async {
+    Future<void> run(DatabaseExecutor txn) async {
       final toClear = <String>[];
       for (final ids in chunked(sent.keys.toList())) {
         final rows = await txn.query(
@@ -356,7 +429,14 @@ class FoldersDao {
         );
       }
       await batch.commit(noResult: true);
-    });
+    }
+
+    if (executor != null) {
+      await run(executor);
+    } else {
+      final db = await _db;
+      await db.transaction(run);
+    }
   }
 
   /// Elimina i tombstone già confermati dal server (`dirty = 0`). Stessa
