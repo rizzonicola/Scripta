@@ -1133,6 +1133,28 @@ void main() {
         isEmpty,
       );
     });
+    test('beforeMove dopo checkDestination: precondizione prima', () async {
+      final server = seeded();
+      server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('x'));
+      var beforeMoveCalled = false;
+      await expectLater(
+        clientFor(server).putBytesAtomically(
+          WebDavClient.manifestSegments,
+          utf8.encode('nuovo'),
+          ifNoneMatchStar: true,
+          beforeMove: () => beforeMoveCalled = true,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.preconditionFailed,
+          ),
+        ),
+      );
+      expect(beforeMoveCalled, isFalse);
+      expect(server.requests.where((r) => r.method == 'MOVE'), isEmpty);
+    });
   });
 
   group('root candidate', () {
@@ -1239,6 +1261,64 @@ void main() {
         throwsA(isA<WebDavConnectException>()),
       );
     });
+
+    test(
+      'root exact con file senza manifest: fail-closed se altro valido',
+      () async {
+        final server = FakeWebDavServer();
+        server.seedCollection(['dav', 'Scripta']);
+        server.seedFile([
+          'dav',
+          'notes',
+          '00000000-0000-4000-8000-000000000002.md',
+        ], utf8.encode('nota'));
+        await expectLater(
+          resolveWebDavTarget(
+            url: 'https://dav.example.com/dav',
+            username: 'user',
+            password: 'app-password',
+            httpClientFactory: () => server.client,
+          ),
+          throwsA(
+            isA<WebDavConnectException>().having(
+              (e) => e.error,
+              'error',
+              WebDavConnectError.manifestMissingWithFiles,
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'prev 503 in anteprima: errore vero, non manifest illeggibile',
+      () async {
+        final server = seeded();
+        server.seedFile([
+          ...baseSegments,
+          'manifest.json',
+        ], utf8.encode('{rotto'));
+        server.intercept = (request) =>
+            request.url.path.endsWith('/manifest.prev.json')
+            ? http.Response('', 503)
+            : null;
+        await expectLater(
+          resolveWebDavTarget(
+            url: baseUrl,
+            username: 'user',
+            password: 'app-password',
+            httpClientFactory: () => server.client,
+          ),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.kind,
+              'kind',
+              WebDavErrorKind.serverError,
+            ),
+          ),
+        );
+      },
+    );
 
     test('URL che termina con la cartella non la annida', () {
       final candidates = webDavUrlCandidates(

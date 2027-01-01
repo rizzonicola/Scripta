@@ -27,6 +27,9 @@ class _MemorySecureStorage extends SecureStorageService {
   bool get isWebDavCredentialsMemoryOnly => memoryOnly;
 
   @override
+  Future<bool> probeWebDavCredentialsMemoryOnly() async => memoryOnly;
+
+  @override
   Future<StoredSession?> getSession() async => null;
 
   @override
@@ -1237,7 +1240,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       final dialog = find.byType(AlertDialog);
       expect(
-        find.descendant(of: dialog, matching: find.textContaining('NoteFinali')),
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('NoteFinali'),
+        ),
         findsOneWidget,
       );
       expect(
@@ -1261,6 +1267,40 @@ void main() {
       expect(notifier.connectCalls, 0);
     },
   );
+
+  testWidgets('dialog credenziali URL generico preciso: entrambe le cartelle', (
+    tester,
+  ) async {
+    await _pumpSection(tester);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(
+      fields.at(0),
+      'https://cloud.example.com/dav/NotePrecise',
+    );
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    final dialog = find.byType(AlertDialog);
+    // Cartella precisa candidata e cartella richiesta dichiarate
+    // entrambe prima dell'invio credenziali.
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.textContaining('NotePrecise / Scripta'),
+      ),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('timer attesa sospeso durante dialog anteprima', (tester) async {
     final notifier = await _pumpSection(tester);

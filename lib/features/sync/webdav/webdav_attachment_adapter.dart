@@ -27,14 +27,16 @@ import 'webdav_mapping.dart';
 class WebDavAttachmentAdapter {
   WebDavAttachmentAdapter({required this.client, required this.store});
 
-  /// Lock per-blob condiviso tra istanze (runner parallelo, pump,
-  /// download manuale): lo stesso blob sulla stessa identità non viene
-  /// mai trasferito due volte in contemporanea, in nessuna direzione
-  /// (upload e download dello stesso id si serializzano: la pump non
-  /// deve scaricare un blob mentre lo sta caricando). Stessa direzione
-  /// = stesso esito condiviso; direzione opposta = attende e poi
-  /// esegue il proprio trasferimento.
-  static final Map<String, ({String direction, Future<dynamic> future})>
+  /// Lock per-id condiviso tra istanze (runner parallelo, pump,
+  /// download manuale, verifica esterna): lo stesso allegato sulla
+  /// stessa identità non viene mai trasferito due volte in
+  /// contemporanea, in nessuna direzione e A PRESCINDERE dallo sha
+  /// (upload del vecchio contenuto e download/verify del nuovo sullo
+  /// stesso id si serializzano: la pump non deve scaricare un blob
+  /// mentre lo sta caricando). Solo stessa direzione E stesso sha (o
+  /// stesso path per la verifica) condividono l'esito; altrimenti si
+  /// attende e poi si esegue il proprio trasferimento.
+  static final Map<String, ({String shareKey, Future<dynamic> future})>
   _inFlight = {};
 
   /// Hash verificati memoizzati per path+size+mtime: la verifica
@@ -43,21 +45,21 @@ class WebDavAttachmentAdapter {
 
   Future<T> _singleFlight<T>(
     String key,
-    String direction,
+    String shareKey,
     Future<T> Function() action,
   ) {
     final existing = _inFlight[key];
-    if (existing != null && existing.direction == direction) {
+    if (existing != null && existing.shareKey == shareKey) {
       return existing.future.then((v) => v as T);
     }
     final Future<T> future;
     if (existing == null) {
       future = action();
     } else {
-      // Direzione opposta sullo stesso id: serializza, poi esegui.
+      // Stesso id, altro sha/direzione: serializza, poi esegui.
       future = existing.future.then((_) => action(), onError: (_) => action());
     }
-    _inFlight[key] = (direction: direction, future: future);
+    _inFlight[key] = (shareKey: shareKey, future: future);
     unawaited(
       future.then(
         (_) {
@@ -75,8 +77,8 @@ class WebDavAttachmentAdapter {
     return future;
   }
 
-  String _blobKey(AttachmentRow row) =>
-      'blob|${client.identityKey}|${row.id}|${row.sha256}';
+  String _blobKey(String attachmentId) =>
+      'blob|${client.identityKey}|$attachmentId';
 
   final WebDavClient client;
   final AttachmentStore store;
@@ -110,8 +112,8 @@ class WebDavAttachmentAdapter {
   }) {
     final segments = segmentsFor(row);
     return _singleFlight(
-      _blobKey(row),
-      'up',
+      _blobKey(row.id),
+      'up|${row.sha256}',
       () => _uploadVerified(row, segments, onProgress: onProgress),
     );
   }
@@ -190,8 +192,8 @@ class WebDavAttachmentAdapter {
         ? segmentsForPath(remotePath)
         : segmentsFor(row);
     return _singleFlight(
-      _blobKey(row),
-      'down',
+      _blobKey(row.id),
+      'down|${row.sha256}|${remotePath ?? ''}',
       () => _downloadVerified(row, segments, onProgress: onProgress),
     );
   }
@@ -239,6 +241,20 @@ class WebDavAttachmentAdapter {
   /// hashato in streaming senza conservarlo: l'hash serve al planner,
   /// i byte non validi non entrano nello store.
   Future<({String sha256, int sizeBytes, bool stored})> verifyExternal(
+    String remotePath, {
+    required String attachmentId,
+    required String mime,
+  }) {
+    // Nel lock per-id come upload/download: la verifica non deve
+    // leggere il blob mentre la pump lo sta sostituendo (o viceversa).
+    return _singleFlight(
+      _blobKey(attachmentId),
+      'verify|$remotePath|$mime',
+      () => _verifyExternal(remotePath, mime: mime),
+    );
+  }
+
+  Future<({String sha256, int sizeBytes, bool stored})> _verifyExternal(
     String remotePath, {
     required String mime,
   }) async {

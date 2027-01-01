@@ -390,6 +390,16 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
         lastError ??
         const WebDavException(WebDavErrorKind.notWebDav);
   }
+  // Fail-closed: l'URL esatto dato dall'utente contiene file Scripta
+  // senza manifest (libreria da recuperare a mano) e un altro
+  // candidato è valido: collegarsi in silenzio all'altro creerebbe
+  // due librerie divergenti. Come per il manifest illeggibile, stop.
+  if (successes.length > 1 &&
+      successes.any((t) => t.url == exact && t.manifestMissingWithFiles)) {
+    throw const WebDavConnectException(
+      WebDavConnectError.manifestMissingWithFiles,
+    );
+  }
   // Preferenza: una libreria Scripta esistente (manifest, o file senza
   // manifest da segnalare) vince su una cartella vuota/da creare, e
   // l'URL esatto dato dall'utente (root candidate: cartella precisa)
@@ -505,12 +515,10 @@ Future<WebDavResolvedTarget> _probeCandidate(
         manifestEtag = got.etag;
         manifestRaw = got.rawBytes;
       } on WebDavException catch (e) {
-        if (e.kind == WebDavErrorKind.unsupportedFormat ||
-            e.kind == WebDavErrorKind.authentication ||
-            e.kind == WebDavErrorKind.forbidden) {
-          rethrow;
-        }
-        manifestUnreadable = true;
+        // Solo assenza/contenuto illeggibile: auth/rete/timeout/TLS
+        // non vanno mascherati da manifest illeggibile o assente.
+        if (!e.isNotFound && !_isManifestDecodeError(e.kind)) rethrow;
+        if (!e.isNotFound) manifestUnreadable = true;
       }
       if (manifest == null) {
         try {
@@ -525,12 +533,10 @@ Future<WebDavResolvedTarget> _probeCandidate(
             manifestUnreadable = false;
           }
         } on WebDavException catch (e) {
-          if (e.kind == WebDavErrorKind.unsupportedFormat ||
-              e.kind == WebDavErrorKind.authentication ||
-              e.kind == WebDavErrorKind.forbidden) {
-            rethrow;
-          }
-          manifestUnreadable = true;
+          // Solo assenza/contenuto illeggibile: auth/rete/timeout/TLS
+          // non vanno mascherati da manifest illeggibile o assente.
+          if (!e.isNotFound && !_isManifestDecodeError(e.kind)) rethrow;
+          if (!e.isNotFound) manifestUnreadable = true;
         }
       }
     }
@@ -592,6 +598,13 @@ Future<WebDavResolvedTarget> _probeCandidate(
     client.close();
   }
 }
+
+/// Errori di contenuto del manifest: gli unici, con l'assenza, che il
+/// fallback prev in anteprima può assorbire.
+bool _isManifestDecodeError(WebDavErrorKind kind) =>
+    kind == WebDavErrorKind.invalidResponse ||
+    kind == WebDavErrorKind.checksumMismatch ||
+    kind == WebDavErrorKind.validation;
 
 bool _isKnownDataFile(String sub, String name) {
   if (name.contains('.scripta-tmp-')) return true;

@@ -231,4 +231,64 @@ void main() {
     await Future.wait([make().upload(r), make().upload(r)]);
     expect(server.requests.where((req) => req.method == 'PUT'), hasLength(1));
   });
+
+  test(
+    'adapter: stesso id sha diverso serializzati, verify nel lock',
+    () async {
+      final bytes1 = pdf();
+      final bytes2 = pdf()..[20] = 0x21;
+      for (final bytes in [bytes1, bytes2]) {
+        await store.ingestStream(
+          source: Stream.value(bytes),
+          fileName: 'doc.pdf',
+          maxBytes: 10000,
+        );
+      }
+      final server = FakeWebDavServer();
+      server.seedCollection(['dav', 'Scripta', 'attachments']);
+      const id = '00000000-0000-4000-8000-000000000013';
+      server.seedFile(['dav', 'Scripta', 'attachments', '$id.pdf'], bytes2);
+      WebDavAttachmentAdapter make() => WebDavAttachmentAdapter(
+        client: WebDavClient(
+          baseUrl: 'https://dav.example.com/dav/Scripta',
+          username: 'user',
+          password: 'app-password',
+          httpClient: server.client,
+        ),
+        store: store,
+      );
+      // Upload del vecchio sha + download del nuovo sullo stesso id:
+      // mai concorrenti, il GET parte dopo il MOVE.
+      final uploading = make().upload(row(id, bytes1, 1));
+      final downloading = make().download(row(id, bytes2, 0));
+      // Serializzato dopo l'upload: legge i byte appena caricati, non
+      // quelli vecchi in parallelo (checksum del nuovo sha atteso).
+      final downloadingExpect = expectLater(
+        downloading,
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.checksumMismatch,
+          ),
+        ),
+      );
+      await uploading;
+      await downloadingExpect;
+      var methods = server.requests.map((req) => req.method).toList();
+      expect(methods.indexOf('GET'), greaterThan(methods.indexOf('MOVE')));
+
+      // Anche verifyExternal sullo stesso id attende l'upload.
+      server.requests.clear();
+      final uploading2 = make().upload(row(id, bytes1, 1));
+      final verifying = make().verifyExternal(
+        'attachments/$id.pdf',
+        attachmentId: id,
+        mime: 'application/pdf',
+      );
+      await Future.wait([uploading2, verifying]);
+      methods = server.requests.map((req) => req.method).toList();
+      expect(methods.indexOf('GET'), greaterThan(methods.indexOf('MOVE')));
+    },
+  );
 }

@@ -38,7 +38,8 @@ import '../../settings/providers/settings_provider.dart';
 import '../models/sync_config.dart';
 import '../models/sync_models.dart';
 import '../webdav/webdav_attachment_adapter.dart';
-import '../../../core/utils/server_url.dart' show isLanHttpServerUrl;
+import '../../../core/utils/server_url.dart'
+    show ServerUrlException, cleanServerUrl, isLanHttpServerUrl;
 import '../webdav/webdav_client.dart';
 import '../webdav/webdav_connect.dart';
 import '../webdav/webdav_errors.dart';
@@ -328,6 +329,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Object? _transitionToken;
   bool _resyncQueuedDuringTransition = false;
 
+  /// Un trigger accodato (in transizione o dietro un giro in volo) era
+  /// manuale: va servito come manuale, altrimenti un auth-blocked della
+  /// nuova identità non si sbloccherebbe mai con quel tocco dell'utente.
+  bool _resyncQueuedManual = false;
+
+  /// Giri di sync realmente in volo, a prescindere da `isSyncing`: uno
+  /// switch azzera il flag mentre il giro vecchio (stale) sta ancora
+  /// girando, e il drain di un abort non deve partire in concorrenza
+  /// con lui sugli stessi dati. Chi arriva con un giro in volo si
+  /// accoda e viene servito a giro finito.
+  int _roundsInFlight = 0;
+
+  /// Il drain di chiusura transizione si è accodato dietro un giro
+  /// stale: va servito anche se quel giro fallisce (è una richiesta
+  /// della nuova identità, non un recupero del giro fallito — per
+  /// quelli vale la regola storica: dopo un fallimento non si insiste).
+  bool _drainQueuedBehindRound = false;
+
   /// Identità WebDAV attiva (URL+username+cartella), aggiornata solo
   /// quando lo switch è applicato: `isCurrent` del runner e i blob la
   /// confrontano con le credenziali lette, così credenziali vecchie
@@ -348,11 +367,26 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (!identical(_transitionToken, token)) return;
     _transitionToken = null;
     final queued = _resyncQueuedDuringTransition;
+    final manual = _resyncQueuedManual;
     _resyncQueuedDuringTransition = false;
-    if (!drain || !queued || !mounted) return;
-    if (!state.isAuthenticated || state.isSyncing) return;
+    if (!drain) {
+      // Il primo giro del login/connect (o il logout) copre l'accodato.
+      _resyncQueuedManual = false;
+      return;
+    }
+    if (!queued || !mounted || !state.isAuthenticated) {
+      _resyncQueuedManual = false;
+      return;
+    }
+    // Niente controllo su isSyncing: se un giro stale è ancora in volo
+    // triggerSync si accoda dietro di lui invece di partire in
+    // concorrenza (e di perdere la richiesta, come prima).
     _resyncRequested = false;
-    unawaited(Future<void>.microtask(() => triggerSync(manual: false)));
+    unawaited(
+      Future<void>.microtask(
+        () => triggerSync(manual: manual, fromTransitionDrain: true),
+      ),
+    );
   }
 
   bool get _inTransition => _transitionToken != null;
@@ -1938,6 +1972,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastError: () => null,
           lastSyncMessageReason: () => null,
         );
+        // Quota azzerata anche su disco: un true persistito dalla
+        // sessione precedente non deve riemergere al riavvio.
+        unawaited(_persistQuotaExceeded(false));
         _rememberOnline(true);
         return true;
       });
@@ -2033,32 +2070,43 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<void> logout() async {
     final generation = ++_sessionGeneration;
     final transition = _beginTransition();
-    _ref.read(settingsProvider.notifier).discardPendingPush();
-    _inactivityTimer?.cancel();
-    _noteSwitchDebounceTimer?.cancel();
-    _folderStructureDebounceTimer?.cancel();
-    _noteMutationDebounceTimer?.cancel();
-    _stopConnectivityWatchdog();
-
-    // Revoca il token anche lato server (best effort, non lancia): senza
-    // questo il JWT resterebbe valido fino a scadenza anche dopo il logout.
-    // Il refresh token permette al server di chiudere la famiglia anche se
-    // l'access token è già scaduto.
-    final session = await _secureStorage.getSession();
-    final token = session?.token;
-    final refreshToken = session?.refreshToken;
-    // SEC-03: access+refresh token vanno solo al server della sessione,
-    // mai a un URL divergente presente nello stato in RAM.
-    final url = session?.serverUrl ?? '';
-    if (token != null && token.isNotEmpty && url.isNotEmpty) {
-      await _apiService.logout(
-        baseUrl: url,
-        token: token,
-        refreshToken: refreshToken,
-      );
-    }
-
+    // Tutto il corpo nel try/finally: se anche solo la lettura della
+    // sessione lancia (keystore illeggibile), la transizione non deve
+    // trapelare — resterebbe attiva per sempre e ogni trigger si
+    // accoderebbe senza mai partire (sync morta fino al riavvio).
     try {
+      _ref.read(settingsProvider.notifier).discardPendingPush();
+      _inactivityTimer?.cancel();
+      _noteSwitchDebounceTimer?.cancel();
+      _folderStructureDebounceTimer?.cancel();
+      _noteMutationDebounceTimer?.cancel();
+      _stopConnectivityWatchdog();
+
+      // Revoca il token anche lato server (best effort): senza questo
+      // il JWT resterebbe valido fino a scadenza anche dopo il logout.
+      // Il refresh token permette al server di chiudere la famiglia
+      // anche se l'access token è già scaduto. Se la sessione non è
+      // leggibile si salta la revoca, ma la chiusura locale avviene
+      // comunque: l'utente ha chiesto di uscire.
+      StoredSession? session;
+      try {
+        session = await _secureStorage.getSession();
+      } catch (_) {
+        session = null;
+      }
+      final token = session?.token;
+      final refreshToken = session?.refreshToken;
+      // SEC-03: access+refresh token vanno solo al server della
+      // sessione, mai a un URL divergente presente nello stato in RAM.
+      final url = session?.serverUrl ?? '';
+      if (token != null && token.isNotEmpty && url.isNotEmpty) {
+        await _apiService.logout(
+          baseUrl: url,
+          token: token,
+          refreshToken: refreshToken,
+        );
+      }
+
       await _finishLogout(generation);
     } finally {
       _endTransition(transition, drain: false);
@@ -2071,41 +2119,54 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<bool> logoutAllDevices() async {
     final generation = _sessionGeneration;
     final transition = _beginTransition();
-    _ref.read(settingsProvider.notifier).discardPendingPush();
-    _inactivityTimer?.cancel();
-    _noteSwitchDebounceTimer?.cancel();
-    _folderStructureDebounceTimer?.cancel();
-    _noteMutationDebounceTimer?.cancel();
-    _stopConnectivityWatchdog();
-
-    // SEC-03: destinazione dal record di sessione, non dallo stato in RAM.
-    final url = (await _secureStorage.getSession())?.serverUrl ?? '';
     var revoked = false;
-    if (url.isNotEmpty) {
-      try {
-        revoked = await _authorizedRequest(
-          expectedServerUrl: url,
-          (token) => _apiService.logoutAll(baseUrl: url, token: token),
-        );
-      } catch (_) {
-        // La sessione locale viene chiusa comunque: l'utente ha chiesto di
-        // uscire. Il chiamante usa `revoked` per distinguere l'avviso.
-      }
-    }
-
-    // Un login partito durante la revoca ha la precedenza: non cancellare le
-    // sue credenziali.
-    if (!_isCurrentSession(generation)) {
-      _endTransition(transition);
-      return revoked;
-    }
-    final endedGeneration = ++_sessionGeneration;
+    // Come logout(): corpo intero nel try/finally, la transizione non
+    // trapela nemmeno se la lettura della sessione lancia.
     try {
+      _ref.read(settingsProvider.notifier).discardPendingPush();
+      _inactivityTimer?.cancel();
+      _noteSwitchDebounceTimer?.cancel();
+      _folderStructureDebounceTimer?.cancel();
+      _noteMutationDebounceTimer?.cancel();
+      _stopConnectivityWatchdog();
+
+      // SEC-03: destinazione dal record di sessione, non dallo stato
+      // in RAM. Sessione illeggibile = revoca saltata, chiusura
+      // locale comunque.
+      String url;
+      try {
+        url = (await _secureStorage.getSession())?.serverUrl ?? '';
+      } catch (_) {
+        url = '';
+      }
+      if (url.isNotEmpty) {
+        try {
+          revoked = await _authorizedRequest(
+            expectedServerUrl: url,
+            (token) => _apiService.logoutAll(baseUrl: url, token: token),
+          );
+        } catch (_) {
+          // La sessione locale viene chiusa comunque: l'utente ha
+          // chiesto di uscire. Il chiamante usa `revoked` per
+          // distinguere l'avviso.
+        }
+      }
+
+      // Un login partito durante la revoca ha la precedenza: non
+      // cancellare le sue credenziali.
+      if (!_isCurrentSession(generation)) {
+        _endTransition(transition);
+        return revoked;
+      }
+      final endedGeneration = ++_sessionGeneration;
       await _finishLogout(endedGeneration);
+      _endTransition(transition, drain: false);
+      return revoked;
     } finally {
+      // Rete di sicurezza per ogni uscita anticipata/eccezione: no-op
+      // se la transizione è già stata chiusa sopra.
       _endTransition(transition, drain: false);
     }
-    return revoked;
   }
 
   Future<void> _finishLogout(int generation) async {
@@ -2143,6 +2204,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       storageUsageBytes: 0,
       storageQuotaBytes: 0,
     );
+    await _persistQuotaExceeded(false);
   }
 
   // --- Collegamento WebDAV (API pubblica per la UI) -----------------------
@@ -2179,11 +2241,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     } on FormatException {
       throw const WebDavException(WebDavErrorKind.validation);
     }
-    // Stato dello storage, non inferenza UI: se le credenziali WebDAV
-    // correnti vivono solo in memoria, anche il nuovo bundle (primo
-    // collegamento a questa identità compreso) va annunciato come
-    // solo-in-memoria nell'anteprima, prima della conferma.
-    final memoryOnly = _secureStorage.isWebDavCredentialsMemoryOnly;
+    // Stato dello storage, non inferenza UI: probe senza segreti
+    // (chiave dedicata, valore costante) così anche il PRIMO
+    // collegamento annuncia in anteprima se il bundle resterà solo
+    // in memoria, prima della conferma — non solo con l'avviso
+    // tipizzato post-connect.
+    final memoryOnly = await _secureStorage.probeWebDavCredentialsMemoryOnly();
     return WebDavConnectPreview(
       host: Uri.parse(target.url).host,
       folder: target.folder,
@@ -2217,20 +2280,71 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// con username diverso o cartella effettiva invalida (controlli
   /// bidi, punto finale, troppo lunga) è invalidConfig, mai un
   /// collegamento a sorpresa su un'altra identità.
+  static bool _isValidWebDavUsername(String u) =>
+      u.isNotEmpty &&
+      u != '.' &&
+      u != '..' &&
+      !u.contains('/') &&
+      !u.contains(r'\') &&
+      u.runes.every((r) => r >= 0x20 && r != 0x7f);
+
+  /// Validazione dell'input PRIMA di qualsiasi probe di rete: URL,
+  /// username, password, cartella richiesta e — per un path DAV
+  /// preciso — username nel path e cartella effettiva. Senza, le
+  /// credenziali partirebbero verso un percorso di un altro utente o
+  /// una cartella invalida e l'errore arriverebbe solo dopo il probe
+  /// (alimentando anche il contatore anti brute-force).
+  void _validateWebDavConnectInput({
+    required String url,
+    required String username,
+    required String password,
+    required String folder,
+  }) {
+    final String cleaned;
+    try {
+      cleaned = cleanServerUrl(url);
+    } on ServerUrlException {
+      throw const WebDavException(WebDavErrorKind.invalidConfig);
+    }
+    if (!_isValidWebDavUsername(username.trim()) ||
+        password.isEmpty ||
+        !isValidWebDavFolderName(folder)) {
+      throw const WebDavException(WebDavErrorKind.invalidConfig);
+    }
+    final segments = Uri.parse(cleaned).pathSegments
+        .where((e) => e.isNotEmpty)
+        .toList();
+    for (var i = 0; i + 3 < segments.length; i++) {
+      if (segments[i] == 'remote.php' &&
+          segments[i + 1] == 'dav' &&
+          segments[i + 2] == 'files') {
+        if (segments[i + 3] != username.trim()) {
+          throw const WebDavException(WebDavErrorKind.invalidConfig);
+        }
+        // Cartella effettiva del path preciso (se presente).
+        if (segments.length > i + 4 &&
+            !isValidWebDavFolderName(segments.last)) {
+          throw const WebDavException(WebDavErrorKind.invalidConfig);
+        }
+        break;
+      }
+      if (segments[i] == 'remote.php' && segments[i + 1] == 'webdav') {
+        if (segments.length > i + 2 &&
+            !isValidWebDavFolderName(segments.last)) {
+          throw const WebDavException(WebDavErrorKind.invalidConfig);
+        }
+        break;
+      }
+    }
+  }
+
   void _validateWebDavTarget(
     WebDavResolvedTarget target,
     StoredWebDavCredentials credentials,
   ) {
     final username = credentials.username.trim();
-    bool validUsername(String u) =>
-        u.isNotEmpty &&
-        u != '.' &&
-        u != '..' &&
-        !u.contains('/') &&
-        !u.contains(r'\') &&
-        u.runes.every((r) => r >= 0x20 && r != 0x7f);
     if (!credentials.isUsable ||
-        !validUsername(username) ||
+        !_isValidWebDavUsername(username) ||
         !isValidWebDavFolderName(target.folder) ||
         !isValidWebDavFolderName(credentials.folder)) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
@@ -2261,6 +2375,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     String folder = 'Scripta',
   }) async {
     await initialized;
+    _validateWebDavConnectInput(
+      url: url,
+      username: username,
+      password: password,
+      folder: folder,
+    );
     final target = await resolveWebDavTarget(
       url: url,
       username: username,
@@ -2307,6 +2427,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     );
     var destructiveStarted = false;
     try {
+      _validateWebDavConnectInput(
+        url: url,
+        username: username,
+        password: password,
+        folder: folder,
+      );
       final target = await resolveWebDavTarget(
         url: url,
         username: username,
@@ -2414,6 +2540,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
               ? SyncMessageReason.memoryOnly
               : null,
         );
+        unawaited(_persistQuotaExceeded(false));
         _rememberOnline(true);
         return true;
       });
@@ -2583,6 +2710,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         quotaTotalKnown: false,
         storageAvailableBytes: () => null,
       );
+      await _persistQuotaExceeded(false);
     } finally {
       _endTransition(transition, drain: false);
     }
@@ -2982,7 +3110,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// collegamento): è l'unica che sblocca un auth-blocked WebDAV per un
   /// nuovo tentativo. I trigger automatici interni passano false e con
   /// credenziali rifiutate non partono né si accodano.
-  Future<bool> triggerSync({bool manual = true}) async {
+  Future<bool> triggerSync({
+    bool manual = true,
+    bool fromTransitionDrain = false,
+  }) async {
     // Transizione di identità: nessun giro parte con le vecchie
     // credenziali sotto la nuova generazione (nemmeno manuale: non
     // deve sbloccare un auth-blocked della vecchia identità). Si
@@ -2990,6 +3121,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (_inTransition) {
       _resyncRequested = true;
       _resyncQueuedDuringTransition = true;
+      if (manual) _resyncQueuedManual = true;
+      return false;
+    }
+    // Giro già in volo (anche stale, con isSyncing azzerato da uno
+    // switch): mai due round concorrenti sugli stessi dati, la
+    // richiesta si accoda e viene servita a giro finito, come
+    // manuale se era manuale. Un automatico auth-blocked non si
+    // accoda nemmeno qui.
+    if (_roundsInFlight > 0 || state.isSyncing) {
+      if (state.isWebDav && _webDavAuthBlocked && !manual) return false;
+      if (!state.isAuthenticated) return false;
+      _resyncRequested = true;
+      if (manual) _resyncQueuedManual = true;
+      if (fromTransitionDrain) _drainQueuedBehindRound = true;
       return false;
     }
     if (state.isWebDav && _webDavAuthBlocked) {
@@ -3002,26 +3147,26 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // simultanei (es. cambio nota + lifecycle) passavano entrambi la guardia e
     // avviavano due sync concorrenti sugli stessi dati.
     if (!state.isAuthenticated) return false;
-    if (state.isSyncing) {
-      // Non si avviano due round concorrenti sugli stessi dati, ma la
-      // richiesta non va persa: vedi [_resyncRequested].
-      _resyncRequested = true;
-      return false;
-    }
     // Questo giro leggerà ORA le righe dirty: copre ogni richiesta precedente.
     // Il flag torna a true solo se un trigger arriva mentre si sincronizza.
     _resyncRequested = false;
+    _resyncQueuedManual = false;
+    _drainQueuedBehindRound = false;
     final triggerId = ++_syncTriggerId;
+    _roundsInFlight++;
     _markSyncStarted();
 
+    var ok = false;
     try {
-      var ok = await _runSyncGuarded();
+      ok = await _runSyncGuarded();
 
       // Giri di recupero: una richiesta arrivata durante la sync (modifiche
       // fatte dopo la lettura delle righe dirty) viene servita subito, ma
       // solo dopo un giro riuscito (se la rete è giù non ha senso insistere:
       // ci pensano i trigger e il watchdog di connettività) e al massimo
-      // [_maxFollowUpRounds] volte di fila.
+      // [_maxFollowUpRounds] volte di fila. Un accodato manuale viene
+      // servito come manuale: sblocca un auth-blocked nato nel giro
+      // appena finito.
       for (var round = 0; round < _maxFollowUpRounds; round++) {
         if (!ok ||
             !_resyncRequested ||
@@ -3030,12 +3175,19 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             _inTransition) {
           break;
         }
+        if (state.isWebDav && _webDavAuthBlocked) {
+          if (!_resyncQueuedManual) break;
+          _webDavAuthBlocked = false;
+        }
         _resyncRequested = false;
+        _resyncQueuedManual = false;
+        _drainQueuedBehindRound = false;
         _markSyncStarted();
         ok = await _runSyncGuarded();
       }
       return ok;
     } finally {
+      _roundsInFlight--;
       // Rete di sicurezza: qualunque uscita (anche eccezione inattesa) deve
       // riportare isSyncing a false, altrimenti la sync resterebbe bloccata.
       // In transizione isSyncing appartiene allo switch: un giro
@@ -3046,6 +3198,30 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           state.isSyncing &&
           !_inTransition) {
         state = state.copyWith(isSyncing: false);
+      }
+      // Accodato non servito dai giri di recupero (giro stale fallito,
+      // o drain di un abort arrivato mentre il giro vecchio girava):
+      // servilo ora, serializzato dopo questo giro, come manuale se
+      // era manuale. In transizione ci pensa il drain di chiusura.
+      if (!ok &&
+          _drainQueuedBehindRound &&
+          _resyncRequested &&
+          !_inTransition &&
+          mounted &&
+          state.isAuthenticated) {
+        final manual = _resyncQueuedManual;
+        _resyncRequested = false;
+        _resyncQueuedManual = false;
+        _drainQueuedBehindRound = false;
+        unawaited(
+          Future<void>.microtask(
+            () => triggerSync(manual: manual, fromTransitionDrain: true),
+          ),
+        );
+      } else if (!state.isAuthenticated) {
+        _resyncRequested = false;
+        _resyncQueuedManual = false;
+        _drainQueuedBehindRound = false;
       }
     }
   }

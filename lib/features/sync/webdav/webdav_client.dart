@@ -1148,11 +1148,12 @@ class WebDavClient {
     final temp = _tempSibling(segments);
     try {
       await putBytes(temp, bytes, contentType: contentType);
-      // Ultima verifica prima del MOVE (identità ancora corrente,
-      // hash tee del blob): se lancia, il temp viene rimosso e la
-      // destinazione resta intatta.
-      await beforeMove?.call();
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
+      // Ultima verifica prima del MOVE, DOPO il check di destinazione
+      // (che è rete e può durare): identità ancora corrente, hash tee
+      // del blob. Se lancia, il temp viene rimosso e la destinazione
+      // resta intatta.
+      await beforeMove?.call();
       return await move(temp, segments);
     } catch (_) {
       await _deleteQuietly(temp);
@@ -1179,8 +1180,8 @@ class WebDavClient {
         contentType: contentType,
         uploadTimeout: uploadTimeout,
       );
-      await beforeMove?.call();
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
+      await beforeMove?.call();
       return await move(temp, segments);
     } catch (_) {
       await _deleteQuietly(temp);

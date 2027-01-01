@@ -259,6 +259,31 @@ void main() {
     expect(service.isWebDavCredentialsMemoryOnly, isFalse);
   });
 
+  test('probe storage senza segreti per preview primo connect', () async {
+    final storage = _TestSecureStorage();
+    final service = SecureStorageService.withFallback(
+      storage,
+      fallbackEnabled: false,
+    );
+    expect(await service.probeWebDavCredentialsMemoryOnly(), isFalse);
+    // Probe ripulito, nessun bundle toccato, nessun segreto.
+    expect(storage.data, isEmpty);
+
+    final failing = SecureStorageService.withFallback(
+      _TestSecureStorage(writeFails: true),
+      fallbackEnabled: false,
+      webDavMemoryFallback: true,
+    );
+    expect(await failing.probeWebDavCredentialsMemoryOnly(), isTrue);
+
+    final noFallback = SecureStorageService.withFallback(
+      _TestSecureStorage(writeFails: true),
+      fallbackEnabled: false,
+      webDavMemoryFallback: false,
+    );
+    expect(await noFallback.probeWebDavCredentialsMemoryOnly(), isFalse);
+  });
+
   test('senza fallback memoria un errore di scrittura sale', () async {
     final service = SecureStorageService.withFallback(
       _TestSecureStorage(writeFails: true),

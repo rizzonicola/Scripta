@@ -863,6 +863,31 @@ class SecureStorageService {
   /// deve avvisare che alla chiusura dell'app andranno reinserite.
   bool get isWebDavCredentialsMemoryOnly => _memoryOnlyWebDav != null;
 
+  static const _webDavProbeKey = 'scripta_webdav_storage_probe_v1';
+
+  /// Probe di scrivibilità dello storage sicuro PRIMA del primo
+  /// collegamento, senza segreti: scrive/rilegge/cancella un valore
+  /// costante su una chiave dedicata (mai il bundle credenziali). True
+  /// se un salvataggio ora finirebbe solo in memoria, così l'anteprima
+  /// lo annuncia prima della conferma. Se la cancellazione del probe
+  /// fallisce resta solo il valore costante, innocuo. Senza fallback
+  /// memoria un errore di scrittura farà fallire il salvataggio vero:
+  /// il probe restituisce false e l'errore emergerà al connect.
+  Future<bool> probeWebDavCredentialsMemoryOnly() async {
+    if (_memoryOnlyWebDav != null) return true;
+    await _ensureLegacyMigration();
+    try {
+      await _storage.write(key: _webDavProbeKey, value: '1');
+      final readBack = await _storage.read(key: _webDavProbeKey);
+      try {
+        await _storage.delete(key: _webDavProbeKey);
+      } catch (_) {}
+      return readBack != '1';
+    } catch (_) {
+      return _webDavMemoryFallback;
+    }
+  }
+
   /// Su desktop l'assenza del servizio segreti è una configurazione
   /// legittima (niente gnome-keyring/kwallet), non un errore da propagare:
   /// per il bundle WebDAV vale la stessa rete di sicurezza del fallback

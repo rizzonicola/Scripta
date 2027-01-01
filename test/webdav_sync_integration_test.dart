@@ -730,6 +730,83 @@ void main() {
     },
   );
 
+  test('recovery pari generazione con clock indietro converge', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await b.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server);
+    await b.sync(server); // B ha visto gen 2 con generatedAt alto
+
+    server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('{rotto'));
+    a.now = 1000; // orologio di A indietro rispetto al main visto da B
+    await a.sync(server); // recovery: stessa generazione, generatedAt basso
+    final result = await b.sync(server);
+    expect(result.noOp, isFalse);
+    await b.on(() async {
+      expect((await NotesDao().getActive()).single.content, 'v2');
+    });
+  });
+
+  test('prev fallback 503: errore vero, non mascherato', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server);
+    server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('{rotto'));
+    server.intercept = (request) =>
+        request.url.path.endsWith('/manifest.prev.json')
+        ? http.Response('', 503)
+        : null;
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.serverError,
+        ),
+      ),
+    );
+    server.intercept = null;
+  });
+
+  test('catena prev con 401: auth non mascherata da checksum', () async {
+    final c = Device('c', tmp);
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await b.sync(server);
+    await c.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server);
+    await c.sync(server);
+    server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('{rotto'));
+    await b.sync(server); // recovery gen 2'
+    await a.sync(server); // gen 3, prev = recovery
+    server.intercept = (request) =>
+        request.method == 'GET' &&
+            request.url.path.endsWith('/manifest.prev.json')
+        ? http.Response('', 401)
+        : null;
+    await expectLater(
+      c.sync(server),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.authentication,
+        ),
+      ),
+    );
+    server.intercept = null;
+  });
+
   test('ordering prima pubblicazione: niente no-op eterno', () async {
     await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
     // Primo sync con ordering disattivato: manifest senza ordering.

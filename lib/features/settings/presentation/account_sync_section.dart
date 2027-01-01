@@ -155,13 +155,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     return '${uri.scheme}://$host$port';
   }
 
-  /// Cartella effettiva dichiarata nel dialog: se l'indirizzo è già un
-  /// percorso DAV preciso, la cartella è quella nel path, non il campo
-  /// avanzato (che in quel caso il provider rispetta com'è).
-  static String _effectiveFolderForDisplay(
-    String cleanedUrl,
-    String requestedFolder,
-  ) {
+  /// Cartella del path DAV preciso, se l'indirizzo lo è già; null
+  /// altrimenti. È l'unica cartella effettiva certa prima del probe.
+  static String? _preciseDavFolder(String cleanedUrl) {
     final segments = Uri.parse(cleanedUrl).pathSegments
         .where((s) => s.isNotEmpty)
         .toList();
@@ -169,14 +165,34 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       if (segments[i] == 'remote.php' &&
           segments[i + 1] == 'dav' &&
           segments[i + 2] == 'files') {
-        // Cartella effettiva = ultimo segmento del path preciso.
-        return segments.length > i + 4 ? segments.last : requestedFolder;
+        return segments.length > i + 4 ? segments.last : null;
       }
     }
     for (var i = 0; i + 1 < segments.length; i++) {
       if (segments[i] == 'remote.php' && segments[i + 1] == 'webdav') {
-        return segments.length > i + 2 ? segments.last : requestedFolder;
+        return segments.length > i + 2 ? segments.last : null;
       }
+    }
+    return null;
+  }
+
+  /// Cartella effettiva dichiarata nel dialog credenziali: path DAV
+  /// preciso = cartella nel path. URL generico con path (es.
+  /// `https://host/dav/Note`): l'ultimo segmento è una cartella
+  /// precisa candidata — se contiene già la libreria vince lei, non
+  /// il campo avanzato — quindi si dichiarano entrambe, mai solo la
+  /// richiesta. L'anteprima post-probe mostra poi quella effettiva.
+  static String _effectiveFolderForDisplay(
+    String cleanedUrl,
+    String requestedFolder,
+  ) {
+    final precise = _preciseDavFolder(cleanedUrl);
+    if (precise != null) return precise;
+    final segments = Uri.parse(cleanedUrl).pathSegments
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.isNotEmpty && segments.last != requestedFolder) {
+      return '${segments.last} / $requestedFolder';
     }
     return requestedFolder;
   }
@@ -1801,8 +1817,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     // cartella effettiva invalida non devono arrivare alla conferma
     // credenziali né al provider.
     if (cleanedUrl != null) {
-      final effective = _effectiveFolderForDisplay(cleanedUrl, folder);
-      if (!isValidWebDavFolderName(effective)) {
+      // Solo la cartella del path DAV preciso è effettiva certa: un
+      // ultimo segmento generico invalido non blocca (gli altri
+      // candidati restano validi e il provider riverifica il target).
+      final precise = _preciseDavFolder(cleanedUrl);
+      if (precise != null && !isValidWebDavFolderName(precise)) {
         folderError ??= l10n.webdavFolderInvalid;
       }
       final segments = Uri.parse(cleanedUrl).pathSegments

@@ -559,6 +559,7 @@ class WebDavSyncRunner {
               .firstOrNull;
           final verified = await _adapter.verifyExternal(
             download.path,
+            attachmentId: download.entityId,
             mime: remote?.dto.mime ?? '',
           );
           verifiedHashes[download.entityId] = verified.sha256;
@@ -1131,15 +1132,22 @@ class WebDavSyncRunner {
         fetch.rawHash = sha256Hex(prev.bytes);
       }
     } on WebDavException catch (e) {
-      if (e.kind == WebDavErrorKind.unsupportedFormat ||
-          e.kind == WebDavErrorKind.authentication ||
-          e.kind == WebDavErrorKind.forbidden) {
-        rethrow;
-      }
+      // Solo assenza o contenuto illeggibile giustificano il fallback:
+      // auth/rete/timeout/TLS/redirect/quota del prev NON vanno
+      // mascherati da "manifest illeggibile/assente" (il giro deve
+      // fermarsi con l'errore vero, e l'auth-blocked deve scattare).
+      if (!e.isNotFound && !_isManifestDecodeError(e.kind)) rethrow;
       if (!e.isNotFound) fetch.mainUnreadable = true;
     }
     return fetch;
   }
+
+  /// Errori di contenuto del manifest (decode/validazione/checksum):
+  /// gli unici, con l'assenza, che il fallback prev può assorbire.
+  static bool _isManifestDecodeError(WebDavErrorKind kind) =>
+      kind == WebDavErrorKind.invalidResponse ||
+      kind == WebDavErrorKind.checksumMismatch ||
+      kind == WebDavErrorKind.validation;
 
   Future<void> _guardAntiRegression(
     WebDavSyncState state,
@@ -1175,7 +1183,15 @@ class WebDavSyncRunner {
         throw const WebDavException(WebDavErrorKind.checksumMismatch);
       }
       final seenGeneratedAt = state.manifestGeneratedAt;
-      if (seenGeneratedAt != null && manifest.generatedAt < seenGeneratedAt) {
+      if (seenGeneratedAt != null &&
+          manifest.generatedAt < seenGeneratedAt &&
+          !peerRecovery &&
+          !fetch.recoveredFromPrev) {
+        // Recovery a pari generazione: chi ha recuperato dal prev
+        // riscrive la stessa generazione con il PROPRIO orologio, che
+        // può essere indietro rispetto a chi aveva visto il main
+        // corrotto. La catena prev già verificata è la prova, il
+        // timestamp non deve bloccare la convergenza per sempre.
         throw const WebDavException(WebDavErrorKind.checksumMismatch);
       }
     }
@@ -1218,7 +1234,10 @@ class WebDavSyncRunner {
       return prevManifest.vaultId == manifest.vaultId &&
           prevManifest.generation == manifest.generation - 1 &&
           prevManifest.prevManifestSha256 == state.manifestPrevHash;
-    } on WebDavException {
+    } on WebDavException catch (e) {
+      // Catena non verificabile per assenza/contenuto = fork; ma
+      // auth/rete/timeout non vanno mascherati da checksumMismatch.
+      if (!e.isNotFound && !_isManifestDecodeError(e.kind)) rethrow;
       return false;
     }
   }
