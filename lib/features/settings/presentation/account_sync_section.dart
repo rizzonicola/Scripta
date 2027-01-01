@@ -176,8 +176,30 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     return null;
   }
 
+  /// Vero se l'indirizzo è già un path DAV preciso
+  /// (`…/remote.php/dav/files/<user>` o legacy `…/remote.php/webdav`),
+  /// con o senza cartella finale.
+  static bool _isPreciseDavPath(String cleanedUrl) {
+    final segments = Uri.parse(cleanedUrl).pathSegments
+        .where((s) => s.isNotEmpty)
+        .toList();
+    for (var i = 0; i + 1 < segments.length; i++) {
+      if (segments[i] != 'remote.php') continue;
+      if (segments[i + 1] == 'webdav') return true;
+      if (i + 2 < segments.length &&
+          segments[i + 1] == 'dav' &&
+          segments[i + 2] == 'files') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Cartella effettiva dichiarata nel dialog credenziali: path DAV
-  /// preciso = cartella nel path. URL generico con path (es.
+  /// preciso = cartella nel path; path DAV preciso SENZA cartella
+  /// (`…/dav/files/<user>`, `…/remote.php/webdav`) = la cartella
+  /// richiesta, che la discovery aggiunge — mai lo username o
+  /// `webdav` dichiarati come cartella. URL generico con path (es.
   /// `https://host/dav/Note`): l'ultimo segmento è una cartella
   /// precisa candidata — se contiene già la libreria vince lei, non
   /// il campo avanzato — quindi si dichiarano entrambe, mai solo la
@@ -188,6 +210,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   ) {
     final precise = _preciseDavFolder(cleanedUrl);
     if (precise != null) return precise;
+    if (_isPreciseDavPath(cleanedUrl)) return requestedFolder;
     final segments = Uri.parse(cleanedUrl).pathSegments
         .where((s) => s.isNotEmpty)
         .toList();

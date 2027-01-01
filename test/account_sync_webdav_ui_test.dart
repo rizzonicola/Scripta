@@ -740,6 +740,71 @@ void main() {
     expect(sendSize.height, greaterThanOrEqualTo(48));
   });
 
+  testWidgets(
+    'dialog credenziali: path DAV senza cartella dichiara la richiesta',
+    (tester) async {
+      await _pumpSection(tester);
+      await tester.tap(find.text('WebDAV'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(1), 'mario.rossi');
+      await tester.enterText(fields.at(2), 'app-password');
+      await tester.ensureVisible(find.text('Advanced options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Advanced options'));
+      await tester.pump();
+      await tester.enterText(fields.at(3), 'NoteRichiesta');
+
+      Future<void> checkDialog(String url, String forbidden) async {
+        await tester.enterText(fields.at(0), url);
+        final cta = find.ancestor(
+          of: find.text('Connect and sync'),
+          matching: find.byType(FilledButton),
+        );
+        await tester.ensureVisible(cta);
+        await tester.pumpAndSettle();
+        await tester.tap(cta);
+        await tester.pump(const Duration(milliseconds: 300));
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        // Cartella effettiva = quella richiesta, che la discovery
+        // aggiunge al path DAV preciso senza cartella.
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.textContaining('NoteRichiesta'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: dialog, matching: find.textContaining(forbidden)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.textContaining('$forbidden /'),
+          ),
+          findsNothing,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+
+      // dav/files/<username> senza cartella: non lo username.
+      await checkDialog(
+        'https://cloud.example.com/remote.php/dav/files/mario.rossi',
+        'mario.rossi',
+      );
+      // Legacy remote.php/webdav senza cartella: non "webdav".
+      await checkDialog(
+        'https://cloud.example.com/remote.php/webdav',
+        'webdav',
+      );
+    },
+  );
+
   testWidgets('anteprima ricca: conteggi neutri, cartella, quota, prev', (
     tester,
   ) async {

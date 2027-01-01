@@ -104,10 +104,15 @@ void main() {
   late FakeWebDavServer server;
   late MockStorage storage;
   http.Client Function()? clientFactoryOverride;
+  Future<http.Response> Function(http.Request request)? apiHandlerOverride;
 
   ProviderContainer makeContainer() {
     final api = SyncApiService(
-      MockClient((_) async => http.Response('{"ok":true}', 200)),
+      MockClient(
+        (request) async =>
+            apiHandlerOverride?.call(request) ??
+            http.Response('{"ok":true}', 200),
+      ),
     );
     final container = ProviderContainer(
       overrides: [
@@ -146,6 +151,7 @@ void main() {
     server.seedCollection(['remote.php', 'dav', 'files', 'user']);
     storage = MockStorage();
     clientFactoryOverride = null;
+    apiHandlerOverride = null;
   });
 
   tearDown(() async {
@@ -650,7 +656,42 @@ void main() {
       ),
       throwsA(isA<WebDavException>()),
     );
+    // Legacy ownCloud: remote.php/webdav/<cartella invalida> (anche
+    // con prefisso) è invalidConfig PRIMA del probe, zero richieste.
+    for (final url in [
+      'https://cloud.example.com/remote.php/webdav/Scripta.',
+      'https://cloud.example.com/nextcloud/remote.php/webdav/Scripta.',
+    ]) {
+      await expectLater(
+        notifier.previewWebDavConnection(
+          url: url,
+          username: 'user',
+          password: 'app-password',
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidConfig,
+          ),
+        ),
+      );
+      expect(
+        await notifier.connectWebDav(
+          url: url,
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isFalse,
+      );
+      expect(
+        container.read(syncProvider).webdavErrorKind,
+        WebDavErrorKind.invalidConfig,
+      );
+    }
     expect(server.requests, isEmpty);
+    expect(storage.webdav, isNull);
   });
 
   test('quota persistita coerente a connect e disconnect', () async {
@@ -674,6 +715,77 @@ void main() {
 
     await prefs.setBool('scripta_quota_exceeded', true);
     await notifier.disconnectWebDav();
+    expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+  });
+
+  test('quota persistita azzerata a init disconnesso e con mismatch', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('scripta_quota_exceeded', true);
+    var container = makeContainer();
+    var notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    var state = container.read(syncProvider);
+    expect(state.isAuthenticated, isFalse);
+    expect(state.quotaExceeded, isFalse);
+    expect(state.lastSyncMessageReason, isNot(SyncMessageReason.quota));
+    expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+    container.dispose();
+
+    // Bundle WebDAV presente ma identità registrata diversa:
+    // disconnesso per mismatch, niente avviso quota fantasma.
+    await prefs.setBool('scripta_quota_exceeded', true);
+    storage.webdav = const StoredWebDavCredentials(
+      url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+    await SyncMetaDao().setMetaValue('transport:v1:selected', 'webdav');
+    await SyncMetaDao().setAccountIdentity(
+      'webdav:https://other.example.com/dav|other|Scripta',
+    );
+    container = makeContainer();
+    notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    state = container.read(syncProvider);
+    expect(state.isAuthenticated, isFalse);
+    expect(state.quotaExceeded, isFalse);
+    expect(state.lastSyncMessageReason, isNot(SyncMessageReason.quota));
+    expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+    expect(server.requests, isEmpty);
+  });
+
+  test('quota azzerata da _endSession su 401 backend', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('scripta_sync_on_launch', false);
+    await prefs.setBool('scripta_quota_exceeded', true);
+    await storage.saveSession(
+      const StoredSession(
+        token: 'tok',
+        refreshToken: 'ref',
+        serverUrl: 'https://backend.example.com',
+        username: 'nicola',
+        userId: 'uid-1',
+      ),
+    );
+    var unauthorized = false;
+    apiHandlerOverride = (request) async =>
+        unauthorized && !request.url.path.endsWith('/healthz')
+        ? http.Response('{"error":"token scaduto"}', 401)
+        : http.Response('{"ok":true}', 200);
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    // Sessione connessa: la quota persistita è ancora la sua.
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+    expect(container.read(syncProvider).quotaExceeded, isTrue);
+
+    unauthorized = true;
+    await notifier.fetchRemoteUserSettings();
+    final state = container.read(syncProvider);
+    expect(state.isAuthenticated, isFalse);
+    expect(state.quotaExceeded, isFalse);
+    expect(state.lastSyncMessageReason, SyncMessageReason.auth);
     expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
   });
 
@@ -789,6 +901,200 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(server.requests.length, greaterThan(requestsWhileStale));
     expect(container.read(syncProvider).isAuthenticated, isTrue);
+    clientFactoryOverride = null;
+  });
+
+  test(
+    'manuale dietro giro + transizione sovrapposta: coda non persa',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      // Giro stale gated sul manifest.
+      final gate = Completer<void>();
+      final entered = Completer<void>();
+      var armed = true;
+      clientFactoryOverride = () => MockClient((request) async {
+        if (armed &&
+            request.method == 'GET' &&
+            request.url.path.endsWith('/manifest.json')) {
+          armed = false;
+          entered.complete();
+          await gate.future;
+          // Lo stale fallisce senza toccare il server: ogni richiesta
+          // registrata dopo è del giro accodato servito, non sua.
+          return http.Response('', 401);
+        }
+        final forwarded = http.Request(request.method, request.url)
+          ..headers.addAll(request.headers)
+          ..bodyBytes = request.bodyBytes;
+        final streamed = await server.client.send(forwarded);
+        return http.Response.fromStream(streamed);
+      });
+      final stale = notifier.triggerSync(manual: false);
+      await entered.future.timeout(const Duration(seconds: 5));
+      // Manuale accodato dietro il giro, PRIMA di ogni transizione.
+      expect(await notifier.triggerSync(), isFalse);
+
+      // Nuova transizione sovrapposta al giro e alla coda: abort nel
+      // dialog senza nuovi trigger. La chiusura deve servire il
+      // manuale accodato, non perderlo.
+      final refused = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => false,
+      );
+      expect(refused, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // Auth-blocked attivo prima che lo stale finisca: solo un
+
+      // accodato servito come MANUALE può tentare dopo di lui.
+
+      server.intercept = (_) => http.Response('', 401);
+
+      expect(await notifier.checkConnection(manual: false), isFalse);
+
+      final requestsWhileStale = server.requests.length;
+
+      gate.complete();
+      expect(await stale.timeout(const Duration(seconds: 10)), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(
+        server.requests.length,
+        greaterThan(requestsWhileStale),
+        reason: 'manuale accodato servito dopo giro stale e abort',
+      );
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+
+      server.intercept = null;
+
+      // Flag puliti: un altro abort senza coda non fa partire giri
+      // fantasma dopo la chiusura della transizione.
+      expect(await notifier.triggerSync(), isTrue);
+      final refusedAgain = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => false,
+      );
+      expect(refusedAgain, isFalse);
+      server.requests.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(server.requests, isEmpty);
+      clientFactoryOverride = null;
+    },
+  );
+
+  test('drain dietro giro + seconda transizione: coda non persa', () async {
+    await NotesDao().upsert(note(2, 'locale'));
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    final gate = Completer<void>();
+    final entered = Completer<void>();
+    var armed = true;
+    clientFactoryOverride = () => MockClient((request) async {
+      if (armed &&
+          request.method == 'GET' &&
+          request.url.path.endsWith('/manifest.json')) {
+        armed = false;
+        entered.complete();
+        await gate.future;
+        // Lo stale fallisce senza toccare il server: ogni richiesta
+        // registrata dopo è del giro accodato servito, non sua.
+        return http.Response('', 401);
+      }
+      final forwarded = http.Request(request.method, request.url)
+        ..headers.addAll(request.headers)
+        ..bodyBytes = request.bodyBytes;
+      final streamed = await server.client.send(forwarded);
+      return http.Response.fromStream(streamed);
+    });
+    final stale = notifier.triggerSync(manual: false);
+    await entered.future.timeout(const Duration(seconds: 5));
+
+    // Primo abort: manuale in dialog, drain accodato dietro lo stale.
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async {
+          expect(await notifier.triggerSync(), isFalse);
+          return false;
+        },
+      ),
+      isFalse,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Seconda transizione sovrapposta, nessun nuovo trigger: il
+    // drain già accodato deve sopravvivere alla sua chiusura.
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => false,
+      ),
+      isFalse,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Auth-blocked attivo prima che lo stale finisca: solo un
+
+    // accodato servito come MANUALE può tentare dopo di lui.
+
+    server.intercept = (_) => http.Response('', 401);
+
+    expect(await notifier.checkConnection(manual: false), isFalse);
+
+    final requestsWhileStale = server.requests.length;
+
+    gate.complete();
+    expect(await stale.timeout(const Duration(seconds: 10)), isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(
+      server.requests.length,
+      greaterThan(requestsWhileStale),
+      reason: 'drain servito dopo giro stale e seconda transizione',
+    );
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+
+    server.intercept = null;
+
+    // Flag puliti: abort senza coda, nessun giro fantasma.
+    expect(await notifier.triggerSync(), isTrue);
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => false,
+      ),
+      isFalse,
+    );
+    server.requests.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(server.requests, isEmpty);
     clientFactoryOverride = null;
   });
 

@@ -356,6 +356,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Object _beginTransition() {
     final token = Object();
     _transitionToken = token;
+    // Una richiesta già accodata dietro un giro in volo (manuale o
+    // drain) diventa accodata a QUESTA transizione: se la transizione
+    // si sovrappone al giro, la sua chiusura deve servirla (drain) o
+    // assorbirla col primo giro, mai perderla azzerando solo il flag
+    // manuale perché non era nata durante la transizione.
+    if (_resyncRequested || _drainQueuedBehindRound) {
+      _resyncQueuedDuringTransition = true;
+    }
     return token;
   }
 
@@ -366,22 +374,29 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   void _endTransition(Object token, {bool drain = true}) {
     if (!identical(_transitionToken, token)) return;
     _transitionToken = null;
-    final queued = _resyncQueuedDuringTransition;
+    // La coda è una sola, comunque sia nata: durante la transizione,
+    // dietro un giro in volo o come drain già accodato dietro quel
+    // giro. I flag si azzerano TUTTI qui: se il drain si riaccoda
+    // (giro stale in volo o nuova transizione partita prima della
+    // microtask) li reimposta triggerSync, senza residui fantasma.
+    final queued =
+        _resyncQueuedDuringTransition ||
+        _resyncRequested ||
+        _drainQueuedBehindRound;
     final manual = _resyncQueuedManual;
     _resyncQueuedDuringTransition = false;
-    if (!drain) {
-      // Il primo giro del login/connect (o il logout) copre l'accodato.
-      _resyncQueuedManual = false;
-      return;
-    }
-    if (!queued || !mounted || !state.isAuthenticated) {
-      _resyncQueuedManual = false;
+    _resyncRequested = false;
+    _resyncQueuedManual = false;
+    _drainQueuedBehindRound = false;
+    if (!drain || !queued || !mounted || !state.isAuthenticated) {
+      // Senza drain il primo giro del login/connect (o il logout)
+      // copre l'accodato; da disconnessi la coda è semplicemente
+      // chiusa. In entrambi i casi nessun flag resta appeso.
       return;
     }
     // Niente controllo su isSyncing: se un giro stale è ancora in volo
     // triggerSync si accoda dietro di lui invece di partire in
     // concorrenza (e di perdere la richiesta, come prima).
-    _resyncRequested = false;
     unawaited(
       Future<void>.microtask(
         () => triggerSync(manual: manual, fromTransitionDrain: true),
@@ -790,6 +805,21 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         _stopConnectivityWatchdog();
         _ref.read(attachmentTransferServiceProvider).invalidate();
         await SessionStateService.clear();
+        // Sessione chiusa (401/blocco): la quota della sessione morta
+        // non deve restare come avviso fantasma né riemergere al
+        // riavvio dal flag persistito.
+        if (mounted) {
+          final quotaMessage =
+              state.lastSyncMessageReason == SyncMessageReason.quota;
+          state = state.copyWith(
+            quotaExceeded: false,
+            lastSyncMessageKind: () =>
+                quotaMessage ? null : state.lastSyncMessageKind,
+            lastSyncMessageReason: () =>
+                quotaMessage ? null : state.lastSyncMessageReason,
+          );
+        }
+        await _persistQuotaExceeded(false);
       }
     } finally {
       if (transition != null) _endTransition(transition, drain: false);
@@ -1026,7 +1056,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final inactivitySync = prefs.getBool(_prefInactivitySync) ?? false;
     final inactivitySeconds = prefs.getInt(_prefInactivitySeconds) ?? 30;
     final orderingSync = prefs.getBool(_prefSyncOrdering) ?? true;
-    final quotaExceeded = prefs.getBool(_prefQuotaExceeded) ?? false;
+    final persistedQuotaExceeded = prefs.getBool(_prefQuotaExceeded) ?? false;
     _orderingVersion = prefs.getInt(_prefOrderingVersion) ?? 0;
     _orderingSnapshot =
         prefs.getString(_prefOrderingSnapshot) ?? _emptyOrderingJson;
@@ -1110,6 +1140,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
     if (!mounted) return;
     final isConnected = (isWebDav ? hasWebDav : hasToken) && !identityMismatch;
+    // Quota persistita valida solo per la sessione connessa che l'ha
+    // prodotta: da disconnessi o con identità in mismatch è un avviso
+    // fantasma di una sessione morta, si azzera anche su disco.
+    final quotaExceeded = persistedQuotaExceeded && isConnected;
+    if (persistedQuotaExceeded && !isConnected) {
+      try {
+        await prefs.setBool(_prefQuotaExceeded, false);
+      } catch (_) {}
+      if (!mounted) return;
+    }
 
     var quotaKnown = true;
     var quotaUsed = 0;
@@ -2001,7 +2041,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // visibile in lastSyncMessageKind: la UI non deve annunciare
       // «sincronizzazione completata» se questo giro è fallito (UX-05).
       await fetchRemoteUserSettings();
-      await triggerSync();
+      // Primo giro = drain della transizione: se si accoda dietro un
+      // giro stale che poi fallisce, va servito comunque.
+      await triggerSync(fromTransitionDrain: true);
 
       return _isCurrentSession(generation);
     } catch (e) {
@@ -2314,8 +2356,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final segments = Uri.parse(cleaned).pathSegments
         .where((e) => e.isNotEmpty)
         .toList();
-    for (var i = 0; i + 3 < segments.length; i++) {
-      if (segments[i] == 'remote.php' &&
+    // Il bound è i+1: il path legacy remote.php/webdav/<cartella> ha
+    // solo 3 segmenti e con i+3 non veniva mai raggiunto, così una
+    // cartella effettiva invalida arrivava al probe di rete.
+    for (var i = 0; i + 1 < segments.length; i++) {
+      if (segments[i] != 'remote.php') continue;
+      if (i + 3 < segments.length &&
           segments[i + 1] == 'dav' &&
           segments[i + 2] == 'files') {
         if (segments[i + 3] != username.trim()) {
@@ -2328,7 +2374,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         }
         break;
       }
-      if (segments[i] == 'remote.php' && segments[i + 1] == 'webdav') {
+      if (segments[i + 1] == 'webdav') {
         if (segments.length > i + 2 &&
             !isValidWebDavFolderName(segments.last)) {
           throw const WebDavException(WebDavErrorKind.invalidConfig);
@@ -2555,7 +2601,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       }
       _endTransition(transition, drain: false);
       _startConnectivityWatchdog();
-      await triggerSync();
+      // Primo giro = drain della transizione: se si accoda dietro un
+      // giro stale che poi fallisce, va servito comunque.
+      await triggerSync(fromTransitionDrain: true);
       return _isCurrentSession(generation) &&
           state.isWebDav &&
           state.isAuthenticated;
