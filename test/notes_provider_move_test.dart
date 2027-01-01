@@ -67,7 +67,8 @@ class FakeNotesDao implements NotesDao {
   Future<List<NoteRow>> listDirty() async => _rows.values.toList();
 
   @override
-  Future<void> markSynced(Iterable<NoteRow> pushed) async {}
+  Future<void> markSynced(Iterable<NoteRow> pushed,
+      {DatabaseExecutor? executor}) async {}
 
   @override
   Future<void> purgeCleanTombstones() async {}

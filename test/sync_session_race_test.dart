@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
@@ -130,7 +131,8 @@ class _BlockingNotesDao extends NotesDao {
   }
 
   @override
-  Future<void> markSynced(Iterable<NoteRow> pushed) async {
+  Future<void> markSynced(Iterable<NoteRow> pushed,
+      {DatabaseExecutor? executor}) async {
     if (block && releaseGate != null) {
       entered?.complete();
       await releaseGate!.future;
