@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/features/sync/models/sync_models.dart';
+import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 import 'package:scripta/features/sync/webdav/webdav_merge.dart';
 
 const t0 = 1700000000000;
@@ -37,6 +38,7 @@ WebDavLocalNote ln(
   String content = 'testo',
   String? folderId,
   bool isPinned = false,
+  int createdAt = t0,
   int updatedAt = t0,
   int? deletedAt,
   bool dirty = false,
@@ -49,6 +51,7 @@ WebDavLocalNote ln(
     content: content,
     folderId: folderId,
     isPinned: isPinned,
+    createdAt: createdAt,
     updatedAt: updatedAt,
     deletedAt: deletedAt,
   ),
@@ -63,6 +66,7 @@ WebDavRemoteNote rn(
   String title = 'Titolo',
   String? folderId,
   bool isPinned = false,
+  int createdAt = t0,
   int updatedAt = t0,
   int? deletedAt,
   String hash = 'h-testo',
@@ -74,6 +78,7 @@ WebDavRemoteNote rn(
     title: title,
     folderId: folderId,
     isPinned: isPinned,
+    createdAt: createdAt,
     updatedAt: updatedAt,
     deletedAt: deletedAt,
   ),
@@ -146,6 +151,8 @@ AttachmentChangeDto attDto(
   String id, {
   String name = 'file.pdf',
   String? folderId,
+  String kind = 'pdf',
+  String mime = 'application/pdf',
   String sha = 'sha-a',
   int size = 100,
   bool isPinned = false,
@@ -155,8 +162,8 @@ AttachmentChangeDto attDto(
   id: id,
   name: name,
   folderId: folderId,
-  kind: 'pdf',
-  mime: 'application/pdf',
+  kind: kind,
+  mime: mime,
   sizeBytes: size,
   sha256: sha,
   isFavorite: false,
@@ -169,6 +176,8 @@ AttachmentChangeDto attDto(
 WebDavLocalAttachment la(
   String id, {
   String? folderId,
+  String kind = 'pdf',
+  String mime = 'application/pdf',
   String sha = 'sha-a',
   bool isPinned = false,
   int updatedAt = t0,
@@ -179,6 +188,8 @@ WebDavLocalAttachment la(
   dto: attDto(
     id,
     folderId: folderId,
+    kind: kind,
+    mime: mime,
     sha: sha,
     isPinned: isPinned,
     updatedAt: updatedAt,
@@ -270,6 +281,7 @@ WebDavBaseAttachment baseAtt(
   );
   return WebDavBaseAttachment(
     metadataFingerprint: webDavAttachmentMetadataFingerprint(dto),
+    metaFingerprint: webDavAttachmentMetaFingerprint(dto),
     updatedAt: updatedAt,
     deleted: deletedAt != null,
     sha256: sha,
@@ -333,6 +345,7 @@ WebDavMergePlan plan({
   bool manifestCreatedOrRebuilt = false,
   Set<String> previousManifestPaths = const {},
   Map<String, String> verifiedExternal = const {},
+  Map<String, int> verifiedSizes = const {},
   int nowMillis = now,
 }) => planWebDavMerge(
   WebDavMergeInput(
@@ -356,6 +369,7 @@ WebDavMergePlan plan({
     manifestCreatedOrRebuilt: manifestCreatedOrRebuilt,
     previousManifestPaths: previousManifestPaths,
     verifiedExternalContentHashes: verifiedExternal,
+    verifiedExternalContentSizes: verifiedSizes,
   ),
 );
 
@@ -1001,7 +1015,7 @@ void main() {
         p.downloads.single.reason,
         WebDavDownloadReason.externalVerification,
       );
-      expect(p.downloads.single.expectedSha256, isNull);
+      expect(p.downloads.single.expectedSha256, 'h-testo');
       expect(
         hasWarning(p, WebDavWarningCode.externalNoteModifiedSuspected),
         isTrue,
@@ -1434,7 +1448,7 @@ void main() {
       );
     });
 
-    test('pin locale vs cambio blob remoto divergenti: perdente segnalato', () {
+    test('pin locale vs cambio blob remoto: entrambi sopravvivono', () {
       final p = plan(
         localAttachments: [
           la('a1', isPinned: true, dirty: true, updatedAt: t0 + hour),
@@ -1443,16 +1457,14 @@ void main() {
         base: baseWith(attachments: {'a1': baseAtt('a1')}),
         files: [attFile('a1')],
       );
-      // Allegati: un solo aspetto metadati (include sha), LWW intero.
       expect(p.applyAttachments.single.dto.sha256, 'sha-b');
-      expect(
-        hasWarning(p, WebDavWarningCode.attachmentConflictLoserDiscarded),
-        isTrue,
-      );
+      expect(p.applyAttachments.single.dto.isPinned, isTrue);
+      expect(p.resultingManifest.attachments.single.dto.isPinned, isTrue);
+      expect(p.attachmentConflictCopies, isEmpty);
       expect(p.conflictCopies, isEmpty);
     });
 
-    test('size blob incoerente col manifest: segnalato, non scaricato', () {
+    test('size blob incoerente: verifica richiesta, mai sovrascritto', () {
       final p = plan(
         localAttachments: [la('a1')],
         remoteAttachments: [ra('a1')],
@@ -1463,7 +1475,12 @@ void main() {
         hasWarning(p, WebDavWarningCode.externalAttachmentModifiedSuspected),
         isTrue,
       );
-      expect(p.downloads, isEmpty);
+      expect(p.requiresExternalVerification, isTrue);
+      expect(p.canExecute, isFalse);
+      expect(
+        p.downloads.single.reason,
+        WebDavDownloadReason.externalVerification,
+      );
       expect(p.uploads, isEmpty);
     });
   });
@@ -1701,7 +1718,7 @@ void main() {
     });
 
     test(
-      'descendant_ids non classificati: risolti per lookup, ignoti conservati',
+      'descendant_ids non classificati: risolti per lookup, ignoti filtrati',
       () {
         final p = plan(
           localFolders: [lf('f1')],
@@ -1723,7 +1740,7 @@ void main() {
         expect(p.applyNotes.single.dto.deletedAt, t0 + hour);
         final folder = p.resultingManifest.folders.single;
         expect(folder.descendantNoteIds, ['n1']);
-        expect(folder.descendantIds, ['ignoto-123']);
+        expect(folder.descendantIds, isEmpty);
         // Nessuna entità finta per l'id ignoto.
         expect(
           p.resultingManifest.notes.map((n) => n.dto.id),
@@ -1731,5 +1748,680 @@ void main() {
         );
       },
     );
+  });
+  group('regressioni review 2', () {
+    test(
+      'P0 cascata: tombstone cartella locale, 20 pulite contano guardia',
+      () {
+        final ids = [for (var i = 0; i < 20; i++) 'n$i'];
+        final p = plan(
+          localFolders: [
+            lf(
+              'f1',
+              dirty: true,
+              updatedAt: t0 + hour,
+              deletedAt: t0 + hour,
+              descNotes: ids,
+            ),
+          ],
+          localNotes: [for (final id in ids) ln(id, folderId: 'f1')],
+          remoteFolders: [rf('f1')],
+          remoteNotes: [for (final id in ids) rn(id, folderId: 'f1')],
+          base: baseWith(
+            folders: {'f1': baseFolder('f1')},
+            notes: {for (final id in ids) id: baseNote(id, folderId: 'f1')},
+          ),
+          files: [for (final id in ids) noteFile(id)],
+        );
+        expect(p.forcedCascadeTombstones.length, 20);
+        expect(p.massDeletionGuard.notesToDelete, 20);
+        expect(p.massDeletionGuard.triggered, isTrue);
+        expect(p.canExecute, isFalse);
+      },
+    );
+
+    test('P1 esterno nota anche a manifest cambiato: verifica e ri-plan', () {
+      final base = baseWith(
+        notes: {'n1': baseNote('n1')},
+        files: {
+          'notes/n1.md': const WebDavRemoteFileFingerprint(
+            etag: 'e1',
+            sizeBytes: 5,
+            mtimeMillis: t0,
+          ),
+        },
+      );
+      final suspected = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour)],
+        base: base,
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + hour)],
+      );
+      expect(suspected.requiresExternalVerification, isTrue);
+      expect(suspected.uploads, isEmpty);
+      expect(
+        suspected.downloads.single.reason,
+        WebDavDownloadReason.externalVerification,
+      );
+
+      final legit = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour)],
+        base: base,
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + hour)],
+        verifiedExternal: {'n1': 'h-nuovo'},
+      );
+      expect(legit.canExecute, isTrue);
+      expect(legit.applyNotes.single.contentHash, 'h-nuovo');
+      expect(
+        legit.applyNotes.single.contentSource,
+        WebDavContentSource.remoteManifest,
+      );
+
+      final external = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1', hash: 'h-nuovo', updatedAt: t0 + hour)],
+        base: base,
+        files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + 2 * hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+      );
+      expect(
+        external.applyNotes.single.contentSource,
+        WebDavContentSource.externalFile,
+      );
+      expect(external.resultingManifest.notes.single.sha256, 'h-esterno');
+      expect(external.resultingManifest.notes.single.sizeBytes, 9);
+    });
+
+    test(
+      'P1 esterno allegato a manifest cambiato: verifica, niente overwrite',
+      () {
+        final base = baseWith(
+          attachments: {'a1': baseAtt('a1')},
+          files: {
+            'attachments/a1.pdf': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 100,
+              mtimeMillis: t0,
+            ),
+          },
+        );
+        final suspected = plan(
+          localAttachments: [
+            la('a1', sha: 'sha-locale', dirty: true, updatedAt: t0 + 2 * hour),
+          ],
+          remoteAttachments: [ra('a1', sha: 'sha-b', updatedAt: t0 + hour)],
+          base: base,
+          files: [attFile('a1', etag: 'e2', mtime: t0 + hour)],
+        );
+        expect(suspected.requiresExternalVerification, isTrue);
+        expect(suspected.uploads, isEmpty);
+        expect(
+          suspected.downloads.single.reason,
+          WebDavDownloadReason.externalVerification,
+        );
+
+        final externalWins = plan(
+          localAttachments: [la('a1')],
+          remoteAttachments: [ra('a1', sha: 'sha-b', updatedAt: t0 + hour)],
+          base: base,
+          files: [attFile('a1', etag: 'e2', size: 120, mtime: t0 + 2 * hour)],
+          verifiedExternal: {'a1': 'sha-esterna'},
+          verifiedSizes: {'a1': 120},
+        );
+        expect(externalWins.applyAttachments.single.dto.sha256, 'sha-esterna');
+        expect(externalWins.applyAttachments.single.dto.sizeBytes, 120);
+        expect(
+          externalWins.resultingManifest.attachments.single.dto.sha256,
+          'sha-esterna',
+        );
+        expect(externalWins.uploads, isEmpty);
+      },
+    );
+
+    test('P1 conflitto sha allegato: perdente preservato in copia', () {
+      final localWins = plan(
+        localAttachments: [
+          la('a1', sha: 'sha-locale', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-remota', updatedAt: t0 + hour)],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1')],
+      );
+      expect(
+        localWins.attachmentConflictCopies.single.loserSide,
+        WebDavSide.remote,
+      );
+      expect(localWins.attachmentConflictCopies.single.sha256, 'sha-remota');
+      expect(
+        localWins.downloads.single.reason,
+        WebDavDownloadReason.remoteConflictCopy,
+      );
+      expect(localWins.uploads.single.sha256, 'sha-locale');
+      expect(
+        hasWarning(localWins, WebDavWarningCode.attachmentBlobConflict),
+        isTrue,
+      );
+
+      final remoteWins = plan(
+        localAttachments: [
+          la('a1', sha: 'sha-locale', dirty: true, updatedAt: t0 + hour),
+        ],
+        remoteAttachments: [
+          ra('a1', sha: 'sha-remota', updatedAt: t0 + 2 * hour),
+        ],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1')],
+      );
+      expect(
+        remoteWins.attachmentConflictCopies.single.loserSide,
+        WebDavSide.local,
+      );
+      expect(remoteWins.applyAttachments.single.dto.sha256, 'sha-remota');
+    });
+
+    test('P1 manifest risultante supera encode del validatore vero', () {
+      const folderId = '11111111-1111-4111-8111-111111111111';
+      const noteId = '22222222-2222-4222-8222-222222222222';
+      const attId = '33333333-3333-4333-8333-333333333333';
+      const danglingFolder = '99999999-9999-4999-8999-999999999999';
+      const unknownDesc = '88888888-8888-4888-8888-888888888888';
+      final sha = 'a' * 64;
+      final p = plan(
+        localFolders: [
+          WebDavLocalFolder(
+            dto: folderDto(
+              folderId,
+              updatedAt: t0 + hour,
+              deletedAt: t0 + hour,
+            ),
+            dirty: true,
+            descendantIds: [folderId, unknownDesc, noteId],
+          ),
+        ],
+        localNotes: [
+          WebDavLocalNote(
+            dto: noteDto(noteId, folderId: folderId, updatedAt: t0),
+            dirty: false,
+            contentHash: sha,
+            contentUpdatedAt: t0,
+            contentSizeBytes: 5,
+          ),
+          WebDavLocalNote(
+            dto: noteDto(
+              '55555555-5555-4555-8555-555555555555',
+              folderId: danglingFolder,
+              createdAt: t0 + hour,
+              updatedAt: t0 + hour,
+              deletedAt: t0,
+            ),
+            dirty: true,
+            contentHash: sha,
+            contentUpdatedAt: t0,
+            contentSizeBytes: 5,
+          ),
+        ],
+        localAttachments: [
+          WebDavLocalAttachment(
+            dto: AttachmentChangeDto(
+              id: attId,
+              name: 'a/b.pdf',
+              folderId: danglingFolder,
+              kind: 'pdf',
+              mime: 'application/pdf',
+              sizeBytes: 100,
+              sha256: sha,
+              isFavorite: false,
+              isPinned: false,
+              createdAt: t0 + hour,
+              updatedAt: t0 + hour,
+              deletedAt: t0,
+            ),
+            dirty: true,
+            hasLocalBlob: true,
+          ),
+        ],
+        remoteFolders: [rf(folderId)],
+        remoteNotes: [
+          WebDavRemoteNote(
+            dto: noteDto(noteId, folderId: folderId),
+            contentUpdatedAt: t0,
+            sha256: sha,
+            sizeBytes: 5,
+          ),
+        ],
+        files: [noteFile(noteId)],
+      );
+      final result = p.resultingManifest;
+      final manifest = WebDavManifest(
+        vaultId: '00000000-0000-4000-8000-000000000000',
+        generation: result.generation,
+        prevManifestSha256: result.generation == 1 ? null : 'b' * 64,
+        generatedAt: result.generatedAt,
+        folders: [
+          for (final f in result.folders)
+            WebDavManifestFolder(
+              folder: f.dto,
+              descendantIds: [
+                ...f.descendantFolderIds,
+                ...f.descendantNoteIds,
+                ...f.descendantAttachmentIds,
+                ...f.descendantIds,
+              ],
+            ),
+        ],
+        notes: [
+          for (final n in result.notes)
+            WebDavManifestNote(
+              note: n.dto,
+              contentUpdatedAt: n.contentUpdatedAt,
+              sha256: n.sha256,
+              size: n.sizeBytes,
+            ),
+        ],
+        attachments: [for (final a in result.attachments) a.dto],
+      );
+      final decoded = WebDavManifest.decode(manifest.encode());
+      expect(decoded.folders.single.descendantIds, [noteId]);
+      final danglingNote = decoded.notes.firstWhere(
+        (n) => n.note.id.startsWith('5555'),
+      );
+      expect(danglingNote.note.folderId, isNull);
+      expect(
+        danglingNote.note.deletedAt! >= danglingNote.note.createdAt,
+        isTrue,
+      );
+      expect(decoded.attachments.single.folderId, isNull);
+      expect(decoded.attachments.single.name, 'a-b.pdf');
+    });
+
+    test('P1 scala discendenti non classificati 5000', () {
+      final ids = [for (var i = 0; i < 5000; i++) 'n$i'];
+      final sw = Stopwatch()..start();
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [for (final id in ids) ln(id, folderId: 'f1')],
+        remoteFolders: [
+          WebDavRemoteFolder(
+            dto: folderDto('f1', updatedAt: t0 + hour, deletedAt: t0 + hour),
+            descendantIds: ids,
+          ),
+        ],
+        remoteNotes: [for (final id in ids) rn(id, folderId: 'f1')],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {for (final id in ids) id: baseNote(id, folderId: 'f1')},
+        ),
+        files: [for (final id in ids) noteFile(id)],
+      );
+      sw.stop();
+      expect(p.forcedCascadeTombstones.length, 5000);
+      expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+
+    test('P2 guardia libreria piccola azzerata 3/3, non 2/2', () {
+      WebDavMergePlan build(int n) => plan(
+        localNotes: [for (var i = 0; i < n; i++) ln('n$i')],
+        remoteNotes: [
+          for (var i = 0; i < n; i++)
+            rn('n$i', updatedAt: t0 + hour, deletedAt: t0 + hour),
+        ],
+        base: baseWith(
+          notes: {for (var i = 0; i < n; i++) 'n$i': baseNote('n$i')},
+        ),
+        files: [for (var i = 0; i < n; i++) noteFile('n$i')],
+      );
+      expect(build(3).massDeletionGuard.triggered, isTrue);
+      expect(build(2).massDeletionGuard.triggered, isFalse);
+    });
+
+    test('P2 esterno tombstone fingerprint: segnala, non cancella', () {
+      final p = plan(
+        remoteNotes: [rn('n1', updatedAt: t0 + hour, deletedAt: t0 + hour)],
+        remoteAttachments: [
+          ra('a1', updatedAt: t0 + hour, deletedAt: t0 + hour),
+        ],
+        base: baseWith(
+          files: {
+            'notes/n1.md': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 5,
+              mtimeMillis: t0,
+            ),
+            'attachments/a1.pdf': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 100,
+              mtimeMillis: t0,
+            ),
+          },
+        ),
+        files: [
+          noteFile('n1', etag: 'e2', mtime: t0 + hour),
+          attFile('a1', etag: 'e2', mtime: t0 + hour),
+        ],
+      );
+      expect(p.postManifestFileDeletions, isEmpty);
+      expect(
+        p.orphanFilesToReport.map((o) => o.path),
+        containsAll(['notes/n1.md', 'attachments/a1.pdf']),
+      );
+      expect(
+        hasWarning(p, WebDavWarningCode.externalNoteModifiedSuspected),
+        isTrue,
+      );
+      expect(
+        hasWarning(p, WebDavWarningCode.externalAttachmentModifiedSuspected),
+        isTrue,
+      );
+    });
+
+    test('P2 copia impossibile dichiarata e blocco entita', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteNotes: [
+          rn('n1', hash: 'h-remoto', updatedAt: t0 + hour, size: 6),
+        ],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: const [],
+      );
+      expect(p.conflictCopies.single.contentAvailable, isFalse);
+      expect(p.blockedNoteIds, ['n1']);
+      expect(p.uploads, isEmpty);
+      expect(p.resultingManifest.notes.single.sha256, 'h-remoto');
+      expect(p.isNoOp, isFalse);
+      expect(hasWarning(p, WebDavWarningCode.conflictCopyUnavailable), isTrue);
+    });
+
+    test('P2 allegato cascata blob dirty preservato in radice', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localAttachments: [
+          la(
+            'a1',
+            folderId: 'f1',
+            sha: 'sha-nuova',
+            dirty: true,
+            updatedAt: t0 + hour,
+          ),
+        ],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descAttachments: ['a1'],
+          ),
+        ],
+        remoteAttachments: [ra('a1', folderId: 'f1')],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          attachments: {'a1': baseAtt('a1', folderId: 'f1')},
+        ),
+        files: [attFile('a1')],
+      );
+      expect(p.attachmentConflictCopies.single.loserSide, WebDavSide.local);
+      expect(p.attachmentConflictCopies.single.folderId, isNull);
+      expect(p.attachmentConflictCopies.single.sha256, 'sha-nuova');
+      expect(p.applyAttachments.single.dto.deletedAt, isNotNull);
+    });
+
+    test('P2 ordering parita totale decide dataHash', () {
+      WebDavOrderingSnapshot ord(String hash) => WebDavOrderingSnapshot(
+        version: 2,
+        updatedAt: t0 + hour,
+        deviceId: 'dev-a',
+        data: const {},
+        dataHash: hash,
+      );
+      final localWins = plan(
+        localOrdering: ord('bbb'),
+        remoteOrdering: ord('aaa'),
+        base: baseWith(
+          ordering: const WebDavOrderingSnapshot(
+            version: 1,
+            updatedAt: t0,
+            deviceId: 'dev-a',
+            data: {},
+            dataHash: 'base',
+          ),
+        ),
+      );
+      expect(
+        localWins.orderingDecision.kind,
+        WebDavOrderingDecisionKind.uploadLocal,
+      );
+      final remoteWins = plan(
+        localOrdering: ord('aaa'),
+        remoteOrdering: ord('bbb'),
+        base: baseWith(
+          ordering: const WebDavOrderingSnapshot(
+            version: 1,
+            updatedAt: t0,
+            deviceId: 'dev-a',
+            data: {},
+            dataHash: 'base',
+          ),
+        ),
+      );
+      expect(
+        remoteWins.orderingDecision.kind,
+        WebDavOrderingDecisionKind.applyRemote,
+      );
+    });
+
+    test('P2 duplicati pari timestamp deterministici a ordine invertito', () {
+      String titleOf(bool reversed) {
+        final notes = [
+          ln('n1', title: 'Alfa', dirty: true),
+          ln('n1', title: 'Beta', dirty: true),
+        ];
+        return plan(localNotes: reversed ? notes.reversed.toList() : notes)
+            .resultingManifest
+            .notes
+            .single
+            .dto
+            .title;
+      }
+
+      expect(titleOf(true), titleOf(false));
+    });
+
+    test('P2 resurrezione da base tombstone segnalata', () {
+      final p = plan(
+        remoteNotes: [rn('n1', updatedAt: t0 + hour)],
+        base: baseWith(notes: {'n1': baseNote('n1', deletedAt: t0)}),
+        files: [noteFile('n1')],
+      );
+      expect(hasWarning(p, WebDavWarningCode.resurrectedFromTombstone), isTrue);
+    });
+
+    test('P2 rescue timestamp monotono oltre max remoto', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [ln('n1', folderId: 'f1', dirty: true)],
+        remoteFolders: [
+          rf('f1', updatedAt: now + 10 * day, deletedAt: now + 10 * day),
+        ],
+        base: baseWith(folders: {'f1': baseFolder('f1')}),
+      );
+      expect(p.applyNotes.single.dto.folderId, isNull);
+      expect(p.applyNotes.single.dto.updatedAt, now + 10 * day + 1);
+    });
+
+    test('P2 size esterno verificato senza size PROPFIND', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [rn('n1')],
+        base: baseWith(notes: {'n1': baseNote('n1')}),
+        files: const [
+          WebDavRemoteFile(
+            path: 'notes/n1.md',
+            etag: 'e2',
+            mtimeMillis: t0 + hour,
+          ),
+        ],
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 42},
+      );
+      expect(p.resultingManifest.notes.single.sizeBytes, 42);
+    });
+
+    test('P2 path allegato mime cambiato null', () {
+      final p = plan(
+        localAttachments: [
+          la(
+            'a1',
+            sha: 'sha-png',
+            kind: 'image',
+            mime: 'image/png',
+            dirty: true,
+            updatedAt: t0 + hour,
+          ),
+        ],
+        remoteAttachments: [ra('a1')],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1')],
+      );
+      expect(p.uploads.single.path, isNull);
+      expect(p.uploads.single.sha256, 'sha-png');
+    });
+
+    test('P2 temporanei manifest in radice', () {
+      final p = plan(
+        files: [
+          const WebDavRemoteFile(path: 'manifest.json', sizeBytes: 10),
+          const WebDavRemoteFile(
+            path: 'manifest.json.scripta-tmp-aaa',
+            mtimeMillis: now,
+            isOwnTemp: true,
+          ),
+          const WebDavRemoteFile(
+            path: 'manifest.prev.json.scripta-tmp-bbb',
+            mtimeMillis: now - 25 * hour,
+          ),
+        ],
+      );
+      expect(
+        p.tempFileDeletions.map((d) => d.path),
+        containsAll([
+          'manifest.json.scripta-tmp-aaa',
+          'manifest.prev.json.scripta-tmp-bbb',
+        ]),
+      );
+      expect(p.orphanFilesToReport, isEmpty);
+    });
+
+    test('P2 entityId incoerente col path: sconosciuto mai usato', () {
+      final p = plan(
+        remoteNotes: [rn('b')],
+        files: const [
+          WebDavRemoteFile(
+            path: 'notes/a.md',
+            entityId: 'b',
+            entityKind: WebDavMergeEntityKind.note,
+            sizeBytes: 5,
+            mtimeMillis: t0,
+          ),
+        ],
+      );
+      expect(hasWarning(p, WebDavWarningCode.incoherentRemoteFile), isTrue);
+      expect(p.downloads, isEmpty);
+      expect(p.applyNotes, isEmpty);
+      expect(p.orphanFilesToReport.single.path, 'notes/a.md');
+      expect(p.orphanFilesToReport.single.known, isFalse);
+    });
+
+    test('P2 forced deletedAt mai prima di createdAt', () {
+      final p = plan(
+        localFolders: [lf('f1')],
+        localNotes: [
+          ln(
+            'n1',
+            folderId: 'f1',
+            createdAt: t0 + 2 * hour,
+            updatedAt: t0 + 2 * hour,
+          ),
+        ],
+        remoteFolders: [
+          rf(
+            'f1',
+            updatedAt: t0 + hour,
+            deletedAt: t0 + hour,
+            descNotes: ['n1'],
+          ),
+        ],
+        remoteNotes: [rn('n1', folderId: 'f1', createdAt: t0 + 2 * hour)],
+        base: baseWith(
+          folders: {'f1': baseFolder('f1')},
+          notes: {'n1': baseNote('n1', folderId: 'f1')},
+        ),
+        files: [noteFile('n1')],
+      );
+      expect(p.applyNotes.single.dto.deletedAt, t0 + 2 * hour);
+    });
+
+    test('P2 ciclo cartelle grande spezzato una volta', () {
+      const n = 2000;
+      final p = plan(
+        localFolders: [
+          for (var i = 0; i < n; i++)
+            lf('f$i', parentId: 'f${(i + 1) % n}', dirty: true),
+        ],
+      );
+      expect(p.rescuedToRoot.length, 1);
+      expect(p.rescuedToRoot.single.reason, WebDavRescueReason.folderCycle);
+    });
+
+    test('esterno allegato vs blob locale piu recente: copia esterno', () {
+      final p = plan(
+        localAttachments: [
+          la('a1', sha: 'sha-locale', dirty: true, updatedAt: t0 + 3 * hour),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-b', updatedAt: t0 + hour)],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1', etag: 'e2', size: 120, mtime: t0 + 2 * hour)],
+        verifiedExternal: {'a1': 'sha-esterna'},
+        verifiedSizes: {'a1': 120},
+      );
+      expect(p.attachmentConflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.attachmentConflictCopies.single.sha256, 'sha-esterna');
+      expect(p.uploads.single.sha256, 'sha-locale');
+    });
+
+    test('copia blob impossibile: blocco allegato dichiarato', () {
+      final p = plan(
+        localAttachments: [
+          la('a1', sha: 'sha-locale', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-remota', updatedAt: t0 + hour)],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: const [],
+      );
+      expect(p.attachmentConflictCopies.single.contentAvailable, isFalse);
+      expect(p.blockedAttachmentIds, ['a1']);
+      expect(p.uploads, isEmpty);
+      expect(p.resultingManifest.attachments.single.dto.sha256, 'sha-remota');
+      expect(p.isNoOp, isFalse);
+    });
+
+    test('nome locale vs blob remoto allegato: fusi', () {
+      final p = plan(
+        localAttachments: [
+          WebDavLocalAttachment(
+            dto: attDto('a1', name: 'rinominato.pdf', updatedAt: t0 + hour),
+            dirty: true,
+            hasLocalBlob: true,
+          ),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-b', updatedAt: t0 + 2 * hour)],
+        base: baseWith(attachments: {'a1': baseAtt('a1')}),
+        files: [attFile('a1')],
+      );
+      expect(p.applyAttachments.single.dto.name, 'rinominato.pdf');
+      expect(p.applyAttachments.single.dto.sha256, 'sha-b');
+      expect(p.attachmentConflictCopies, isEmpty);
+    });
   });
 }

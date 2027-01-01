@@ -11,11 +11,16 @@
 ///
 /// 1. **Pre-pass modifiche esterne.** Se [WebDavMergePlan.canExecute] è falso
 ///    per [WebDavMergePlan.requiresExternalVerification], eseguire SOLO i
-///    download con reason `externalVerification`, calcolare lo sha256 dei
-///    byte scaricati (conservandoli in cache per path+hash) e ri-pianificare
-///    passando gli hash in [WebDavMergeInput.verifiedExternalContentHashes].
+///    download con reason `externalVerification` (note e allegati: la
+///    fingerprint diversa dalla base richiede verifica anche se il
+///    manifest è cambiato), calcolare lo sha256 dei byte scaricati
+///    (conservandoli in cache per path+hash) e ri-pianificare passando
+///    gli hash in [WebDavMergeInput.verifiedExternalContentHashes] e le
+///    dimensioni in [WebDavMergeInput.verifiedExternalContentSizes].
 ///    Solo il secondo piano è eseguibile per intero. Se l'hash verificato
-///    coincide con quello del manifest non era una modifica esterna.
+///    coincide con quello del manifest non era una modifica esterna. Il
+///    piano provvisorio non contiene mai upload che sovrascrivano un
+///    contenuto sospetto non verificato.
 /// 2. **Guardia cancellazione di massa.** Se
 ///    [WebDavMergePlan.requiresMassDeletionConfirmation] è vero non eseguire
 ///    nulla finché l'utente non conferma; poi ri-pianificare con
@@ -29,6 +34,10 @@
 ///    (idempotenti per titolo+contenuto+cartella, come DATA-02), marcate
 ///    dirty: verranno caricate al giro successivo come note ordinarie,
 ///    perché il planner non conosce l'id che l'integratore assegnerà loro.
+///    Idem [WebDavMergePlan.attachmentConflictCopies] per i blob perdenti.
+///    Copie con `contentAvailable=false` sono impossibili dichiarate:
+///    l'entità è in `blockedNoteIds`/`blockedAttachmentIds`, manifest
+///    invariato per lei, da riprovare — mai fingere la preservazione.
 /// 4. **Verifica hash prima del DB** (§6.7): ogni download porta
 ///    `expectedSha256`; se i byte non corrispondono, quell'entità non va
 ///    applicata e il giro va considerato fallito/riparabile, mai applicato
@@ -155,6 +164,7 @@ enum WebDavWarningCode {
   externalNoteModified,
   externalNoteDeleted,
   externalAttachmentModifiedSuspected,
+  externalAttachmentModified,
   missingRemoteNoteFile,
   missingRemoteAttachmentFile,
   remoteDeletionImpliedByAbsence,
@@ -165,6 +175,27 @@ enum WebDavWarningCode {
   attachmentConflictLoserDiscarded,
   duplicateEntityId,
   invalidEntityId,
+
+  /// Conflitto blob allegato da entrambi i lati: perdente preservato in
+  /// [WebDavMergePlan.attachmentConflictCopies], non scartato.
+  attachmentBlobConflict,
+
+  /// Entità attiva il cui stato base era un tombstone: resurrezione.
+  resurrectedFromTombstone,
+
+  /// Campi normalizzati perché il manifest risultante superi il
+  /// validatore reale (riferimenti dangling, testo, timestamp).
+  sanitizedForManifest,
+
+  /// File remoto con entityId/kind incoerenti col path: trattato come
+  /// sconosciuto, mai cancellato né usato come contenuto entità.
+  incoherentRemoteFile,
+
+  /// Copia di conflitto impossibile: contenuto perdente non disponibile
+  /// (file remoto assente). Dichiarata in [WebDavConflictCopy] /
+  /// [WebDavAttachmentConflictCopy] con `contentAvailable=false`; per i
+  /// conflitti ordinari l'entità resta bloccata (manifest invariato).
+  conflictCopyUnavailable,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,13 +406,22 @@ class WebDavBaseNote {
 }
 
 class WebDavBaseAttachment {
+  /// Fingerprint completo (metadati+blob), compatibilità con la prima
+  /// versione del planner.
   final String metadataFingerprint;
+
+  /// Fingerprint dei soli metadati (nome/cartella/pin/preferito), senza
+  /// identità blob: separa divergenza blob da divergenza metadati, così un
+  /// pin non confligge con un cambio blob. Vuoto = base vecchia: il
+  /// planner ricade sul fingerprint completo (conservativo).
+  final String metaFingerprint;
   final int updatedAt;
   final bool deleted;
   final String sha256;
 
   const WebDavBaseAttachment({
     required this.metadataFingerprint,
+    this.metaFingerprint = '',
     required this.updatedAt,
     required this.deleted,
     required this.sha256,
@@ -548,6 +588,11 @@ class WebDavMergeInput {
   /// attualmente nel file remoto. Presente solo nella ri-pianificazione.
   final Map<String, String> verifiedExternalContentHashes;
 
+  /// Dimensioni verificate nel pre-pass esterno (entityId -> byte), per
+  /// note e allegati: aggiornano `size` nel manifest risultante anche se
+  /// il PROPFIND non esponeva la size del file modificato.
+  final Map<String, int> verifiedExternalContentSizes;
+
   final WebDavMergeOptions options;
 
   const WebDavMergeInput({
@@ -564,6 +609,7 @@ class WebDavMergeInput {
     this.manifestCreatedOrRebuilt = false,
     this.previousManifestPaths = const {},
     this.verifiedExternalContentHashes = const {},
+    this.verifiedExternalContentSizes = const {},
     this.options = const WebDavMergeOptions(),
   });
 }
@@ -577,8 +623,10 @@ class WebDavDownload {
   final String entityId;
   final String path;
 
-  /// Hash atteso dei byte; null solo per la verifica esterna (hash ignoto
-  /// finché non si scarica). Verificare PRIMA di toccare il DB (§6.7).
+  /// Hash atteso dei byte. Per `externalVerification` è l'hash del
+  /// manifest: se i byte scaricati lo eguagliano non era una modifica
+  /// esterna, altrimenti è l'hash verificato da passare alla
+  /// ri-pianificazione. Verificare PRIMA di toccare il DB (§6.7).
   final String? expectedSha256;
   final WebDavDownloadReason reason;
 
@@ -657,6 +705,13 @@ class WebDavConflictCopy {
   final int contentUpdatedAt;
   final WebDavWarningCode reason;
 
+  /// false = contenuto perdente non disponibile (file remoto assente):
+  /// copia impossibile dichiarata, non fingere di averla creata. Nei
+  /// conflitti ordinari l'entità è in [WebDavMergePlan.blockedNoteIds] e
+  /// il manifest resta invariato per riprovare; in cascata il tombstone
+  /// procede (il contenuto era già perso lato file).
+  final bool contentAvailable;
+
   const WebDavConflictCopy({
     required this.noteId,
     required this.loserSide,
@@ -665,6 +720,39 @@ class WebDavConflictCopy {
     required this.contentHash,
     required this.contentUpdatedAt,
     required this.reason,
+    this.contentAvailable = true,
+  });
+}
+
+/// Copia di preservazione per un blob allegato perdente (conflitto sha da
+/// entrambi i lati, o cascata su blob dirty/divergente): l'integratore
+/// crea una nuova riga allegato dirty in radice o nella cartella indicata,
+/// con i byte da store locale (loserSide=local), dal download
+/// `remoteConflictCopy` (remote) o dalla cache di verifica (external);
+/// upload al giro successivo, come le copie nota.
+class WebDavAttachmentConflictCopy {
+  final String attachmentId;
+  final WebDavSide loserSide;
+  final String name;
+  final String? folderId;
+  final String kind;
+  final String mime;
+  final String sha256;
+  final int sizeBytes;
+  final WebDavWarningCode reason;
+  final bool contentAvailable;
+
+  const WebDavAttachmentConflictCopy({
+    required this.attachmentId,
+    required this.loserSide,
+    required this.name,
+    required this.folderId,
+    required this.kind,
+    required this.mime,
+    required this.sha256,
+    required this.sizeBytes,
+    required this.reason,
+    this.contentAvailable = true,
   });
 }
 
@@ -817,6 +905,17 @@ class WebDavMergePlan {
   final List<WebDavAttachmentApply> applyAttachments;
 
   final List<WebDavConflictCopy> conflictCopies;
+  final List<WebDavAttachmentConflictCopy> attachmentConflictCopies;
+
+  /// Entità bloccate in modo riparabile (file vincitore assente, copia
+  /// impossibile): manifest invariato per loro, base non avanzata, retry
+  /// al giro dopo. Un piano con bloccati non è mai no-op.
+  final List<String> blockedNoteIds;
+  final List<String> blockedAttachmentIds;
+
+  /// Allegati in attesa di blob locale/upload: fuori dal manifest o con
+  /// voce precedente conservata, restano dirty.
+  final List<String> pendingAttachmentIds;
   final List<WebDavForcedCascadeTombstone> forcedCascadeTombstones;
   final List<WebDavRescuedToRoot> rescuedToRoot;
 
@@ -867,6 +966,10 @@ class WebDavMergePlan {
     required this.applyNotes,
     required this.applyAttachments,
     required this.conflictCopies,
+    required this.attachmentConflictCopies,
+    required this.blockedNoteIds,
+    required this.blockedAttachmentIds,
+    required this.pendingAttachmentIds,
     required this.forcedCascadeTombstones,
     required this.rescuedToRoot,
     required this.postManifestFileDeletions,
@@ -899,6 +1002,10 @@ class WebDavMergePlan {
       applyNotes.isEmpty &&
       applyAttachments.isEmpty &&
       conflictCopies.isEmpty &&
+      attachmentConflictCopies.isEmpty &&
+      blockedNoteIds.isEmpty &&
+      blockedAttachmentIds.isEmpty &&
+      pendingAttachmentIds.isEmpty &&
       postManifestFileDeletions.isEmpty &&
       tempFileDeletions.isEmpty &&
       (orderingDecision.kind == WebDavOrderingDecisionKind.none ||
@@ -954,6 +1061,17 @@ String webDavAttachmentMetadataFingerprint(AttachmentChangeDto dto) => _fp([
   dto.deletedAt,
 ]);
 
+/// Soli metadati allegato, senza identità blob (sha/size/kind/mime):
+/// divergenza metadati separata da divergenza blob.
+String webDavAttachmentMetaFingerprint(AttachmentChangeDto dto) => _fp([
+  dto.name,
+  dto.folderId,
+  dto.isFavorite,
+  dto.isPinned,
+  dto.createdAt,
+  dto.deletedAt,
+]);
+
 /// Path remoto canonico del contenuto di una nota (§4).
 String webDavNoteRemotePath(String noteId) => 'notes/$noteId.md';
 
@@ -974,18 +1092,21 @@ WebDavMergePlan planWebDavMerge(WebDavMergeInput input) =>
 
 class _FolderOutcome {
   FolderChangeDto dto;
-  final List<String> descFolders;
-  final List<String> descNotes;
-  final List<String> descAttachments;
-  List<String> descUnclassified;
+
+  /// Set, non liste: classificazione/dedupe discendenti O(n) anche con
+  /// decine di migliaia di discendenti registrati.
+  final Set<String> descFolders;
+  final Set<String> descNotes;
+  final Set<String> descAttachments;
+  Set<String> descUnclassified;
   bool remoteDrivenDeletion = false;
   _FolderOutcome(
     this.dto,
     this.descFolders,
     this.descNotes,
     this.descAttachments, [
-    this.descUnclassified = const [],
-  ]);
+    Set<String>? descUnclassified,
+  ]) : descUnclassified = descUnclassified ?? <String>{};
 }
 
 class _NoteOutcome {
@@ -1011,6 +1132,7 @@ class _AttachmentOutcome {
   AttachmentChangeDto dto;
   bool blobMissing = false;
   bool pendingBlob = false;
+  bool blocked = false;
   bool keepBase = false;
   bool omitFromManifest = false;
   bool remoteDrivenDeletion = false;
@@ -1026,6 +1148,7 @@ class _Copy {
   final String contentHash;
   final int contentUpdatedAt;
   final WebDavWarningCode reason;
+  bool contentAvailable = true;
   _Copy(
     this.noteId,
     this.loserSide,
@@ -1049,6 +1172,8 @@ class _MergeRun {
   final uploads = <WebDavUpload>[];
   final copies = <_Copy>[];
   final _copyKeys = <String>{};
+  final attachmentCopies = <WebDavAttachmentConflictCopy>[];
+  final _attachmentCopyKeys = <String>{};
   final forced = <WebDavForcedCascadeTombstone>[];
   final rescued = <WebDavRescuedToRoot>[];
 
@@ -1070,6 +1195,11 @@ class _MergeRun {
   /// Note con modifica esterna verificata (hash diverso dal manifest).
   final externalVerified = <String, String>{};
   final attachmentExternalSuspected = <String>{};
+  final attachmentExternalVerified = <String, String>{};
+
+  /// File di tombstone con fingerprint/size incoerenti: possibile edit
+  /// esterno post-cancellazione, mai cancellare post-manifest.
+  final tombExternalPaths = <String>{};
 
   final folderOutcomes = <String, _FolderOutcome>{};
   final noteOutcomes = <String, _NoteOutcome>{};
@@ -1084,12 +1214,14 @@ class _MergeRun {
     _indexFiles();
     _checkClockSkew();
     _detectExternalNotes();
+    _detectExternalAttachments();
     _mergeFolders();
     _applyCascade();
     _mergeNotes();
     _mergeAttachments();
     _rescueFolders();
     _rescueChildren();
+    _sanitizeOutcomes();
     final ordering = _mergeOrdering();
     return _assemble(ordering);
   }
@@ -1115,6 +1247,7 @@ class _MergeRun {
     String Function(T) idOf,
     int Function(T) updatedAtOf,
     WebDavMergeEntityKind kind,
+    String Function(T) tieKeyOf,
   ) {
     final map = <String, T>{};
     for (final item in items) {
@@ -1127,10 +1260,15 @@ class _MergeRun {
       if (existing == null) {
         map[id] = item;
       } else {
-        // Input non fidato/duplicato: deterministico, vince updatedAt
-        // maggiore, a parità il primo incontrato.
+        // Input non fidato/duplicato: deterministico indipendente
+        // dall'ordine, vince updatedAt maggiore, a parità la chiave
+        // canonica maggiore.
         _warn(WebDavWarningCode.duplicateEntityId, kind: kind, entityId: id);
-        if (updatedAtOf(item) > updatedAtOf(existing)) map[id] = item;
+        if (updatedAtOf(item) > updatedAtOf(existing) ||
+            (updatedAtOf(item) == updatedAtOf(existing) &&
+                tieKeyOf(item).compareTo(tieKeyOf(existing)) > 0)) {
+          map[id] = item;
+        }
       }
     }
     return map;
@@ -1142,36 +1280,43 @@ class _MergeRun {
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.folder,
+      (e) => webDavFolderMetadataFingerprint(e.dto),
     );
     remoteFolders = _index(
       input.remoteManifest.folders,
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.folder,
+      (e) =>
+          '${webDavFolderMetadataFingerprint(e.dto)}|${e.descendantIds.join(',')}',
     );
     localNotes = _index(
       input.localNotes,
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.note,
+      (e) => '${webDavNoteMetadataFingerprint(e.dto)}|${e.contentHash}',
     );
     remoteNotes = _index(
       input.remoteManifest.notes,
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.note,
+      (e) => '${webDavNoteMetadataFingerprint(e.dto)}|${e.sha256}',
     );
     localAttachments = _index(
       input.localAttachments,
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.attachment,
+      (e) => webDavAttachmentMetadataFingerprint(e.dto),
     );
     remoteAttachments = _index(
       input.remoteManifest.attachments,
       (e) => e.dto.id,
       (e) => e.dto.updatedAt,
       WebDavMergeEntityKind.attachment,
+      (e) => webDavAttachmentMetadataFingerprint(e.dto),
     );
   }
 
@@ -1187,21 +1332,29 @@ class _MergeRun {
         tempFiles.add(file);
         continue;
       }
-      var kind = file.entityKind;
-      var id = file.entityId;
-      if (kind == null || id == null) {
-        if (file.path.startsWith('notes/') &&
-            base.endsWith('.md') &&
-            !file.path.substring(6).contains('/')) {
-          kind = WebDavMergeEntityKind.note;
-          id = base.substring(0, base.length - 3);
-        } else if (file.path.startsWith('attachments/') &&
-            base.contains('.') &&
-            !file.path.substring(12).contains('/')) {
-          kind = WebDavMergeEntityKind.attachment;
-          id = base.substring(0, base.indexOf('.'));
-        }
+      // Derivazione dal path e coerenza con entityId/kind dichiarati:
+      // un file incoerente è sconosciuto (mai cancellato, mai usato come
+      // contenuto di un'entità diversa da quella nel path).
+      WebDavMergeEntityKind? derivedKind;
+      String? derivedId;
+      if (file.path.startsWith('notes/') &&
+          base.endsWith('.md') &&
+          !file.path.substring(6).contains('/')) {
+        derivedKind = WebDavMergeEntityKind.note;
+        derivedId = base.substring(0, base.length - 3);
+      } else if (file.path.startsWith('attachments/') &&
+          base.contains('.') &&
+          !file.path.substring(12).contains('/')) {
+        derivedKind = WebDavMergeEntityKind.attachment;
+        derivedId = base.substring(0, base.indexOf('.'));
       }
+      if ((file.entityKind != null && file.entityKind != derivedKind) ||
+          (file.entityId != null && file.entityId != derivedId)) {
+        _warn(WebDavWarningCode.incoherentRemoteFile, path: file.path);
+        continue;
+      }
+      final kind = derivedKind;
+      final id = derivedId;
       if (kind == WebDavMergeEntityKind.note && id != null && id.isNotEmpty) {
         // Primario solo il path canonico; varianti restano orfane da
         // segnalare, mai cancellate come se fossero la nota.
@@ -1267,15 +1420,37 @@ class _MergeRun {
     if (ordering != null) check(ordering.updatedAt, null, null);
   }
 
-  /// Modifica esterna a un `.md` (§7): manifest invariato rispetto alla
-  /// base ma fingerprint del file cambiata, oppure size incoerente col
-  /// manifest. Scatta solo un download di verifica: l'apply richiede
-  /// l'hash verificato nella ri-pianificazione.
+  /// Modifica esterna a un `.md` (§7): fingerprint del file diversa dalla
+  /// base — anche se il manifest è cambiato, perché un upload legittimo
+  /// altrui e un edit esterno successivo sono indistinguibili dal solo
+  /// PROPFIND — oppure size incoerente col manifest. Scatta solo un
+  /// download di verifica: se l'hash verificato eguaglia il manifest era
+  /// un upload legittimo e la ri-pianificazione procede normale; mai
+  /// sovrascrivere un contenuto ignoto senza averlo verificato/preservato.
   void _detectExternalNotes() {
     for (final remote in remoteNotes.values) {
-      if (remote.dto.deletedAt != null) continue;
       final file = noteFiles[remote.dto.id];
       if (file == null) continue;
+      final baseFile = input.base.files[file.path];
+      final fingerprintChanged =
+          baseFile != null && file.fingerprint.differsFrom(baseFile);
+      final sizeMismatch =
+          file.sizeBytes != null &&
+          remote.sizeBytes > 0 &&
+          file.sizeBytes != remote.sizeBytes;
+      if (remote.dto.deletedAt != null) {
+        if (fingerprintChanged || sizeMismatch) {
+          tombExternalPaths.add(file.path);
+          _warn(
+            WebDavWarningCode.externalNoteModifiedSuspected,
+            kind: WebDavMergeEntityKind.note,
+            entityId: remote.dto.id,
+            path: file.path,
+            value: file.mtimeMillis,
+          );
+        }
+        continue;
+      }
       final verified = input.verifiedExternalContentHashes[remote.dto.id];
       if (verified != null) {
         if (verified != remote.sha256) {
@@ -1290,15 +1465,7 @@ class _MergeRun {
         }
         continue;
       }
-      final baseNote = input.base.notes[remote.dto.id];
-      final baseFile = input.base.files[file.path];
-      final manifestUnchanged =
-          baseNote != null && baseNote.contentHash == remote.sha256;
-      final fingerprintChanged =
-          baseFile != null && file.fingerprint.differsFrom(baseFile);
-      final sizeMismatch =
-          file.sizeBytes != null && file.sizeBytes != remote.sizeBytes;
-      if ((manifestUnchanged && fingerprintChanged) || sizeMismatch) {
+      if (fingerprintChanged || sizeMismatch) {
         externalSuspected.add(remote.dto.id);
         _warn(
           WebDavWarningCode.externalNoteModifiedSuspected,
@@ -1312,7 +1479,71 @@ class _MergeRun {
             kind: WebDavMergeEntityKind.note,
             entityId: remote.dto.id,
             path: file.path,
-            expectedSha256: null,
+            expectedSha256: remote.sha256,
+            reason: WebDavDownloadReason.externalVerification,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Stessa verifica per i blob allegato: fingerprint diversa dalla base
+  /// o size incoerente col manifest = download di verifica, mai
+  /// sovrascrittura di un blob ignoto. Hash verificato uguale al manifest
+  /// = upload legittimo altrui, ri-pianificazione normale.
+  void _detectExternalAttachments() {
+    for (final remote in remoteAttachments.values) {
+      final file = _primaryAttachmentFile(remote.dto.id);
+      if (file == null) continue;
+      final baseFile = input.base.files[file.path];
+      final fingerprintChanged =
+          baseFile != null && file.fingerprint.differsFrom(baseFile);
+      final sizeMismatch =
+          file.sizeBytes != null &&
+          remote.dto.sizeBytes > 0 &&
+          file.sizeBytes != remote.dto.sizeBytes;
+      if (remote.dto.deletedAt != null) {
+        if (fingerprintChanged || sizeMismatch) {
+          tombExternalPaths.add(file.path);
+          _warn(
+            WebDavWarningCode.externalAttachmentModifiedSuspected,
+            kind: WebDavMergeEntityKind.attachment,
+            entityId: remote.dto.id,
+            path: file.path,
+            value: file.mtimeMillis,
+          );
+        }
+        continue;
+      }
+      final verified = input.verifiedExternalContentHashes[remote.dto.id];
+      if (verified != null) {
+        if (verified != remote.dto.sha256) {
+          attachmentExternalVerified[remote.dto.id] = verified;
+          _warn(
+            WebDavWarningCode.externalAttachmentModified,
+            kind: WebDavMergeEntityKind.attachment,
+            entityId: remote.dto.id,
+            path: file.path,
+            value: file.mtimeMillis,
+          );
+        }
+        continue;
+      }
+      if (fingerprintChanged || sizeMismatch) {
+        attachmentExternalSuspected.add(remote.dto.id);
+        _warn(
+          WebDavWarningCode.externalAttachmentModifiedSuspected,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: remote.dto.id,
+          path: file.path,
+          value: file.mtimeMillis,
+        );
+        downloads.add(
+          WebDavDownload(
+            kind: WebDavMergeEntityKind.attachment,
+            entityId: remote.dto.id,
+            path: file.path,
+            expectedSha256: remote.dto.sha256,
             reason: WebDavDownloadReason.externalVerification,
           ),
         );
@@ -1343,18 +1574,20 @@ class _MergeRun {
       final local = localFolders[id];
       final remote = remoteFolders[id];
       final base = input.base.folders[id];
+      // Mai se stessa tra i discendenti (validatore: descendant self
+      // invalido) e mai id vuoti.
       final descF = <String>{
         ...?local?.descendantFolderIds,
         ...?remote?.descendantFolderIds,
-      }.toList()..sort();
+      }..removeWhere((d) => d.isEmpty || d == id);
       final descN = <String>{
         ...?local?.descendantNoteIds,
         ...?remote?.descendantNoteIds,
-      }.toList()..sort();
+      }..removeWhere((d) => d.isEmpty || d == id);
       final descA = <String>{
         ...?local?.descendantAttachmentIds,
         ...?remote?.descendantAttachmentIds,
-      }.toList()..sort();
+      }..removeWhere((d) => d.isEmpty || d == id);
 
       FolderChangeDto finalDto;
       var remoteDrivenDeletion = false;
@@ -1453,7 +1686,7 @@ class _MergeRun {
       final descU = <String>{
         ...?local?.descendantIds,
         ...?remote?.descendantIds,
-      }.difference(classified).toList()..sort();
+      }.difference(classified)..removeWhere((d) => d.isEmpty || d == id);
       final outcome = _FolderOutcome(finalDto, descF, descN, descA, descU)
         ..remoteDrivenDeletion = remoteDrivenDeletion;
       folderOutcomes[id] = outcome;
@@ -1481,23 +1714,20 @@ class _MergeRun {
                 : WebDavSide.local);
       final tombTime = outcome.dto.deletedAt ?? outcome.dto.updatedAt;
 
-      // Classifica i discendenti non tipizzati per lookup; gli
-      // irrisolvibili restano registrati nel tombstone (memoria cascata)
-      // senza creare entità finte di tipo ignoto.
+      // Classifica i discendenti non tipizzati per lookup O(1) ciascuno;
+      // gli irrisolvibili vengono filtrati dal manifest risultante (il
+      // validatore reale ammette solo descendant_ids di entità presenti
+      // nel manifest, mai ignoti o la cartella stessa).
       if (outcome.descUnclassified.isNotEmpty) {
-        final unresolved = <String>[];
+        final unresolved = <String>{};
         for (final descId in outcome.descUnclassified) {
           if (folderOutcomes.containsKey(descId) ||
               input.base.folders.containsKey(descId)) {
-            if (!outcome.descFolders.contains(descId)) {
-              outcome.descFolders.add(descId);
-            }
+            outcome.descFolders.add(descId);
           } else if (localNotes.containsKey(descId) ||
               remoteNotes.containsKey(descId) ||
               input.base.notes.containsKey(descId)) {
-            if (!outcome.descNotes.contains(descId)) {
-              outcome.descNotes.add(descId);
-            }
+            outcome.descNotes.add(descId);
             forcedNotes.putIfAbsent(
               descId,
               () => (folderId: folderId, side: side),
@@ -1505,9 +1735,7 @@ class _MergeRun {
           } else if (localAttachments.containsKey(descId) ||
               remoteAttachments.containsKey(descId) ||
               input.base.attachments.containsKey(descId)) {
-            if (!outcome.descAttachments.contains(descId)) {
-              outcome.descAttachments.add(descId);
-            }
+            outcome.descAttachments.add(descId);
             forcedAttachments.putIfAbsent(
               descId,
               () => (folderId: folderId, side: side),
@@ -1517,12 +1745,9 @@ class _MergeRun {
           }
         }
         outcome.descUnclassified = unresolved;
-        outcome.descFolders.sort();
-        outcome.descNotes.sort();
-        outcome.descAttachments.sort();
       }
 
-      for (final descId in outcome.descFolders) {
+      for (final descId in outcome.descFolders.toList()..sort()) {
         final desc = folderOutcomes[descId];
         if (desc == null) {
           // Discendente noto a chi cancella ma assente ovunque: il
@@ -1536,9 +1761,9 @@ class _MergeRun {
               updatedAt: outcome.dto.updatedAt,
               deletedAt: tombTime,
             ),
-            const [],
-            const [],
-            const [],
+            <String>{},
+            <String>{},
+            <String>{},
           )..remoteDrivenDeletion = side == WebDavSide.remote;
           forced.add(
             WebDavForcedCascadeTombstone(
@@ -1555,7 +1780,17 @@ class _MergeRun {
             updatedAt: _max2(desc.dto.updatedAt, outcome.dto.updatedAt),
             deletedAt: tombTime,
           );
-          desc.remoteDrivenDeletion = side == WebDavSide.remote;
+          // Provenienza per discendente: una riga locale pulita attiva
+          // forzata a tombstone non è stata cancellata dall'utente su
+          // questo dispositivo (la cascata locale l'avrebbe marcata
+          // dirty): conta remote-driven per la guardia massa anche se
+          // il tombstone cartella è locale dirty.
+          final descLocal = localFolders[descId];
+          desc.remoteDrivenDeletion =
+              side == WebDavSide.remote ||
+              (descLocal != null &&
+                  descLocal.dto.deletedAt == null &&
+                  !descLocal.dirty);
           forced.add(
             WebDavForcedCascadeTombstone(
               kind: WebDavMergeEntityKind.folder,
@@ -1626,6 +1861,9 @@ class _MergeRun {
   }
 
   void _addNoteUpload(WebDavLocalNote local, WebDavUploadReason reason) {
+    // Mai sovrascrivere un file sospetto di modifica esterna non ancora
+    // verificato: il piano provvisorio non deve contenere l'upload.
+    if (externalSuspected.contains(local.dto.id)) return;
     uploads.add(
       WebDavUpload(
         kind: WebDavMergeEntityKind.note,
@@ -1641,7 +1879,9 @@ class _MergeRun {
   /// Copia di conflitto per una versione attiva perdente. [side] local usa
   /// il DTO locale; remote scarica prima di sovrascrivere; external usa i
   /// byte già in cache dal pre-pass.
-  void _addConflictCopy({
+  /// Ritorna false se la copia è impossibile (contenuto remoto assente):
+  /// il chiamante dichiara il blocco invece di perdere la perdente.
+  bool _addConflictCopy({
     required String noteId,
     required WebDavSide side,
     required String title,
@@ -1650,24 +1890,39 @@ class _MergeRun {
     required int contentUpdatedAt,
     required WebDavWarningCode reason,
   }) {
-    if (hash.isEmpty) return;
+    if (hash.isEmpty) return true;
     // Dedupe O(1): stessa versione perdente da due strade = una copia sola.
-    if (!_copyKeys.add('$noteId\u0000$hash')) return;
-    copies.add(
-      _Copy(noteId, side, title, folderId, hash, contentUpdatedAt, reason),
+    if (!_copyKeys.add('$noteId\u0000$hash')) return true;
+    final copy = _Copy(
+      noteId,
+      side,
+      title,
+      folderId,
+      hash,
+      contentUpdatedAt,
+      reason,
     );
-    if (side == WebDavSide.remote) {
-      if (noteFiles.containsKey(noteId)) {
-        _addNoteDownload(noteId, hash, WebDavDownloadReason.remoteConflictCopy);
-      } else {
-        _warn(
-          WebDavWarningCode.missingRemoteNoteFile,
-          kind: WebDavMergeEntityKind.note,
-          entityId: noteId,
-          path: webDavNoteRemotePath(noteId),
-        );
-      }
+    copies.add(copy);
+    if (side == WebDavSide.remote && !noteFiles.containsKey(noteId)) {
+      copy.contentAvailable = false;
+      _warn(
+        WebDavWarningCode.conflictCopyUnavailable,
+        kind: WebDavMergeEntityKind.note,
+        entityId: noteId,
+        path: webDavNoteRemotePath(noteId),
+      );
+      _warn(
+        WebDavWarningCode.missingRemoteNoteFile,
+        kind: WebDavMergeEntityKind.note,
+        entityId: noteId,
+        path: webDavNoteRemotePath(noteId),
+      );
+      return false;
     }
+    if (side == WebDavSide.remote) {
+      _addNoteDownload(noteId, hash, WebDavDownloadReason.remoteConflictCopy);
+    }
+    return true;
   }
 
   void _mergeNotes() {
@@ -1693,7 +1948,9 @@ class _MergeRun {
           ? (file?.mtimeMillis ?? remote!.contentUpdatedAt)
           : (remote?.contentUpdatedAt ?? 0);
       final remoteSize = externalHash != null
-          ? (file?.sizeBytes ?? remote!.sizeBytes)
+          ? (input.verifiedExternalContentSizes[id] ??
+                file?.sizeBytes ??
+                remote!.sizeBytes)
           : (remote?.sizeBytes ?? 0);
       final remoteSource = externalHash != null
           ? WebDavContentSource.externalFile
@@ -1932,7 +2189,7 @@ class _MergeRun {
           entityId: id,
         );
         if (contentWinner == WebDavSide.local) {
-          _addConflictCopy(
+          final copyAvailable = _addConflictCopy(
             noteId: id,
             side: externalHash != null
                 ? WebDavSide.external
@@ -1943,6 +2200,23 @@ class _MergeRun {
             contentUpdatedAt: remoteCua,
             reason: WebDavWarningCode.contentConflict,
           );
+          if (!copyAvailable) {
+            // Copia impossibile dichiarata = blocco riparabile: non
+            // sovrascrivere il manifest finché il file perdente non
+            // ricompare o l'utente non risolve.
+            noteOutcomes[id] =
+                _NoteOutcome(
+                    l.dto,
+                    l.contentHash,
+                    l.contentUpdatedAt,
+                    l.contentSizeBytes,
+                    WebDavContentSource.local,
+                  )
+                  ..blocked = true
+                  ..keepBase = true
+                  ..manifestOverride = remote;
+            continue;
+          }
         } else {
           _addConflictCopy(
             noteId: id,
@@ -2075,13 +2349,20 @@ class _MergeRun {
             updatedAt: updatedAt,
             deletedAt: tombTime,
           );
-    final outcome = _NoteOutcome(
-      dto,
-      remoteHash.isNotEmpty ? remoteHash : (local?.contentHash ?? ''),
-      _max2(local?.contentUpdatedAt ?? 0, remoteCua),
-      remoteHash.isNotEmpty ? remoteSize : (local?.contentSizeBytes ?? 0),
-      WebDavContentSource.tombstone,
-    )..remoteDrivenDeletion = forcedInfo.side == WebDavSide.remote;
+    final outcome =
+        _NoteOutcome(
+            dto,
+            remoteHash.isNotEmpty ? remoteHash : (local?.contentHash ?? ''),
+            _max2(local?.contentUpdatedAt ?? 0, remoteCua),
+            remoteHash.isNotEmpty ? remoteSize : (local?.contentSizeBytes ?? 0),
+            WebDavContentSource.tombstone,
+          )
+          // Provenienza per discendente (vedi cascata cartelle): pulita
+          // attiva locale forzata = remote-driven anche con tombstone
+          // cartella locale dirty.
+          ..remoteDrivenDeletion =
+              forcedInfo.side == WebDavSide.remote ||
+              (local != null && local.dto.deletedAt == null && !local.dirty);
     noteOutcomes[id] = outcome;
 
     final wasActive =
@@ -2256,7 +2537,7 @@ class _MergeRun {
     noteOutcomes[id] = outcome;
     final activeHash = tombIsLocal ? remoteHash : l.contentHash;
     if (base == null || activeHash != base.contentHash) {
-      _addConflictCopy(
+      final copyAvailable = _addConflictCopy(
         noteId: id,
         side: tombIsLocal
             ? (remoteSource == WebDavContentSource.externalFile
@@ -2269,6 +2550,12 @@ class _MergeRun {
         contentUpdatedAt: tombIsLocal ? remoteCua : l.contentUpdatedAt,
         reason: WebDavWarningCode.deleteVsEdit,
       );
+      if (!copyAvailable && tombIsLocal) {
+        outcome
+          ..blocked = true
+          ..keepBase = true
+          ..manifestOverride = remote;
+      }
     }
   }
 
@@ -2276,25 +2563,139 @@ class _MergeRun {
 
   AttachmentChangeDto _attachmentDto(
     AttachmentChangeDto t, {
+    String? name,
     String? folderId,
     bool clearFolder = false,
+    String? kind,
+    String? mime,
+    int? sizeBytes,
+    String? sha256,
     int? updatedAt,
     int? deletedAt,
     bool clearDeleted = false,
   }) => AttachmentChangeDto(
     id: t.id,
-    name: t.name,
+    name: name ?? t.name,
     folderId: clearFolder ? null : (folderId ?? t.folderId),
-    kind: t.kind,
-    mime: t.mime,
-    sizeBytes: t.sizeBytes,
-    sha256: t.sha256,
+    kind: kind ?? t.kind,
+    mime: mime ?? t.mime,
+    sizeBytes: sizeBytes ?? t.sizeBytes,
+    sha256: sha256 ?? t.sha256,
     isFavorite: t.isFavorite,
     isPinned: t.isPinned,
     createdAt: t.createdAt,
     updatedAt: updatedAt ?? t.updatedAt,
     deletedAt: clearDeleted ? null : (deletedAt ?? t.deletedAt),
   );
+
+  static String? _extensionForMime(String mime) => switch (mime) {
+    'application/pdf' => 'pdf',
+    'image/jpeg' => 'jpg',
+    'image/png' => 'png',
+    'image/webp' => 'webp',
+    'image/gif' => 'gif',
+    _ => null,
+  };
+
+  /// Path upload allegato: esistente solo se estensione coerente col mime
+  /// finale; mime cambiato = null, l'integratore deriva la nuova
+  /// destinazione dall'allowlist (mai riusare il path con estensione
+  /// vecchia).
+  String? _attachmentUploadPath(
+    String id,
+    String mime,
+    WebDavRemoteFile? file,
+  ) {
+    if (file == null) return null;
+    final ext = _extensionForMime(mime);
+    if (ext == null) return null;
+    return file.path == 'attachments/$id.$ext' ? file.path : null;
+  }
+
+  /// Copia preservazione blob perdente. Ritorna false se impossibile
+  /// (file remoto assente): dichiarata `contentAvailable=false`.
+  bool _addAttachmentCopy({
+    required String attachmentId,
+    required WebDavSide side,
+    required AttachmentChangeDto template,
+    required String sha256,
+    required int sizeBytes,
+    required WebDavWarningCode reason,
+    bool forceRoot = false,
+  }) {
+    if (sha256.isEmpty) return true;
+    if (!_attachmentCopyKeys.add('$attachmentId\u0000$sha256')) return true;
+    final folderId =
+        !forceRoot &&
+            template.folderId != null &&
+            folderOutcomes[template.folderId]?.dto.deletedAt == null
+        ? template.folderId
+        : null;
+    var available = true;
+    if (side == WebDavSide.remote) {
+      final file = _primaryAttachmentFile(attachmentId);
+      if (file == null) {
+        available = false;
+        _warn(
+          WebDavWarningCode.conflictCopyUnavailable,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: attachmentId,
+        );
+        _warn(
+          WebDavWarningCode.missingRemoteAttachmentFile,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: attachmentId,
+        );
+      } else {
+        downloads.add(
+          WebDavDownload(
+            kind: WebDavMergeEntityKind.attachment,
+            entityId: attachmentId,
+            path: file.path,
+            expectedSha256: sha256,
+            reason: WebDavDownloadReason.remoteConflictCopy,
+          ),
+        );
+      }
+    }
+    attachmentCopies.add(
+      WebDavAttachmentConflictCopy(
+        attachmentId: attachmentId,
+        loserSide: side,
+        name: template.name,
+        folderId: folderId,
+        kind: template.kind,
+        mime: template.mime,
+        sha256: sha256,
+        sizeBytes: sizeBytes,
+        reason: reason,
+        contentAvailable: available,
+      ),
+    );
+    return available;
+  }
+
+  void _addAttachmentUpload(
+    String id,
+    String mime,
+    WebDavRemoteFile? file,
+    String sha256,
+    int sizeBytes,
+    WebDavUploadReason reason,
+  ) {
+    // Mai sovrascrivere un blob sospetto esterno non verificato.
+    if (attachmentExternalSuspected.contains(id)) return;
+    uploads.add(
+      WebDavUpload(
+        kind: WebDavMergeEntityKind.attachment,
+        entityId: id,
+        path: _attachmentUploadPath(id, mime, file),
+        sha256: sha256,
+        sizeBytes: sizeBytes,
+        reason: reason,
+      ),
+    );
+  }
 
   void _mergeAttachments() {
     final ids = <String>{
@@ -2308,23 +2709,16 @@ class _MergeRun {
       final base = input.base.attachments[id];
       final forcedInfo = forcedAttachments[id];
       final file = _primaryAttachmentFile(id);
-
-      // Modifica esterna sospetta del blob: size incoerente col manifest.
-      // Non si sovrascrive in silenzio un blob ignoto né lo si applica:
-      // segnalazione e fingerprint base non aggiornato (ri-avvisa).
-      if (remote != null &&
-          remote.dto.deletedAt == null &&
-          file != null &&
-          file.sizeBytes != null &&
-          file.sizeBytes != remote.dto.sizeBytes) {
-        attachmentExternalSuspected.add(id);
-        _warn(
-          WebDavWarningCode.externalAttachmentModifiedSuspected,
-          kind: WebDavMergeEntityKind.attachment,
-          entityId: id,
-          path: file.path,
-        );
-      }
+      final externalHash = attachmentExternalVerified[id];
+      final remoteBlobSha = externalHash ?? remote?.dto.sha256 ?? '';
+      final remoteBlobSize = externalHash != null
+          ? (input.verifiedExternalContentSizes[id] ??
+                file?.sizeBytes ??
+                remote!.dto.sizeBytes)
+          : (remote?.dto.sizeBytes ?? 0);
+      final remoteBlobSide = externalHash != null
+          ? WebDavSide.external
+          : WebDavSide.remote;
 
       if (forcedInfo != null) {
         final folderOutcome = folderOutcomes[forcedInfo.folderId];
@@ -2359,10 +2753,13 @@ class _MergeRun {
                 updatedAt: tombTime,
                 deletedAt: tombTime,
               );
-        // Nessuna copia di conflitto per gli allegati (semantica DAO
-        // esistente): il blob locale resta nello store finché referenziato.
         attachmentOutcomes[id] = _AttachmentOutcome(dto)
-          ..remoteDrivenDeletion = forcedInfo.side == WebDavSide.remote;
+          // Provenienza per discendente: pulito attivo locale forzato =
+          // remote-driven per la guardia anche con tombstone cartella
+          // locale dirty.
+          ..remoteDrivenDeletion =
+              forcedInfo.side == WebDavSide.remote ||
+              (local != null && local.dto.deletedAt == null && !local.dirty);
         final wasActive =
             (local != null && local.dto.deletedAt == null) ||
             (remote != null && remote.dto.deletedAt == null) ||
@@ -2380,6 +2777,58 @@ class _MergeRun {
             WebDavWarningCode.cascadeForcedTombstone,
             kind: WebDavMergeEntityKind.attachment,
             entityId: id,
+          );
+        }
+        // Blob dirty/divergente preservato come copia in radice: la
+        // cascata non deve far sparire un blob mai sincronizzato.
+        if (local != null &&
+            local.dto.deletedAt == null &&
+            local.dirty &&
+            (base == null || local.dto.sha256 != base.sha256)) {
+          if (local.hasLocalBlob) {
+            _addAttachmentCopy(
+              attachmentId: id,
+              side: WebDavSide.local,
+              template: local.dto,
+              sha256: local.dto.sha256,
+              sizeBytes: local.dto.sizeBytes,
+              reason: WebDavWarningCode.cascadeForcedTombstone,
+              forceRoot: true,
+            );
+          } else {
+            _warn(
+              WebDavWarningCode.conflictCopyUnavailable,
+              kind: WebDavMergeEntityKind.attachment,
+              entityId: id,
+            );
+            attachmentCopies.add(
+              WebDavAttachmentConflictCopy(
+                attachmentId: id,
+                loserSide: WebDavSide.local,
+                name: local.dto.name,
+                folderId: null,
+                kind: local.dto.kind,
+                mime: local.dto.mime,
+                sha256: local.dto.sha256,
+                sizeBytes: local.dto.sizeBytes,
+                reason: WebDavWarningCode.cascadeForcedTombstone,
+                contentAvailable: false,
+              ),
+            );
+            _attachmentCopyKeys.add('$id\u0000${local.dto.sha256}');
+          }
+        }
+        if (remote != null &&
+            remote.dto.deletedAt == null &&
+            (base == null || remoteBlobSha != base.sha256)) {
+          _addAttachmentCopy(
+            attachmentId: id,
+            side: remoteBlobSide,
+            template: remote.dto,
+            sha256: remoteBlobSha,
+            sizeBytes: remoteBlobSize,
+            reason: WebDavWarningCode.cascadeForcedTombstone,
+            forceRoot: true,
           );
         }
         continue;
@@ -2404,8 +2853,6 @@ class _MergeRun {
         } else if (l.dto.deletedAt != null) {
           attachmentOutcomes[id] = _AttachmentOutcome(l.dto);
         } else if (!l.hasLocalBlob) {
-          // Metadati nel manifest solo a blob presente (§3): pending,
-          // fuori dal manifest risultante, non blocca il resto.
           attachmentOutcomes[id] = _AttachmentOutcome(l.dto)
             ..pendingBlob = true
             ..keepBase = true
@@ -2424,17 +2871,15 @@ class _MergeRun {
               input.base.files[file.path] != null &&
               !file.fingerprint.differsFrom(input.base.files[file.path]!);
           if (!knownFile) {
-            uploads.add(
-              WebDavUpload(
-                kind: WebDavMergeEntityKind.attachment,
-                entityId: id,
-                path: file?.path,
-                sha256: l.dto.sha256,
-                sizeBytes: l.dto.sizeBytes,
-                reason: file == null
-                    ? WebDavUploadReason.restoreMissingRemoteFile
-                    : WebDavUploadReason.localAttachment,
-              ),
+            _addAttachmentUpload(
+              id,
+              l.dto.mime,
+              file,
+              l.dto.sha256,
+              l.dto.sizeBytes,
+              file == null
+                  ? WebDavUploadReason.restoreMissingRemoteFile
+                  : WebDavUploadReason.localAttachment,
             );
           }
         }
@@ -2443,9 +2888,12 @@ class _MergeRun {
 
       if (local == null) {
         final r = remote.dto;
-        final outcome = _AttachmentOutcome(r);
+        final finalDto = externalHash != null && r.deletedAt == null
+            ? _attachmentDto(r, sha256: externalHash, sizeBytes: remoteBlobSize)
+            : r;
+        final outcome = _AttachmentOutcome(finalDto);
         attachmentOutcomes[id] = outcome;
-        if (r.deletedAt == null) {
+        if (r.deletedAt == null && externalHash == null) {
           if (file == null) {
             outcome.blobMissing = true;
             _warn(
@@ -2453,7 +2901,7 @@ class _MergeRun {
               kind: WebDavMergeEntityKind.attachment,
               entityId: id,
             );
-          } else {
+          } else if (!attachmentExternalSuspected.contains(id)) {
             downloads.add(
               WebDavDownload(
                 kind: WebDavMergeEntityKind.attachment,
@@ -2463,6 +2911,8 @@ class _MergeRun {
                 reason: WebDavDownloadReason.remoteAttachment,
               ),
             );
+          } else {
+            outcome.blobMissing = true;
           }
         }
         continue;
@@ -2470,10 +2920,29 @@ class _MergeRun {
 
       final l = local;
       final r = remote.dto;
-      final lFp = webDavAttachmentMetadataFingerprint(l.dto);
-      final rFp = webDavAttachmentMetadataFingerprint(r);
-      final lDiv = base == null || lFp != base.metadataFingerprint;
-      final rDiv = base == null || rFp != base.metadataFingerprint;
+      // Divergenza blob separata dai metadati (pin/nome/cartella).
+      final lMetaFp = webDavAttachmentMetaFingerprint(l.dto);
+      final rMetaFp = webDavAttachmentMetaFingerprint(r);
+      final baseMetaFp = (base != null && base.metaFingerprint.isNotEmpty)
+          ? base.metaFingerprint
+          : null;
+      final lFullDiv =
+          base == null ||
+          webDavAttachmentMetadataFingerprint(l.dto) !=
+              base.metadataFingerprint;
+      final rFullDiv =
+          base == null ||
+          webDavAttachmentMetadataFingerprint(r) != base.metadataFingerprint;
+      final lMetaDiv =
+          base == null ||
+          (baseMetaFp != null ? lMetaFp != baseMetaFp : lFullDiv);
+      final rMetaDiv =
+          base == null ||
+          (baseMetaFp != null ? rMetaFp != baseMetaFp : rFullDiv);
+      final lBlobDiv = base == null || l.dto.sha256 != base.sha256;
+      final rBlobDiv = base == null || remoteBlobSha != base.sha256;
+      final lDiv = lMetaDiv || lBlobDiv;
+      final rDiv = rMetaDiv || rBlobDiv;
 
       if (l.dto.deletedAt != null && r.deletedAt != null) {
         attachmentOutcomes[id] = _AttachmentOutcome(
@@ -2508,107 +2977,219 @@ class _MergeRun {
           );
         }
         if (!activeWins) {
-          attachmentOutcomes[id] = _AttachmentOutcome(
+          final outcome = _AttachmentOutcome(
             _attachmentDto(
               tombIsLocal ? r : l.dto,
               updatedAt: _max2(l.dto.updatedAt, r.updatedAt),
               deletedAt: tombTime,
             ),
           )..remoteDrivenDeletion = !tombIsLocal;
+          attachmentOutcomes[id] = outcome;
+          // Blob attivo perdente divergente: preservato, non scartato.
+          final activeBlobDiv = tombIsLocal ? rBlobDiv : lBlobDiv;
+          if (activeBlobDiv) {
+            final available = _addAttachmentCopy(
+              attachmentId: id,
+              side: tombIsLocal ? remoteBlobSide : WebDavSide.local,
+              template: tombIsLocal ? r : l.dto,
+              sha256: tombIsLocal ? remoteBlobSha : l.dto.sha256,
+              sizeBytes: tombIsLocal ? remoteBlobSize : l.dto.sizeBytes,
+              reason: WebDavWarningCode.deleteVsEdit,
+            );
+            if (!available && tombIsLocal) {
+              outcome
+                ..blocked = true
+                ..keepBase = true
+                ..manifestOverride = remote;
+            }
+          }
           continue;
         }
-        // Attivo vincente: ricade nel ramo entrambi-attivi sotto con il
-        // tombstone azzerato.
+        // Attivo risorto: finale dal lato attivo, trasferimenti blob.
+        final finalDto = tombIsLocal
+            ? _attachmentDto(
+                r,
+                clearDeleted: true,
+                sha256: remoteBlobSha,
+                sizeBytes: remoteBlobSize,
+              )
+            : _attachmentDto(l.dto, clearDeleted: true);
+        final outcome = _AttachmentOutcome(finalDto);
+        attachmentOutcomes[id] = outcome;
+        _attachmentTransfers(
+          id,
+          l,
+          remote,
+          finalDto,
+          file,
+          externalHash,
+          blobWinnerIsLocal: !tombIsLocal,
+          outcome: outcome,
+        );
+        continue;
       }
 
-      // Entrambi attivi (o attivo risorto contro tombstone).
-      final lActive = _attachmentDto(l.dto, clearDeleted: true);
-      final rActive = _attachmentDto(r, clearDeleted: true);
-      AttachmentChangeDto winner;
-      var winnerIsLocal = false;
-      if (lFp == rFp) {
-        winner = l.dto.updatedAt >= r.updatedAt ? lActive : rActive;
-        winnerIsLocal = winner == lActive;
-      } else if (lDiv && !rDiv) {
-        winner = lActive;
-        winnerIsLocal = true;
-      } else if (rDiv && !lDiv) {
-        winner = rActive;
+      // Entrambi attivi: blob e metadati si fondono indipendentemente.
+      WebDavSide blobWinner;
+      var blobConflict = false;
+      if (l.dto.sha256 == remoteBlobSha) {
+        blobWinner = remoteBlobSide;
+      } else if (lBlobDiv && !rBlobDiv) {
+        blobWinner = WebDavSide.local;
+      } else if (rBlobDiv && !lBlobDiv) {
+        blobWinner = remoteBlobSide;
       } else {
-        winnerIsLocal = l.dto.updatedAt != r.updatedAt
-            ? l.dto.updatedAt > r.updatedAt
-            : lFp.compareTo(rFp) > 0;
-        winner = winnerIsLocal ? lActive : rActive;
+        blobConflict = true;
+        final remoteTime = externalHash != null
+            ? (file?.mtimeMillis ?? r.updatedAt)
+            : r.updatedAt;
+        if (l.dto.updatedAt != remoteTime) {
+          blobWinner = l.dto.updatedAt > remoteTime
+              ? WebDavSide.local
+              : remoteBlobSide;
+        } else {
+          blobWinner = l.dto.sha256.compareTo(remoteBlobSha) > 0
+              ? WebDavSide.local
+              : remoteBlobSide;
+        }
+      }
+      if (blobConflict) {
+        _warn(
+          WebDavWarningCode.attachmentBlobConflict,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: id,
+        );
+        final available = blobWinner == WebDavSide.local
+            ? _addAttachmentCopy(
+                attachmentId: id,
+                side: remoteBlobSide,
+                template: r,
+                sha256: remoteBlobSha,
+                sizeBytes: remoteBlobSize,
+                reason: WebDavWarningCode.attachmentBlobConflict,
+              )
+            : _addAttachmentCopy(
+                attachmentId: id,
+                side: WebDavSide.local,
+                template: l.dto,
+                sha256: l.dto.sha256,
+                sizeBytes: l.dto.sizeBytes,
+                reason: WebDavWarningCode.attachmentBlobConflict,
+              );
+        if (!available && blobWinner == WebDavSide.local) {
+          // Copia impossibile = blocco: manifest invariato, niente
+          // sovrascrittura del blob perdente non preservato.
+          attachmentOutcomes[id] = _AttachmentOutcome(l.dto)
+            ..blocked = true
+            ..keepBase = true
+            ..manifestOverride = remote;
+          continue;
+        }
+      }
+
+      AttachmentChangeDto metaWinner;
+      if (lMetaFp == rMetaFp) {
+        metaWinner = l.dto.updatedAt >= r.updatedAt ? l.dto : r;
+      } else if (lMetaDiv && !rMetaDiv) {
+        metaWinner = l.dto;
+      } else if (rMetaDiv && !lMetaDiv) {
+        metaWinner = r;
+      } else {
+        metaWinner = l.dto.updatedAt != r.updatedAt
+            ? (l.dto.updatedAt > r.updatedAt ? l.dto : r)
+            : (lMetaFp.compareTo(rMetaFp) > 0 ? l.dto : r);
         _warn(
           WebDavWarningCode.metadataConflict,
           kind: WebDavMergeEntityKind.attachment,
           entityId: id,
         );
-        if (l.dto.sha256 != r.sha256) {
-          _warn(
-            WebDavWarningCode.attachmentConflictLoserDiscarded,
-            kind: WebDavMergeEntityKind.attachment,
-            entityId: id,
-          );
-        }
       }
+
+      final blobTemplate = blobWinner == WebDavSide.local ? l.dto : r;
       final finalDto = _attachmentDto(
-        winner,
+        metaWinner,
+        kind: blobTemplate.kind,
+        mime: blobTemplate.mime,
+        sizeBytes: blobWinner == WebDavSide.local
+            ? l.dto.sizeBytes
+            : remoteBlobSize,
+        sha256: blobWinner == WebDavSide.local ? l.dto.sha256 : remoteBlobSha,
         updatedAt: _max2(l.dto.updatedAt, r.updatedAt),
         clearDeleted: true,
       );
       final outcome = _AttachmentOutcome(finalDto);
       attachmentOutcomes[id] = outcome;
+      _attachmentTransfers(
+        id,
+        l,
+        remote,
+        finalDto,
+        file,
+        externalHash,
+        blobWinnerIsLocal: blobWinner == WebDavSide.local,
+        outcome: outcome,
+      );
+    }
+  }
 
-      final localBlobOk = l.hasLocalBlob && l.dto.sha256 == finalDto.sha256;
-      if (winnerIsLocal && finalDto.sha256 != r.sha256 && !localBlobOk) {
-        // Blob vincente non presente localmente: manifest invariato per
-        // questo allegato (successo parziale §3), resta dirty/pending.
-        outcome
-          ..pendingBlob = true
-          ..keepBase = true
-          ..manifestOverride = remote;
-        _warn(
-          WebDavWarningCode.attachmentPendingBlob,
+  void _attachmentTransfers(
+    String id,
+    WebDavLocalAttachment l,
+    WebDavRemoteAttachment remote,
+    AttachmentChangeDto finalDto,
+    WebDavRemoteFile? file,
+    String? externalHash, {
+    required bool blobWinnerIsLocal,
+    required _AttachmentOutcome outcome,
+  }) {
+    final localBlobOk = l.hasLocalBlob && l.dto.sha256 == finalDto.sha256;
+    if (blobWinnerIsLocal &&
+        finalDto.sha256 != remote.dto.sha256 &&
+        !localBlobOk) {
+      outcome
+        ..pendingBlob = true
+        ..keepBase = true
+        ..manifestOverride = remote;
+      _warn(
+        WebDavWarningCode.attachmentPendingBlob,
+        kind: WebDavMergeEntityKind.attachment,
+        entityId: id,
+      );
+      return;
+    }
+    if (localBlobOk) {
+      if (file == null ||
+          finalDto.sha256 != remote.dto.sha256 ||
+          externalHash != null) {
+        _addAttachmentUpload(
+          id,
+          finalDto.mime,
+          file,
+          finalDto.sha256,
+          finalDto.sizeBytes,
+          file == null
+              ? WebDavUploadReason.restoreMissingRemoteFile
+              : WebDavUploadReason.localAttachment,
+        );
+      }
+    } else if (externalHash != null && finalDto.sha256 == externalHash) {
+      // Byte già in cache dal pre-pass di verifica.
+      outcome.blobMissing = false;
+    } else if (file != null &&
+        finalDto.sha256 == remote.dto.sha256 &&
+        !attachmentExternalSuspected.contains(id)) {
+      downloads.add(
+        WebDavDownload(
           kind: WebDavMergeEntityKind.attachment,
           entityId: id,
-        );
-        continue;
-      }
-      if (localBlobOk) {
-        if (file == null || finalDto.sha256 != r.sha256) {
-          if (!attachmentExternalSuspected.contains(id) ||
-              finalDto.sha256 != r.sha256) {
-            uploads.add(
-              WebDavUpload(
-                kind: WebDavMergeEntityKind.attachment,
-                entityId: id,
-                path: file?.path,
-                sha256: finalDto.sha256,
-                sizeBytes: finalDto.sizeBytes,
-                reason: file == null
-                    ? WebDavUploadReason.restoreMissingRemoteFile
-                    : WebDavUploadReason.localAttachment,
-              ),
-            );
-          }
-        }
-      } else if (file != null && finalDto.sha256 == r.sha256) {
-        if (!attachmentExternalSuspected.contains(id)) {
-          downloads.add(
-            WebDavDownload(
-              kind: WebDavMergeEntityKind.attachment,
-              entityId: id,
-              path: file.path,
-              expectedSha256: finalDto.sha256,
-              reason: WebDavDownloadReason.remoteAttachment,
-            ),
-          );
-        } else {
-          outcome.blobMissing = true;
-        }
-      } else {
-        outcome.blobMissing = true;
+          path: file.path,
+          expectedSha256: finalDto.sha256,
+          reason: WebDavDownloadReason.remoteAttachment,
+        ),
+      );
+    } else {
+      outcome.blobMissing = true;
+      if (file == null) {
         _warn(
           WebDavWarningCode.missingRemoteAttachmentFile,
           kind: WebDavMergeEntityKind.attachment,
@@ -2619,6 +3200,12 @@ class _MergeRun {
   }
 
   // --- Salvataggio in radice ----------------------------------------------
+
+  /// Timestamp rescue monotono: mai sotto l'orologio locale né sotto il
+  /// massimo timestamp remoto visto +1 (guardia skew §7), così il
+  /// salvataggio in radice vince LWW su ogni dispositivo.
+  int _rescueTimestamp(int dtoUpdatedAt) =>
+      _max3(input.nowMillis, dtoUpdatedAt, maxRemoteTimestampSeen + 1);
 
   Set<String> get _activeFolderIds => {
     for (final e in folderOutcomes.entries)
@@ -2639,7 +3226,7 @@ class _MergeRun {
         outcome.dto = _folderDto(
           outcome.dto,
           clearParent: true,
-          updatedAt: _max2(input.nowMillis, outcome.dto.updatedAt),
+          updatedAt: _rescueTimestamp(outcome.dto.updatedAt),
         );
         rescued.add(
           WebDavRescuedToRoot(
@@ -2688,7 +3275,8 @@ class _MergeRun {
       // Percorri un ciclo e spezzalo all'id minore (deterministico).
       var current = inCycle.first;
       final cycle = <String>[];
-      while (inCycle.contains(current) && !cycle.contains(current)) {
+      final cycleSet = <String>{};
+      while (inCycle.contains(current) && cycleSet.add(current)) {
         cycle.add(current);
         current = parentOf[current]!;
       }
@@ -2699,7 +3287,7 @@ class _MergeRun {
       outcome.dto = _folderDto(
         outcome.dto,
         clearParent: true,
-        updatedAt: _max2(input.nowMillis, outcome.dto.updatedAt),
+        updatedAt: _rescueTimestamp(outcome.dto.updatedAt),
       );
       rescued.add(
         WebDavRescuedToRoot(
@@ -2732,7 +3320,7 @@ class _MergeRun {
         outcome.dto = _noteDto(
           outcome.dto,
           clearFolder: true,
-          updatedAt: _max2(input.nowMillis, outcome.dto.updatedAt),
+          updatedAt: _rescueTimestamp(outcome.dto.updatedAt),
         );
         final override = outcome.manifestOverride;
         if (override != null && override.dto.folderId == folderId) {
@@ -2768,7 +3356,7 @@ class _MergeRun {
         outcome.dto = _attachmentDto(
           outcome.dto,
           clearFolder: true,
-          updatedAt: _max2(input.nowMillis, outcome.dto.updatedAt),
+          updatedAt: _rescueTimestamp(outcome.dto.updatedAt),
         );
         final override = outcome.manifestOverride;
         if (override != null && override.dto.folderId == folderId) {
@@ -2794,6 +3382,280 @@ class _MergeRun {
     for (final copy in copies) {
       if (copy.folderId != null && !active.contains(copy.folderId)) {
         copy.folderId = null;
+      }
+    }
+  }
+
+  // --- Sanitizzazione manifest risultante -----------------------------------
+  //
+  // Il manifest risultante deve superare il validatore reale
+  // (webdav_manifest.dart): riferimenti dangling azzerati anche sui
+  // tombstone, cicli parent spezzati anche tra tombstone,
+  // deletedAt >= createdAt, testo senza controlli/bidi, kind/mime
+  // coerenti. Id/hash restano responsabilità di input validati (UUID e
+  // sha256 veri): il planner non inventa identità.
+
+  static String _sanitizeText(String value, int maxRunes) {
+    final out = StringBuffer();
+    var count = 0;
+    for (final rune in value.runes) {
+      if (count >= maxRunes) break;
+      if ((rune < 0x20 && rune != 0x09 && rune != 0x0a) ||
+          rune == 0x7f ||
+          (rune >= 0x202a && rune <= 0x202e) ||
+          (rune >= 0x2066 && rune <= 0x2069) ||
+          rune == 0x200e ||
+          rune == 0x200f ||
+          rune == 0xfeff) {
+        continue;
+      }
+      out.writeCharCode(rune);
+      count++;
+    }
+    return out.toString();
+  }
+
+  void _sanitizeOutcomes() {
+    for (final o in folderOutcomes.values) {
+      var dto = o.dto;
+      final name = _sanitizeText(dto.name, 1000);
+      if (name != dto.name) {
+        dto = FolderChangeDto(
+          id: dto.id,
+          name: name,
+          parentId: dto.parentId,
+          updatedAt: dto.updatedAt < 0 ? 0 : dto.updatedAt,
+          deletedAt: dto.deletedAt != null && dto.deletedAt! < 0
+              ? 0
+              : dto.deletedAt,
+        );
+        _warn(
+          WebDavWarningCode.sanitizedForManifest,
+          kind: WebDavMergeEntityKind.folder,
+          entityId: dto.id,
+        );
+      }
+      if (dto.parentId != null &&
+          (dto.parentId == dto.id ||
+              !folderOutcomes.containsKey(dto.parentId))) {
+        dto = _folderDto(dto, clearParent: true);
+        _warn(
+          WebDavWarningCode.sanitizedForManifest,
+          kind: WebDavMergeEntityKind.folder,
+          entityId: dto.id,
+        );
+      }
+      o.dto = dto;
+      if (dto.deletedAt == null &&
+          (input.base.folders[dto.id]?.deleted ?? false)) {
+        _warn(
+          WebDavWarningCode.resurrectedFromTombstone,
+          kind: WebDavMergeEntityKind.folder,
+          entityId: dto.id,
+        );
+      }
+    }
+    // Cicli parent residui (tombstone inclusi): il validatore li rifiuta
+    // tutti. Eliminazione topologica O(n), spezza l'id minore per ciclo.
+    final parentOf = <String, String>{
+      for (final e in folderOutcomes.entries)
+        if (e.value.dto.parentId != null) e.key: e.value.dto.parentId!,
+    };
+    final indegree = <String, int>{for (final id in parentOf.keys) id: 0};
+    for (final parent in parentOf.values) {
+      if (indegree.containsKey(parent)) {
+        indegree[parent] = indegree[parent]! + 1;
+      }
+    }
+    final queue = <String>[
+      for (final e in indegree.entries)
+        if (e.value == 0) e.key,
+    ];
+    final removed = <String>{};
+    for (var i = 0; i < queue.length; i++) {
+      if (!removed.add(queue[i])) continue;
+      final parent = parentOf[queue[i]];
+      if (parent != null && indegree.containsKey(parent)) {
+        indegree[parent] = indegree[parent]! - 1;
+        if (indegree[parent] == 0) queue.add(parent);
+      }
+    }
+    final inCycle = parentOf.keys.where((id) => !removed.contains(id)).toSet();
+    while (inCycle.isNotEmpty) {
+      var current = inCycle.first;
+      final cycle = <String>[];
+      final cycleSet = <String>{};
+      while (inCycle.contains(current) && cycleSet.add(current)) {
+        cycle.add(current);
+        current = parentOf[current]!;
+      }
+      cycle.sort();
+      final breakId = cycle.first;
+      final outcome = folderOutcomes[breakId]!;
+      outcome.dto = _folderDto(outcome.dto, clearParent: true);
+      _warn(
+        WebDavWarningCode.sanitizedForManifest,
+        kind: WebDavMergeEntityKind.folder,
+        entityId: breakId,
+      );
+      inCycle.removeAll(cycle);
+    }
+
+    for (final o in noteOutcomes.values) {
+      var dto = o.dto;
+      final title = _sanitizeText(dto.title, 10000);
+      final order = dto.orderIndex < 0
+          ? 0
+          : (dto.orderIndex > 0x7fffffff ? 0x7fffffff : dto.orderIndex);
+      var deletedAt = dto.deletedAt;
+      if (deletedAt != null && deletedAt < dto.createdAt) {
+        deletedAt = dto.createdAt;
+      }
+      final clearFolder =
+          dto.folderId != null && !folderOutcomes.containsKey(dto.folderId);
+      if (title != dto.title ||
+          order != dto.orderIndex ||
+          deletedAt != dto.deletedAt ||
+          clearFolder ||
+          dto.updatedAt < 0 ||
+          dto.createdAt < 0) {
+        dto = NoteChangeDto(
+          id: dto.id,
+          title: title,
+          content: dto.content,
+          folderId: clearFolder ? null : dto.folderId,
+          isFavorite: dto.isFavorite,
+          isPinned: dto.isPinned,
+          orderIndex: order,
+          createdAt: dto.createdAt < 0 ? 0 : dto.createdAt,
+          updatedAt: _max2(
+            dto.updatedAt < 0 ? 0 : dto.updatedAt,
+            deletedAt ?? 0,
+          ),
+          deletedAt: deletedAt,
+        );
+        _warn(
+          WebDavWarningCode.sanitizedForManifest,
+          kind: WebDavMergeEntityKind.note,
+          entityId: dto.id,
+        );
+      }
+      o.dto = dto;
+      if (o.contentUpdatedAt < 0) o.contentUpdatedAt = 0;
+      if (o.sizeBytes < 0) o.sizeBytes = 0;
+      final override = o.manifestOverride;
+      if (override != null &&
+          override.dto.folderId != null &&
+          !folderOutcomes.containsKey(override.dto.folderId)) {
+        o.manifestOverride = WebDavRemoteNote(
+          dto: _noteDto(override.dto, clearFolder: true),
+          contentUpdatedAt: override.contentUpdatedAt,
+          sha256: override.sha256,
+          sizeBytes: override.sizeBytes,
+        );
+      }
+      if (dto.deletedAt == null &&
+          (input.base.notes[dto.id]?.deleted ?? false)) {
+        _warn(
+          WebDavWarningCode.resurrectedFromTombstone,
+          kind: WebDavMergeEntityKind.note,
+          entityId: dto.id,
+        );
+      }
+    }
+
+    for (final o in attachmentOutcomes.values) {
+      var dto = o.dto;
+      final name = _sanitizeText(
+        dto.name,
+        512,
+      ).replaceAll('/', '-').replaceAll(r'\', '-');
+      var kind = dto.kind;
+      var mime = dto.mime;
+      final ext = _extensionForMime(mime);
+      if (ext != null) {
+        kind = mime == 'application/pdf' ? 'pdf' : 'image';
+      } else if (dto.deletedAt != null) {
+        kind = 'pdf';
+        mime = 'application/pdf';
+      }
+      var deletedAt = dto.deletedAt;
+      if (deletedAt != null && deletedAt < dto.createdAt) {
+        deletedAt = dto.createdAt;
+      }
+      final clearFolder =
+          dto.folderId != null && !folderOutcomes.containsKey(dto.folderId);
+      if (name != dto.name ||
+          kind != dto.kind ||
+          mime != dto.mime ||
+          deletedAt != dto.deletedAt ||
+          clearFolder ||
+          dto.updatedAt < 0 ||
+          dto.createdAt < 0 ||
+          dto.sizeBytes < 0) {
+        dto = AttachmentChangeDto(
+          id: dto.id,
+          name: name,
+          folderId: clearFolder ? null : dto.folderId,
+          kind: kind,
+          mime: mime,
+          sizeBytes: dto.sizeBytes < 0 ? 0 : dto.sizeBytes,
+          sha256: dto.sha256,
+          isFavorite: dto.isFavorite,
+          isPinned: dto.isPinned,
+          createdAt: dto.createdAt < 0 ? 0 : dto.createdAt,
+          updatedAt: _max2(
+            dto.updatedAt < 0 ? 0 : dto.updatedAt,
+            deletedAt ?? 0,
+          ),
+          deletedAt: deletedAt,
+        );
+        _warn(
+          WebDavWarningCode.sanitizedForManifest,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: dto.id,
+        );
+      }
+      o.dto = dto;
+      // Attivo non rappresentabile nel manifest (mime fuori allowlist o
+      // size 0): pending fuori manifest / voce precedente conservata,
+      // mai un manifest che il validatore rifiuta.
+      if (dto.deletedAt == null &&
+          (_extensionForMime(dto.mime) == null || dto.sizeBytes == 0) &&
+          !o.pendingBlob &&
+          !o.blocked) {
+        o
+          ..pendingBlob = true
+          ..keepBase = true;
+        if (o.manifestOverride == null) {
+          final remote = remoteAttachments[dto.id];
+          if (remote != null) {
+            o.manifestOverride = remote;
+          } else {
+            o.omitFromManifest = true;
+          }
+        }
+        _warn(
+          WebDavWarningCode.attachmentPendingBlob,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: dto.id,
+        );
+      }
+      final override = o.manifestOverride;
+      if (override != null &&
+          override.dto.folderId != null &&
+          !folderOutcomes.containsKey(override.dto.folderId)) {
+        o.manifestOverride = WebDavRemoteAttachment(
+          dto: _attachmentDto(override.dto, clearFolder: true),
+        );
+      }
+      if (dto.deletedAt == null &&
+          (input.base.attachments[dto.id]?.deleted ?? false)) {
+        _warn(
+          WebDavWarningCode.resurrectedFromTombstone,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: dto.id,
+        );
       }
     }
   }
@@ -2858,13 +3720,16 @@ class _MergeRun {
         snapshot: remote,
       );
     }
-    // Entrambi divergenti: versione maggiore, poi updatedAt, poi deviceId.
+    // Entrambi divergenti: versione maggiore, poi updatedAt, poi
+    // deviceId, poi dataHash (deterministico anche a parita totale).
     _warn(WebDavWarningCode.orderingConflict);
     final localWins = local.version != remote.version
         ? local.version > remote.version
         : (local.updatedAt != remote.updatedAt
               ? local.updatedAt > remote.updatedAt
-              : local.deviceId.compareTo(remote.deviceId) > 0);
+              : (local.deviceId != remote.deviceId
+                    ? local.deviceId.compareTo(remote.deviceId) > 0
+                    : local.dataHash.compareTo(remote.dataHash) > 0));
     if (localWins) {
       return WebDavOrderingDecision(
         kind: WebDavOrderingDecisionKind.uploadLocal,
@@ -2886,22 +3751,44 @@ class _MergeRun {
   // --- Assemblaggio ---------------------------------------------------------
 
   WebDavMergePlan _assemble(WebDavOrderingDecision ordering) {
-    // Manifest risultante.
+    // Manifest risultante. descendant_ids filtrati come il validatore
+    // reale: solo entita presenti nel manifest, mai la cartella stessa,
+    // mai duplicati tra liste (priorita cartelle > note > allegati).
+    final presentIds = <String>{
+      ...folderOutcomes.keys,
+      ...noteOutcomes.keys,
+      for (final o in attachmentOutcomes.values)
+        if (!o.omitFromManifest) o.dto.id,
+    };
+    List<String> filteredDescendants(
+      _FolderOutcome o,
+      Set<String> ids,
+      Set<String> seen,
+    ) {
+      if (o.dto.deletedAt == null) return const [];
+      final out = <String>[
+        for (final id in ids)
+          if (id != o.dto.id && presentIds.contains(id) && seen.add(id)) id,
+      ]..sort();
+      return out;
+    }
+
     final resultFolders = <WebDavRemoteFolder>[
       for (final o in folderOutcomes.values)
-        WebDavRemoteFolder(
-          dto: o.dto,
-          descendantFolderIds: o.dto.deletedAt != null
-              ? o.descFolders
-              : const [],
-          descendantNoteIds: o.dto.deletedAt != null ? o.descNotes : const [],
-          descendantAttachmentIds: o.dto.deletedAt != null
-              ? o.descAttachments
-              : const [],
-          descendantIds: o.dto.deletedAt != null
-              ? o.descUnclassified
-              : const [],
-        ),
+        () {
+          final seen = <String>{};
+          return WebDavRemoteFolder(
+            dto: o.dto,
+            descendantFolderIds: filteredDescendants(o, o.descFolders, seen),
+            descendantNoteIds: filteredDescendants(o, o.descNotes, seen),
+            descendantAttachmentIds: filteredDescendants(
+              o,
+              o.descAttachments,
+              seen,
+            ),
+            descendantIds: filteredDescendants(o, o.descUnclassified, seen),
+          );
+        }(),
     ]..sort((a, b) => a.dto.id.compareTo(b.dto.id));
     final resultNotes = <WebDavRemoteNote>[
       for (final o in noteOutcomes.values)
@@ -2989,7 +3876,7 @@ class _MergeRun {
     }
     final applyAttachments = <WebDavAttachmentApply>[];
     for (final o in attachmentOutcomes.values) {
-      if (o.pendingBlob) continue;
+      if (o.pendingBlob || o.blocked) continue;
       final local = localAttachments[o.dto.id];
       if (local == null) {
         if (o.dto.deletedAt == null) {
@@ -3024,9 +3911,10 @@ class _MergeRun {
           // Size incoerente col tombstone: potrebbe essere un edit esterno
           // successivo alla cancellazione. Non cancellare alla cieca:
           // segnala e lascia i byte sul server (cestino/versioning §4).
-          if (file.sizeBytes != null &&
-              o.sizeBytes > 0 &&
-              file.sizeBytes != o.sizeBytes) {
+          if (tombExternalPaths.contains(path) ||
+              (file.sizeBytes != null &&
+                  o.sizeBytes > 0 &&
+                  file.sizeBytes != o.sizeBytes)) {
             orphans.add(
               WebDavOrphanFile(
                 path: path,
@@ -3035,12 +3923,14 @@ class _MergeRun {
                 known: true,
               ),
             );
-            _warn(
-              WebDavWarningCode.externalNoteModifiedSuspected,
-              kind: WebDavMergeEntityKind.note,
-              entityId: o.dto.id,
-              path: path,
-            );
+            if (!tombExternalPaths.contains(path)) {
+              _warn(
+                WebDavWarningCode.externalNoteModifiedSuspected,
+                kind: WebDavMergeEntityKind.note,
+                entityId: o.dto.id,
+                path: path,
+              );
+            }
           } else {
             postDeletions.add(
               WebDavFileDeletion(
@@ -3063,14 +3953,25 @@ class _MergeRun {
       final primary = _primaryAttachmentFile(o.dto.id);
       if (o.dto.deletedAt != null) {
         if (primary != null) {
-          postDeletions.add(
-            WebDavFileDeletion(
-              path: primary.path,
-              kind: WebDavMergeEntityKind.attachment,
-              entityId: o.dto.id,
-              reason: WebDavFileDeletionReason.tombstone,
-            ),
-          );
+          if (tombExternalPaths.contains(primary.path)) {
+            orphans.add(
+              WebDavOrphanFile(
+                path: primary.path,
+                sizeBytes: primary.sizeBytes,
+                mtimeMillis: primary.mtimeMillis,
+                known: true,
+              ),
+            );
+          } else {
+            postDeletions.add(
+              WebDavFileDeletion(
+                path: primary.path,
+                kind: WebDavMergeEntityKind.attachment,
+                entityId: o.dto.id,
+                reason: WebDavFileDeletionReason.tombstone,
+              ),
+            );
+          }
           referencedPaths.add(primary.path);
         }
       } else if (primary != null) {
@@ -3198,8 +4099,9 @@ class _MergeRun {
         .length;
     bool overFraction(int deletions, int clean) =>
         clean > 0 &&
-        deletions >= input.options.massDeletionFractionMinCount &&
-        deletions > clean * input.options.massDeletionFraction;
+        ((deletions >= input.options.massDeletionFractionMinCount &&
+                deletions > clean * input.options.massDeletionFraction) ||
+            (clean >= 3 && deletions == clean));
     final totalDel = delNotes + delFolders + delAttachments;
     final guardTriggered =
         overFraction(delNotes, cleanNotes) ||
@@ -3291,6 +4193,7 @@ class _MergeRun {
           if (!(attachmentOutcomes[a.dto.id]?.keepBase ?? false))
             a.dto.id: WebDavBaseAttachment(
               metadataFingerprint: webDavAttachmentMetadataFingerprint(a.dto),
+              metaFingerprint: webDavAttachmentMetaFingerprint(a.dto),
               updatedAt: a.dto.updatedAt,
               deleted: a.dto.deletedAt != null,
               sha256: a.dto.sha256,
@@ -3324,7 +4227,8 @@ class _MergeRun {
         for (final e in localAttachments.entries)
           if (e.value.dirty &&
               attachmentOutcomes.containsKey(e.key) &&
-              !attachmentOutcomes[e.key]!.pendingBlob)
+              !attachmentOutcomes[e.key]!.pendingBlob &&
+              !attachmentOutcomes[e.key]!.blocked)
             e.key,
       ]..sort(),
     );
@@ -3345,7 +4249,8 @@ class _MergeRun {
       attachmentIds: [
         for (final e in localAttachments.entries)
           if (e.value.dto.deletedAt != null &&
-              attachmentOutcomes[e.key]?.dto.deletedAt != null)
+              attachmentOutcomes[e.key]?.dto.deletedAt != null &&
+              !attachmentOutcomes[e.key]!.blocked)
             e.key,
       ]..sort(),
     );
@@ -3393,11 +4298,16 @@ class _MergeRun {
               contentHash: c.contentHash,
               contentUpdatedAt: c.contentUpdatedAt,
               reason: c.reason,
+              contentAvailable: c.contentAvailable,
             ),
         ]..sort((a, b) {
           final c = a.noteId.compareTo(b.noteId);
           return c != 0 ? c : a.contentHash.compareTo(b.contentHash);
         });
+    attachmentCopies.sort((a, b) {
+      final c = a.attachmentId.compareTo(b.attachmentId);
+      return c != 0 ? c : a.sha256.compareTo(b.sha256);
+    });
     forced.sort((a, b) => byKindId(a.kind, a.entityId, b.kind, b.entityId));
     rescued.sort((a, b) => byKindId(a.kind, a.entityId, b.kind, b.entityId));
     postDeletions.sort((a, b) => a.path.compareTo(b.path));
@@ -3419,6 +4329,19 @@ class _MergeRun {
       applyNotes: applyNotes,
       applyAttachments: applyAttachments,
       conflictCopies: sortedCopies,
+      attachmentConflictCopies: attachmentCopies,
+      blockedNoteIds: [
+        for (final o in noteOutcomes.values)
+          if (o.blocked) o.dto.id,
+      ]..sort(),
+      blockedAttachmentIds: [
+        for (final o in attachmentOutcomes.values)
+          if (o.blocked) o.dto.id,
+      ]..sort(),
+      pendingAttachmentIds: [
+        for (final o in attachmentOutcomes.values)
+          if (o.pendingBlob) o.dto.id,
+      ]..sort(),
       forcedCascadeTombstones: forced,
       rescuedToRoot: rescued,
       postManifestFileDeletions: postDeletions,
@@ -3434,11 +4357,20 @@ class _MergeRun {
       markCleanAfterSuccess: markClean,
       purgeLocalTombstonesAfterSuccess: purge,
       maxRemoteTimestampSeen: maxRemoteTimestampSeen,
-      requiresExternalVerification: externalSuspected.isNotEmpty,
+      requiresExternalVerification:
+          externalSuspected.isNotEmpty ||
+          attachmentExternalSuspected.isNotEmpty,
       requiresMassDeletionConfirmation:
           guardTriggered && !input.massDeletionConfirmed,
     );
   }
+
+  static String _descendantUnion(WebDavRemoteFolder f) => (<String>{
+    ...f.descendantFolderIds,
+    ...f.descendantNoteIds,
+    ...f.descendantAttachmentIds,
+    ...f.descendantIds,
+  }.toList()..sort()).join(',');
 
   bool _manifestDiffers(
     List<WebDavRemoteFolder> folders,
@@ -3458,14 +4390,7 @@ class _MergeRun {
           webDavFolderMetadataFingerprint(f.dto) !=
               webDavFolderMetadataFingerprint(r.dto) ||
           f.dto.updatedAt != r.dto.updatedAt ||
-          f.descendantFolderIds.join(',') !=
-              ([...r.descendantFolderIds]..sort()).join(',') ||
-          f.descendantNoteIds.join(',') !=
-              ([...r.descendantNoteIds]..sort()).join(',') ||
-          f.descendantAttachmentIds.join(',') !=
-              ([...r.descendantAttachmentIds]..sort()).join(',') ||
-          f.descendantIds.join(',') !=
-              ([...r.descendantIds]..sort()).join(',')) {
+          _descendantUnion(f) != _descendantUnion(r)) {
         return true;
       }
     }
