@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -201,6 +202,25 @@ void main() {
       await db.update('sync_meta', {'value': '{"v":99}'});
       await expectLater(store.load(), throwsFormatException);
 
+      // Campi di fiducia presenti ma di tipo errato: mai trattati come assenti.
+      for (final raw in [
+        '{"vault_id":"v1"}', // v assente
+        '{"v":"1","vault_id":"v1"}', // v tipo errato
+        '{"v":1,"vault_id":42}',
+        '{"v":1,"vault_id":""}',
+        '{"v":1,"manifest_hash":42}',
+        '{"v":1,"manifest_generation":"42"}',
+        '{"v":1,"manifest_generation":-1}',
+        '{"v":1,"manifest_generated_at":-5}',
+      ]) {
+        await db.update('sync_meta', {'value': raw});
+        await expectLater(
+          store.load(),
+          throwsFormatException,
+          reason: 'stato da rifiutare: $raw',
+        );
+      }
+
       // Reset esplicito resta possibile anche con stato corrotto.
       await store.reset();
       expect((await store.load()).isEmpty, isTrue);
@@ -220,5 +240,84 @@ void main() {
     // contentUpdatedAt assente ricade su updatedAt.
     expect(state.baseFor(WebDavEntityKind.note, 'legacy')?.contentUpdatedAt, 5);
     expect(state.files['notes/a.md']?.size, isNull);
+  });
+
+  test('validazione voci: hash/timestamp/etag/quota/traversal', () {
+    final state = WebDavSyncState.fromJsonString(
+      jsonEncode({
+        'v': 1,
+        'capabilities': {'pre': true, 'qu': -10, 'qa': 500, 'at': -1},
+        'base': {
+          'note:empty-hash': {'h': '', 'u': 1, 'c': 1},
+          'note:neg': {'h': 'h', 'u': -1, 'c': 1},
+          'note:neg-content': {'h': 'h', 'u': 1, 'c': -1},
+          'sconosciuto:x': {'h': 'h', 'u': 1, 'c': 1},
+          'note:ok': {'h': 'h', 'u': 1, 'c': 1},
+        },
+        'files': {
+          '../evil.md': {'e': '"x"'},
+          'notes/../../evil.md': {'e': '"x"'},
+          '/assoluto.md': {'e': '"x"'},
+          r'notes\win.md': {'e': '"x"'},
+          'notes//doppio.md': {'e': '"x"'},
+          'notes/ok.md': {'e': '', 's': -3, 'm': -2},
+        },
+      }),
+    );
+    expect(state.base.keys, ['note:ok']);
+    expect(state.files.keys, ['notes/ok.md']);
+    expect(state.files['notes/ok.md']?.etag, isNull);
+    expect(state.files['notes/ok.md']?.size, isNull);
+    expect(state.files['notes/ok.md']?.mtimeMillis, isNull);
+    expect(state.capabilities?.quotaUsedBytes, isNull);
+    expect(state.capabilities?.quotaAvailableBytes, 500);
+    expect(state.capabilities?.checkedAtMillis, isNull);
+  });
+
+  test(
+    'guardie DAO: chiavi riservate e prefissi pericolosi rifiutati',
+    () async {
+      final dao = SyncMetaDao();
+      await dao.setSyncCursor(1234);
+      for (final key in [
+        'last_synced_at',
+        'account_identity',
+        'local_library_v1',
+        'senza-namespace',
+        '',
+      ]) {
+        await expectLater(dao.getMetaValue(key), throwsArgumentError);
+        await expectLater(dao.setMetaValue(key, 'x'), throwsArgumentError);
+        await expectLater(dao.deleteMetaValue(key), throwsArgumentError);
+      }
+      for (final prefix in ['', 'last_', 'account', 'local_library_v1']) {
+        await expectLater(dao.deleteMetaByPrefix(prefix), throwsArgumentError);
+      }
+      expect(await dao.getSyncCursor(), 1234);
+      // Chiave con namespace: ok.
+      await dao.setMetaValue('webdav:v1:test:state', '{}');
+      expect(await dao.getMetaValue('webdav:v1:test:state'), '{}');
+    },
+  );
+
+  test('resetAll rimuove anche stato di versioni future', () async {
+    final dao = SyncMetaDao();
+    await dao.setSyncCursor(555);
+    await WebDavStateStore(identityKey: 'a|1').save(_sampleState());
+    await dao.setMetaValue('webdav:v99:future:state', '{"v":99}');
+
+    final removed = await WebDavStateStore.resetAll();
+
+    expect(removed, 2);
+    expect(await dao.getSyncCursor(), 555);
+    expect(await dao.getMetaValue('webdav:v99:future:state'), isNull);
+  });
+
+  test('load dentro transazione del chiamante', () async {
+    final db = await AppDatabase.instance.db;
+    final store = WebDavStateStore(identityKey: 'https://a.example|mario');
+    await store.save(_sampleState());
+    final loaded = await db.transaction((txn) => store.load(executor: txn));
+    expect(loaded.vaultId, 'vault-1');
   });
 }

@@ -77,11 +77,44 @@ class SyncMetaDao {
   // `sync_meta` è già una tabella chiave/valore: lo stato WebDAV (segmentato
   // per identità, vedi WebDavStateStore) ci vive senza migrazione di schema.
   // Le chiavi devono essere prefissate dal chiamante (`webdav:v1:…`) per non
-  // collidere con cursore/identità backend. `executor` permette di scrivere
+  // collidere con cursore/identità backend: le guardie sotto rifiutano
+  // chiavi senza namespace, chiavi riservate e prefissi che le coprono.
+  // `executor` permette di scrivere
   // dentro la transazione del chiamante (es. stato base WebDAV aggiornato
   // nella stessa transazione che applica le righe remote).
 
+  /// Chiavi di proprietà del backend: l'accesso generico non deve poterle
+  /// leggere, sovrascrivere o cancellare per prefisso.
+  static const _reservedKeys = {
+    _cursorKey,
+    _accountIdentityKey,
+    _freshLibraryKey,
+  };
+
+  static void _guardMetaKey(String key) {
+    if (!key.contains(':') || _reservedKeys.contains(key)) {
+      throw ArgumentError.value(
+        key,
+        'key',
+        'chiave sync_meta generica deve avere namespace (es. webdav:v1:…) '
+            'e non essere riservata',
+      );
+    }
+  }
+
+  static void _guardMetaPrefix(String prefix) {
+    if (prefix.isEmpty ||
+        _reservedKeys.any((reserved) => reserved.startsWith(prefix))) {
+      throw ArgumentError.value(
+        prefix,
+        'prefix',
+        'prefisso sync_meta vuoto o copre chiavi riservate',
+      );
+    }
+  }
+
   Future<String?> getMetaValue(String key, {DatabaseExecutor? executor}) async {
+    _guardMetaKey(key);
     final db = executor ?? await _db;
     final rows = await db.query(
       'sync_meta',
@@ -98,6 +131,7 @@ class SyncMetaDao {
     String value, {
     DatabaseExecutor? executor,
   }) async {
+    _guardMetaKey(key);
     final db = executor ?? await _db;
     await db.insert('sync_meta', {
       'key': key,
@@ -106,6 +140,7 @@ class SyncMetaDao {
   }
 
   Future<void> deleteMetaValue(String key, {DatabaseExecutor? executor}) async {
+    _guardMetaKey(key);
     final db = executor ?? await _db;
     await db.delete('sync_meta', where: 'key = ?', whereArgs: [key]);
   }
@@ -118,6 +153,7 @@ class SyncMetaDao {
     String prefix, {
     DatabaseExecutor? executor,
   }) async {
+    _guardMetaPrefix(prefix);
     final db = executor ?? await _db;
     return db.delete(
       'sync_meta',

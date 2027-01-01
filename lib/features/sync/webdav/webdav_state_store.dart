@@ -45,7 +45,12 @@ class WebDavEntityBase {
     final hash = raw['h'];
     final updatedAt = raw['u'];
     final contentUpdatedAt = raw['c'];
-    if (hash is! String || updatedAt is! int) return null;
+    if (hash is! String || hash.isEmpty || updatedAt is! int) return null;
+    if (updatedAt < 0) return null;
+    if (contentUpdatedAt != null &&
+        (contentUpdatedAt is! int || contentUpdatedAt < 0)) {
+      return null;
+    }
     return WebDavEntityBase(
       hash: hash,
       updatedAt: updatedAt,
@@ -92,9 +97,11 @@ class WebDavRemoteFileState {
     final size = raw['s'];
     final mtime = raw['m'];
     return WebDavRemoteFileState(
-      etag: etag is String ? etag : null,
-      size: size is int ? size : null,
-      mtimeMillis: mtime is int ? mtime : null,
+      // ETag vuoto equivale ad assente; size/mtime negativi sono dati
+      // corrotti e vengono azzerati, non fidati.
+      etag: etag is String && etag.isNotEmpty ? etag : null,
+      size: size is int && size >= 0 ? size : null,
+      mtimeMillis: mtime is int && mtime >= 0 ? mtime : null,
     );
   }
 
@@ -146,11 +153,12 @@ class WebDavServerCapabilities {
     final qu = raw['qu'];
     final qa = raw['qa'];
     final at = raw['at'];
+    int? nonNegative(Object? v) => v is int && v >= 0 ? v : null;
     return WebDavServerCapabilities(
       preconditionsSupported: pre is bool ? pre : null,
-      quotaUsedBytes: qu is int ? qu : null,
-      quotaAvailableBytes: qa is int ? qa : null,
-      checkedAtMillis: at is int ? at : null,
+      quotaUsedBytes: nonNegative(qu),
+      quotaAvailableBytes: nonNegative(qa),
+      checkedAtMillis: nonNegative(at),
     );
   }
 
@@ -234,52 +242,99 @@ class WebDavSyncState {
     'files': {for (final e in files.entries) e.key: e.value.toJson()},
   };
 
-  /// Parsing tollerante sulle singole voci (una voce malformata viene
-  /// scartata, non invalida tutto), rigido sulla struttura: JSON illeggibile
-  /// o versione futura lanciano [FormatException], perché trattare uno
-  /// stato corrotto come "vuoto" perderebbe `vault_id` e stato base in
-  /// silenzio. Il chiamante decide (reset esplicito o stop).
+  /// Parsing rigido sui campi di fiducia, tollerante sulle singole voci.
+  ///
+  /// Rigido (lancia [FormatException]): JSON illeggibile, `v` diverso da 1
+  /// (assente, tipo errato o versione futura), e `vault_id`/`manifest_hash`/
+  /// `manifest_generation`/`manifest_generated_at` presenti ma di tipo
+  /// errato, vuoti o negativi. Trattare uno stato così come "vuoto"
+  /// perderebbe `vault_id` e guardia anti-regressione in silenzio: il
+  /// chiamante decide (reset esplicito o stop).
+  ///
+  /// Tollerante: una voce `base`/`files` malformata viene scartata senza
+  /// invalidare il resto (hash vuoto, timestamp negativi, chiavi file con
+  /// traversal, tipi di entità sconosciuti).
   static WebDavSyncState fromJsonString(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) {
       throw const FormatException('stato WebDAV: struttura non valida');
     }
-    final version = decoded['v'];
-    if (version is! int || version > 1) {
-      throw FormatException('stato WebDAV: versione non supportata ($version)');
+    if (decoded['v'] != 1) {
+      throw FormatException(
+        'stato WebDAV: versione non supportata (${decoded['v']})',
+      );
     }
-    String? stringOrNull(Object? v) => v is String ? v : null;
-    int? intOrNull(Object? v) => v is int ? v : null;
+    String? strictString(String key) {
+      final value = decoded[key];
+      if (value == null) return null;
+      if (value is! String || value.isEmpty) {
+        throw FormatException('stato WebDAV: $key non valido');
+      }
+      return value;
+    }
+
+    int? strictNonNegativeInt(String key) {
+      final value = decoded[key];
+      if (value == null) return null;
+      if (value is! int || value < 0) {
+        throw FormatException('stato WebDAV: $key non valido');
+      }
+      return value;
+    }
 
     final base = <String, WebDavEntityBase>{};
     final rawBase = decoded['base'];
     if (rawBase is Map) {
       for (final entry in rawBase.entries) {
+        final key = entry.key;
+        if (key is! String || !_isValidBaseKey(key)) continue;
         final parsed = WebDavEntityBase.fromJson(entry.value);
-        if (entry.key is String && parsed != null) {
-          base[entry.key as String] = parsed;
-        }
+        if (parsed != null) base[key] = parsed;
       }
     }
     final files = <String, WebDavRemoteFileState>{};
     final rawFiles = decoded['files'];
     if (rawFiles is Map) {
       for (final entry in rawFiles.entries) {
+        final key = entry.key;
+        if (key is! String || !_isValidFileKey(key)) continue;
         final parsed = WebDavRemoteFileState.fromJson(entry.value);
-        if (entry.key is String && parsed != null) {
-          files[entry.key as String] = parsed;
-        }
+        if (parsed != null) files[key] = parsed;
       }
     }
     return WebDavSyncState(
-      vaultId: stringOrNull(decoded['vault_id']),
-      manifestHash: stringOrNull(decoded['manifest_hash']),
-      manifestGeneration: intOrNull(decoded['manifest_generation']),
-      manifestGeneratedAt: intOrNull(decoded['manifest_generated_at']),
+      vaultId: strictString('vault_id'),
+      manifestHash: strictString('manifest_hash'),
+      manifestGeneration: strictNonNegativeInt('manifest_generation'),
+      manifestGeneratedAt: strictNonNegativeInt('manifest_generated_at'),
       capabilities: WebDavServerCapabilities.fromJson(decoded['capabilities']),
       base: base,
       files: files,
     );
+  }
+
+  static bool _isValidBaseKey(String key) {
+    for (final kind in WebDavEntityKind.values) {
+      final prefix = '${kind.name}:';
+      if (key.startsWith(prefix)) return key.length > prefix.length;
+    }
+    return false;
+  }
+
+  /// Chiave file = percorso relativo pulito sotto la cartella dedicata:
+  /// niente assoluti, backslash, segmenti vuoti/`.`/`..` o controlli. Una
+  /// chiave con traversal nello stato locale è corruzione (o manomissione)
+  /// e viene scartata, mai usata per costruire percorsi.
+  static bool _isValidFileKey(String key) {
+    if (key.isEmpty || key.startsWith('/') || key.contains(r'\')) {
+      return false;
+    }
+    if (key.runes.any((r) => r < 0x20 || r == 0x7f)) return false;
+    return key
+        .split('/')
+        .every(
+          (segment) => segment.isNotEmpty && segment != '.' && segment != '..',
+        );
   }
 }
 
@@ -307,12 +362,16 @@ class WebDavStateStore {
     SyncMetaDao? dao,
   }) {
     final identity = includeFolder
-        ? '${credentials.identityKey}|${credentials.folder}'
+        ? jsonEncode([credentials.identityKey, credentials.folder])
         : credentials.identityKey;
     return WebDavStateStore(identityKey: identity, dao: dao);
   }
 
   static const _prefix = 'webdav:v1:';
+
+  /// Prefisso di TUTTO lo stato WebDAV, ogni versione: il reset da cambio
+  /// trasporto non deve lasciare indietro stato di una versione futura.
+  static const _allPrefix = 'webdav:';
 
   final String _segment;
   final SyncMetaDao _dao;
@@ -322,8 +381,8 @@ class WebDavStateStore {
   /// Stato salvato, o stato vuoto se questa identità non ha mai sincronizzato.
   /// Lancia [FormatException] se il valore presente è corrotto o di una
   /// versione futura (vedi [WebDavSyncState.fromJsonString]).
-  Future<WebDavSyncState> load() async {
-    final raw = await _dao.getMetaValue(_key);
+  Future<WebDavSyncState> load({DatabaseExecutor? executor}) async {
+    final raw = await _dao.getMetaValue(_key, executor: executor);
     if (raw == null) return WebDavSyncState();
     return WebDavSyncState.fromJsonString(raw);
   }
@@ -351,7 +410,7 @@ class WebDavStateStore {
   /// righe ha rimosso.
   static Future<int> resetAll({SyncMetaDao? dao, DatabaseExecutor? executor}) {
     return (dao ?? SyncMetaDao()).deleteMetaByPrefix(
-      _prefix,
+      _allPrefix,
       executor: executor,
     );
   }

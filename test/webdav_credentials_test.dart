@@ -2,6 +2,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
+import 'package:scripta/core/utils/server_url.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _TestSecureStorage extends FlutterSecureStorage {
@@ -13,9 +14,9 @@ class _TestSecureStorage extends FlutterSecureStorage {
   }) : data = data ?? {};
 
   final Map<String, String> data;
-  final bool writeFails;
-  final bool readFails;
-  final bool deleteFails;
+  bool writeFails;
+  bool readFails;
+  bool deleteFails;
 
   @override
   Future<void> write({
@@ -116,7 +117,7 @@ void main() {
         url: ' https://cloud.example.com/dav ',
         username: ' mario ',
         appPassword: ' secret ',
-        folder: ' /Note/ ',
+        folder: ' Note ',
       ),
     );
     var loaded = await service.getWebDavCredentials();
@@ -149,13 +150,9 @@ void main() {
   });
 
   test('senza storage sicuro resta solo in memoria, mai in chiaro', () async {
-    // fallbackEnabled: true simula Keychain rifiutato; su desktop Linux/
-    // Windows vale lo stesso percorso anche con fallback disattivato.
-    final failing = _TestSecureStorage(
-      writeFails: true,
-      readFails: true,
-      deleteFails: true,
-    );
+    // Scrittura rifiutata ma delete/read funzionanti e nessun vecchio
+    // bundle: solo memoria, nessun segnale d'errore.
+    final failing = _TestSecureStorage(writeFails: true, readFails: false);
     final service = SecureStorageService.withFallback(
       failing,
       fallbackEnabled: true,
@@ -180,10 +177,93 @@ void main() {
 
     // Una nuova istanza (riavvio) non ritrova nulla: era solo memoria.
     final restarted = SecureStorageService.withFallback(
-      _TestSecureStorage(readFails: true),
+      _TestSecureStorage(),
       fallbackEnabled: true,
     );
     expect(await restarted.getWebDavCredentials(), isNull);
+  });
+
+  test('save in memoria con vecchio bundle irremovibile segnala', () async {
+    // Vecchio bundle persistito, scrittura e delete falliscono: le nuove
+    // credenziali sono attive in memoria ma save deve segnalare che le
+    // vecchie potrebbero riemergere al riavvio.
+    final storage = _TestSecureStorage(
+      data: {
+        'scripta_webdav_v1':
+            '{"v":1,"url":"https://old.example/dav",'
+            '"username":"vecchio","app_password":"old-secret",'
+            '"folder":"Scripta"}',
+      },
+      writeFails: true,
+      deleteFails: true,
+    );
+    final service = SecureStorageService.withFallback(
+      storage,
+      fallbackEnabled: false,
+      webDavMemoryFallback: true,
+    );
+
+    await expectLater(
+      service.saveWebDavCredentials(_credentials),
+      throwsStateError,
+    );
+    expect(service.isWebDavCredentialsMemoryOnly, isTrue);
+    expect(
+      (await service.getWebDavCredentials())?.username,
+      'mario',
+      reason: 'in sessione vincono le nuove credenziali in memoria',
+    );
+  });
+
+  test('clear con bundle persistito e delete fallita propaga', () async {
+    // Anche con fallback memoria attivo (desktop senza Secret Service):
+    // se un bundle potrebbe essere persistito e la delete fallisce, la
+    // disconnessione non deve sembrare riuscita.
+    final storage = _TestSecureStorage(
+      data: {
+        'scripta_webdav_v1':
+            '{"v":1,"url":"https://cloud.example.com/dav",'
+            '"username":"mario","app_password":"secret","folder":"Scripta"}',
+      },
+      deleteFails: true,
+    );
+    final service = SecureStorageService.withFallback(
+      storage,
+      fallbackEnabled: false,
+      webDavMemoryFallback: true,
+    );
+
+    await expectLater(service.clearWebDavCredentials(), throwsException);
+    expect(storage.data.containsKey('scripta_webdav_v1'), isTrue);
+  });
+
+  test('clear solo-memoria mai persistito assorbe errore delete', () async {
+    final storage = _TestSecureStorage(writeFails: true);
+    final service = SecureStorageService.withFallback(
+      storage,
+      fallbackEnabled: false,
+      webDavMemoryFallback: true,
+    );
+    await service.saveWebDavCredentials(_credentials);
+    expect(service.isWebDavCredentialsMemoryOnly, isTrue);
+
+    storage.deleteFails = true;
+    storage.readFails = true;
+    await service.clearWebDavCredentials(); // non deve lanciare
+    expect(service.isWebDavCredentialsMemoryOnly, isFalse);
+  });
+
+  test('senza fallback memoria un errore di scrittura sale', () async {
+    final service = SecureStorageService.withFallback(
+      _TestSecureStorage(writeFails: true),
+      fallbackEnabled: false,
+      webDavMemoryFallback: false,
+    );
+    await expectLater(
+      service.saveWebDavCredentials(_credentials),
+      throwsException,
+    );
+    expect(service.isWebDavCredentialsMemoryOnly, isFalse);
   });
 
   test('clearWebDavCredentials non tocca la sessione backend', () async {
@@ -232,22 +312,125 @@ void main() {
     expect(await service.getWebDavCredentials(), isNull);
   });
 
-  test('identityKey normalizza URL ma non il path', () {
-    const a = StoredWebDavCredentials(
-      url: 'HTTPS://Cloud.Example.com:8443/remote.php/dav/files/Mario/',
-      username: ' mario ',
-      appPassword: 'x',
+  test('identityKey usa la forma canonica cleanServerUrl', () {
+    StoredWebDavCredentials creds(String url, [String user = 'mario']) =>
+        StoredWebDavCredentials(url: url, username: user, appPassword: 'x');
+
+    // Host maiuscolo, punto finale, porta di default, slash duplicate e
+    // finali: stessa identità della forma pulita.
+    final clean = creds('https://cloud.example.com/dav/files/mario');
+    expect(
+      creds('HTTPS://Cloud.Example.com./dav//files/mario/').identityKey,
+      clean.identityKey,
     );
     expect(
-      a.identityKey,
-      'https://cloud.example.com:8443/remote.php/dav/files/Mario|mario',
+      creds('https://cloud.example.com:443/dav/files/mario').identityKey,
+      clean.identityKey,
+    );
+    // Path case-sensitive: identità diversa.
+    expect(
+      creds('https://cloud.example.com/dav/files/Mario').identityKey,
+      isNot(clean.identityKey),
+    );
+    // Delimitatore non ambiguo: coppie diverse non collidono.
+    expect(
+      creds('https://cloud.example.com/dav', 'a|b').identityKey,
+      isNot(creds('https://cloud.example.com/dav|a', 'b').identityKey),
     );
   });
 
-  test('toString non espone URL, username né password', () {
-    final text = _credentials.toString();
+  test('identityKey unifica IPv6 espanso e compresso', () {
+    StoredWebDavCredentials creds(String url) =>
+        StoredWebDavCredentials(url: url, username: 'mario', appPassword: 'x');
+    // cleanServerUrl da solo NON unifica queste forme (verificato): la
+    // ricompressione canonica in identityKey sì, parentesi incluse.
+    expect(
+      creds('https://[2001:0db8:0000:0000:0000:0000:0000:0001]/dav')
+          .identityKey,
+      creds('https://[2001:db8::1]/dav').identityKey,
+    );
+    expect(
+      creds('https://[2001:db8::2]/dav').identityKey,
+      isNot(creds('https://[2001:db8::1]/dav').identityKey),
+    );
+    expect(
+      StoredWebDavCredentials.canonicalIdentityUrl('https://[::1]/dav'),
+      'https://[::1]/dav',
+    );
+  });
+
+  test('userinfo, query e fragment vengono rifiutati, non ripuliti', () async {
+    for (final url in [
+      'https://mario:secret@cloud.example.com/dav',
+      'https://cloud.example.com/dav?token=1',
+      'https://cloud.example.com/dav#frag',
+    ]) {
+      final creds = StoredWebDavCredentials(
+        url: url,
+        username: 'mario',
+        appPassword: 'x',
+      );
+      expect(() => creds.identityKey, throwsA(isA<ServerUrlException>()));
+      final service = SecureStorageService.withFallback(
+        _TestSecureStorage(),
+        fallbackEnabled: false,
+        webDavMemoryFallback: false,
+      );
+      await expectLater(
+        service.saveWebDavCredentials(creds),
+        throwsA(isA<ServerUrlException>()),
+      );
+    }
+  });
+
+  test('cartella deve essere un nome singolo valido', () async {
+    final service = SecureStorageService.withFallback(
+      _TestSecureStorage(),
+      fallbackEnabled: false,
+      webDavMemoryFallback: false,
+    );
+    for (final folder in ['..', '.', 'a/b', r'a\b', '/Scripta', 'x' * 101]) {
+      await expectLater(
+        service.saveWebDavCredentials(
+          StoredWebDavCredentials(
+            url: 'https://cloud.example.com/dav',
+            username: 'mario',
+            appPassword: 'secret',
+            folder: folder,
+          ),
+        ),
+        throwsArgumentError,
+        reason: 'cartella non valida: $folder',
+      );
+    }
+  });
+
+  test('bundle di versione futura rifiutato', () async {
+    final service = SecureStorageService.withFallback(
+      _TestSecureStorage(
+        data: {
+          'scripta_webdav_v1':
+              '{"v":2,"url":"https://cloud.example.com/dav",'
+              '"username":"mario","app_password":"secret","folder":"Scripta"}',
+        },
+      ),
+      fallbackEnabled: false,
+      webDavMemoryFallback: false,
+    );
+    expect(await service.getWebDavCredentials(), isNull);
+  });
+
+  test('toString non espone URL, username, cartella né password', () {
+    const creds = StoredWebDavCredentials(
+      url: 'https://cloud.example.com/dav/files/mario',
+      username: 'mario',
+      appPassword: 'app-password-secret',
+      folder: 'CartellaSegreta',
+    );
+    final text = creds.toString();
     expect(text, isNot(contains('app-password-secret')));
     expect(text, isNot(contains('mario')));
     expect(text, isNot(contains('cloud.example.com')));
+    expect(text, isNot(contains('CartellaSegreta')));
   });
 }

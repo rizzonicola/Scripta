@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
+import '../utils/server_url.dart';
 
 /// Sessione completa così com'è salvata nello storage sicuro: token, refresh
 /// token, URL del server e identità dell'account. Viene scritta con UNA sola
@@ -104,50 +105,149 @@ class StoredWebDavCredentials {
   final String username;
   final String appPassword;
 
-  /// Nome (o percorso relativo) della cartella dedicata sul server.
+  /// Nome singolo della cartella dedicata sul server (niente percorsi:
+  /// stessa regola del client WebDAV, [isValidFolderName]).
   final String folder;
+
+  /// Cartella valida: nome singolo non vuoto, max 100 caratteri, niente
+  /// `.`/`..`, slash, backslash o caratteri di controllo. Coerente con
+  /// `isValidWebDavFolderName` del client: un bundle con cartella non
+  /// valida è corrotto e non viene mai usato.
+  static bool isValidFolderName(String name) =>
+      name.isNotEmpty &&
+      name.length <= 100 &&
+      name != '.' &&
+      name != '..' &&
+      !name.contains('/') &&
+      !name.contains(r'\') &&
+      name.runes.every((r) => r >= 0x20 && r != 0x7f);
 
   bool get isUsable =>
       url.trim().isNotEmpty &&
       username.trim().isNotEmpty &&
-      appPassword.trim().isNotEmpty;
+      appPassword.trim().isNotEmpty &&
+      (folder.trim().isEmpty || isValidFolderName(folder.trim()));
 
   /// Identità del trasporto per segmentazione stato e policy
-  /// anti-mescolamento: URL normalizzato + username (design §9). La cartella
-  /// non ne fa parte: un cambio cartella sullo stesso account viene rilevato
-  /// dal `vault_id` nel manifest, non dall'identità.
-  String get identityKey => '${normalizeUrl(url)}|${username.trim()}';
+  /// anti-mescolamento: URL canonico + username (design §9), serializzati
+  /// come lista JSON così nessun delimitatore può creare collisioni tra
+  /// coppie diverse. La cartella non ne fa parte: un cambio cartella sullo
+  /// stesso account viene rilevato dal `vault_id` nel manifest.
+  ///
+  /// L'URL passa da [cleanServerUrl], la stessa canonicalizzazione usata
+  /// per le richieste: host minuscolo senza punto finale, porta di default
+  /// rimossa, slash duplicate/finali eliminate, IPv6 con parentesi. Un URL
+  /// con userinfo, query o fragment viene RIFIUTATO ([ServerUrlException]),
+  /// non ripulito in silenzio: identità e richieste devono coincidere.
+  /// Oltre [cleanServerUrl], un host IPv6 viene ricompresso in forma
+  /// canonica, così forma espansa e compressa dello stesso indirizzo hanno
+  /// la stessa identità (cleanServerUrl da solo non le unifica).
+  String get identityKey =>
+      jsonEncode([canonicalIdentityUrl(url), username.trim()]);
 
-  /// Normalizzazione leggera per confronti di identità: trim, slash finali
-  /// rimossi, scheme e host minuscoli. Non valida l'URL (lo fa
-  /// `cleanServerUrl` in configurazione) e non tocca il path, che su
-  /// Nextcloud contiene lo username ed è case-sensitive.
-  static String normalizeUrl(String raw) {
-    var value = raw.trim();
-    while (value.endsWith('/')) {
-      value = value.substring(0, value.length - 1);
-    }
-    final uri = Uri.tryParse(value);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return value;
-    final port = uri.hasPort ? ':${uri.port}' : '';
-    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}$port'
-        '${uri.path}';
+  /// Forma canonica dell'URL per l'identità. Lancia [ServerUrlException]
+  /// se l'URL non è un URL server valido.
+  static String canonicalIdentityUrl(String raw) {
+    final clean = cleanServerUrl(raw);
+    final uri = Uri.parse(clean);
+    if (!uri.host.contains(':')) return clean;
+    final canonicalHost = _canonicalIpv6(uri.host);
+    if (canonicalHost == null || canonicalHost == uri.host) return clean;
+    return Uri(
+      scheme: uri.scheme,
+      host: canonicalHost,
+      port: uri.hasPort ? uri.port : null,
+      pathSegments: uri.pathSegments.isEmpty ? null : uri.pathSegments,
+    ).toString();
   }
 
-  /// Copia ripulita pronta per la scrittura: trim ovunque, cartella senza
-  /// slash ai bordi e con default se vuota. La password viene solo trimmata
-  /// ai bordi: gli spazi interni di raggruppamento Nextcloud vanno rimossi
+  /// IPv6 in forma compressa canonica (gruppi senza zeri leading, run di
+  /// zeri più lunga — almeno 2 gruppi — compressa in `::`), o null se la
+  /// forma non è un IPv6 valido (in quel caso resta la forma di
+  /// [cleanServerUrl]). Accetta la coda IPv4 incorporata.
+  static String? _canonicalIpv6(String host) {
+    final halves = host.split('::');
+    if (halves.length > 2) return null;
+
+    List<int>? parseSide(String side, {required bool allowIpv4Tail}) {
+      if (side.isEmpty) return const [];
+      final parts = side.split(':');
+      final groups = <int>[];
+      for (var i = 0; i < parts.length; i++) {
+        final part = parts[i];
+        if (allowIpv4Tail && i == parts.length - 1 && part.contains('.')) {
+          final octets = part.split('.');
+          if (octets.length != 4) return null;
+          final values = <int>[];
+          for (final octet in octets) {
+            final value = int.tryParse(octet);
+            if (value == null || value < 0 || value > 255) return null;
+            values.add(value);
+          }
+          groups.add((values[0] << 8) | values[1]);
+          groups.add((values[2] << 8) | values[3]);
+          continue;
+        }
+        if (part.isEmpty || part.length > 4) return null;
+        final value = int.tryParse(part, radix: 16);
+        if (value == null ||
+            part.codeUnits.any(
+              (unit) =>
+                  !(unit >= 0x30 && unit <= 0x39) &&
+                  !(unit >= 0x61 && unit <= 0x66),
+            )) {
+          return null;
+        }
+        groups.add(value);
+      }
+      return groups;
+    }
+
+    final List<int> groups;
+    if (halves.length == 1) {
+      final parsed = parseSide(host, allowIpv4Tail: true);
+      if (parsed == null || parsed.length != 8) return null;
+      groups = parsed;
+    } else {
+      final head = parseSide(halves[0], allowIpv4Tail: false);
+      final tail = parseSide(halves[1], allowIpv4Tail: true);
+      if (head == null || tail == null) return null;
+      final missing = 8 - head.length - tail.length;
+      if (missing < 1) return null;
+      groups = [...head, ...List.filled(missing, 0), ...tail];
+    }
+
+    var bestStart = -1;
+    var bestLength = 0;
+    var runStart = -1;
+    for (var i = 0; i <= groups.length; i++) {
+      if (i < groups.length && groups[i] == 0) {
+        if (runStart < 0) runStart = i;
+      } else {
+        if (runStart >= 0 && i - runStart > bestLength) {
+          bestStart = runStart;
+          bestLength = i - runStart;
+        }
+        runStart = -1;
+      }
+    }
+    String hex(int group) => group.toRadixString(16);
+    if (bestLength < 2) return groups.map(hex).join(':');
+    final before = groups.sublist(0, bestStart).map(hex).join(':');
+    final after = groups.sublist(bestStart + bestLength).map(hex).join(':');
+    return '$before::$after';
+  }
+
+  /// Copia ripulita pronta per la scrittura: URL canonico via
+  /// [cleanServerUrl] (lancia [ServerUrlException] su URL non valido:
+  /// userinfo/query/fragment non vengono mai salvati), trim ovunque,
+  /// cartella con default se vuota. La password viene solo trimmata ai
+  /// bordi: gli spazi interni di raggruppamento Nextcloud vanno rimossi
   /// da chi raccoglie l'input, qui non si indovina.
   StoredWebDavCredentials normalized() {
-    var cleanFolder = folder.trim();
-    while (cleanFolder.startsWith('/')) {
-      cleanFolder = cleanFolder.substring(1);
-    }
-    while (cleanFolder.endsWith('/')) {
-      cleanFolder = cleanFolder.substring(0, cleanFolder.length - 1);
-    }
+    final cleanFolder = folder.trim();
     return StoredWebDavCredentials(
-      url: url.trim(),
+      url: cleanServerUrl(url),
       username: username.trim(),
       appPassword: appPassword.trim(),
       folder: cleanFolder.isEmpty ? defaultFolder : cleanFolder,
@@ -167,6 +267,9 @@ class StoredWebDavCredentials {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
+      // Versione futura o assente: bundle non interpretabile da questa
+      // versione, mai usato a metà.
+      if (decoded['v'] != 1) return null;
       final url = decoded['url'];
       final username = decoded['username'];
       final appPassword = decoded['app_password'];
@@ -174,6 +277,7 @@ class StoredWebDavCredentials {
       if (url is! String || username is! String || appPassword is! String) {
         return null;
       }
+      if (folder != null && folder is! String) return null;
       final credentials = StoredWebDavCredentials(
         url: url,
         username: username,
@@ -186,11 +290,10 @@ class StoredWebDavCredentials {
     }
   }
 
-  /// Mai URL, username o password in un log: il path DAV contiene lo
-  /// username e la password è un segreto riutilizzabile.
+  /// Mai URL, username, cartella o password in un log: il path DAV contiene
+  /// lo username e la password è un segreto riutilizzabile.
   @override
-  String toString() =>
-      'StoredWebDavCredentials(folder: $folder, credentials: <redacted>)';
+  String toString() => 'StoredWebDavCredentials(<redacted>)';
 }
 
 /// Descrizione di una chiave logica: nome corrente, nome usato dalle versioni
@@ -331,6 +434,7 @@ class SecureStorageService {
 
   final FlutterSecureStorage _storage;
   final bool? _fallbackEnabledOverride;
+  final bool? _webDavMemoryFallbackOverride;
 
   bool _legacyMigrationDone = false;
 
@@ -343,14 +447,20 @@ class SecureStorageService {
               accessibility: KeychainAccessibility.first_unlock,
             ),
           ),
-      _fallbackEnabledOverride = null;
+      _fallbackEnabledOverride = null,
+      _webDavMemoryFallbackOverride = null;
 
+  /// [webDavMemoryFallback] forza il comportamento "solo memoria" del
+  /// bundle WebDAV indipendentemente dalla piattaforma (nei test su host
+  /// Linux il fallback desktop sarebbe altrimenti sempre attivo).
   @visibleForTesting
   SecureStorageService.withFallback(
     FlutterSecureStorage storage, {
     required bool fallbackEnabled,
+    bool? webDavMemoryFallback,
   }) : _storage = storage,
-       _fallbackEnabledOverride = fallbackEnabled;
+       _fallbackEnabledOverride = fallbackEnabled,
+       _webDavMemoryFallbackOverride = webDavMemoryFallback;
 
   /// Prefisso delle chiavi usate SOLO dal fallback su SharedPreferences.
   static const _fallbackPrefix = AppConstants.prefSecureFallbackPrefix;
@@ -724,6 +834,15 @@ class SecureStorageService {
   /// Mai persistite in chiaro: all'avvio successivo serve ricollegare.
   StoredWebDavCredentials? _memoryOnlyWebDav;
 
+  /// Un bundle WebDAV potrebbe esistere nello storage sicuro per quanto ne
+  /// sa questa istanza: true dopo una scrittura/lettura riuscita, false
+  /// solo quando è CERTO che non c'è (mai persistito, o cancellazione
+  /// verificata), null finché non è stato accertato. Distingue "solo
+  /// memoria, mai persistito" (un errore di delete è innocuo) da
+  /// "potenzialmente persistito" (un errore di delete va propagato: una
+  /// password app non deve restare sul dispositivo in silenzio).
+  bool? _webDavPersisted;
+
   /// Vero se le credenziali WebDAV correnti vivono solo in memoria: la UI
   /// deve avvisare che alla chiusura dell'app andranno reinserite.
   bool get isWebDavCredentialsMemoryOnly => _memoryOnlyWebDav != null;
@@ -734,25 +853,60 @@ class SecureStorageService {
   /// iOS/macOS, cioè solo memoria. La sessione backend mantiene il suo
   /// comportamento storico invariato.
   bool get _webDavMemoryFallback =>
-      _fallbackEnabled || Platform.isLinux || Platform.isWindows;
+      _webDavMemoryFallbackOverride ??
+      (_fallbackEnabled || Platform.isLinux || Platform.isWindows);
 
-  /// Salva le credenziali WebDAV con UNA sola scrittura atomica. Non tocca
-  /// la sessione backend: il cambio trasporto è orchestrato dal provider
+  /// Cancella il bundle WebDAV dallo storage sicuro. Se la delete fallisce
+  /// ma una rilettura conferma che il bundle non c'è, l'errore è innocuo e
+  /// viene assorbito; se il bundle c'è ancora (o non si riesce a
+  /// verificarlo) l'errore viene propagato.
+  Future<void> _deleteWebDavBundle() async {
+    try {
+      await _storage.delete(key: _webDavKey);
+      await _storage.delete(key: _legacyWebDavKey);
+      _webDavPersisted = false;
+    } catch (e) {
+      String? raw;
+      try {
+        raw = await _storage.read(key: _webDavKey);
+      } catch (_) {
+        _webDavPersisted = null;
+        rethrow;
+      }
+      if (raw != null) {
+        _webDavPersisted = true;
+        rethrow;
+      }
+      _webDavPersisted = false;
+    }
+  }
+
+  /// Salva le credenziali WebDAV con UNA sola scrittura atomica. L'URL
+  /// viene canonicalizzato con [cleanServerUrl]: userinfo, query o fragment
+  /// lanciano [ServerUrlException] e non vengono mai salvati. Non tocca la
+  /// sessione backend: il cambio trasporto è orchestrato dal provider
   /// (anteprima, conferme, wipe), che chiama esplicitamente
   /// [clearAuth]/[clearWebDavCredentials] quando la decisione è presa.
+  ///
+  /// Se lo storage sicuro non è scrivibile le credenziali restano solo in
+  /// memoria (vedi [isWebDavCredentialsMemoryOnly]). Se però un vecchio
+  /// bundle persistito non può essere rimosso, lancia [StateError]: le
+  /// nuove credenziali sono attive in memoria, ma al riavvio quelle vecchie
+  /// potrebbero riemergere, e questo non deve accadere in silenzio.
   Future<void> saveWebDavCredentials(
     StoredWebDavCredentials credentials,
   ) async {
-    final clean = credentials.normalized();
-    if (!clean.isUsable) {
+    if (!credentials.isUsable) {
       throw ArgumentError(
-        'credenziali WebDAV non valide: URL, username o password mancanti',
+        'credenziali WebDAV non valide: URL, username, password o cartella',
       );
     }
+    final clean = credentials.normalized();
     await _ensureLegacyMigration();
     try {
       await _storage.write(key: _webDavKey, value: jsonEncode(clean.toJson()));
       _memoryOnlyWebDav = null;
+      _webDavPersisted = true;
     } catch (e) {
       if (!_webDavMemoryFallback) rethrow;
       debugPrint(
@@ -761,10 +915,17 @@ class SecureStorageService {
       );
       _memoryOnlyWebDav = clean;
       // Un vecchio bundle rimasto nello storage non deve resuscitare al
-      // prossimo avvio scavalcando queste credenziali.
+      // prossimo avvio scavalcando queste credenziali. Se non si riesce a
+      // rimuoverlo (o a verificare che non ci sia), segnala invece di
+      // fingere che sia tutto a posto.
       try {
-        await _storage.delete(key: _webDavKey);
-      } catch (_) {}
+        await _deleteWebDavBundle();
+      } catch (_) {
+        throw StateError(
+          'credenziali WebDAV attive solo in memoria, ma un vecchio bundle '
+          'persistito non è stato rimosso: potrebbe riemergere al riavvio',
+        );
+      }
     }
   }
 
@@ -776,6 +937,7 @@ class SecureStorageService {
     if (memory != null && memory.isUsable) return memory;
     try {
       final raw = await _storage.read(key: _webDavKey);
+      _webDavPersisted = raw != null;
       return StoredWebDavCredentials.fromJsonString(raw);
     } catch (e) {
       if (!_webDavMemoryFallback) rethrow;
@@ -788,19 +950,26 @@ class SecureStorageService {
   }
 
   /// Cancella SOLO le credenziali WebDAV (disconnessione o cambio
-  /// trasporto), senza toccare la sessione backend. Su desktop/fallback un
-  /// errore di cancellazione non viene propagato: lì il bundle o non è mai
-  /// stato persistito o lo storage è già noto inaccessibile. Altrove
-  /// l'errore sale: una password app che resta sul dispositivo dopo la
-  /// disconnessione non deve passare inosservata.
+  /// trasporto), senza toccare la sessione backend.
+  ///
+  /// Se il bundle era solo in memoria e mai persistito, un errore di
+  /// delete è innocuo e viene assorbito. Se un bundle potrebbe essere
+  /// persistito (anche su Linux/Windows senza servizio segreti) e la
+  /// cancellazione fallisce senza poter verificare l'assenza, l'errore
+  /// viene propagato: la disconnessione non deve sembrare riuscita mentre
+  /// una password app resta sul dispositivo.
   Future<void> clearWebDavCredentials() async {
     await _ensureLegacyMigration();
+    final knownNeverPersisted = _webDavPersisted == false;
     _memoryOnlyWebDav = null;
     try {
-      await _storage.delete(key: _webDavKey);
-      await _storage.delete(key: _legacyWebDavKey);
+      await _deleteWebDavBundle();
     } catch (e) {
-      if (!_webDavMemoryFallback) rethrow;
+      if (!knownNeverPersisted) rethrow;
+      debugPrint(
+        'SecureStorage: delete bundle WebDAV fallita ($e), ma non era mai '
+        'stato persistito.',
+      );
     }
     if (_fallbackEnabled) {
       // Difesa in profondità: il bundle non viene mai scritto nel fallback,
@@ -819,6 +988,10 @@ class SecureStorageService {
     _memoryOnlyWebDav = null;
     final firstError = await _deleteKeys(_clearedKeys);
     // Keep serverUrl for user convenience unless explicitly cleared
-    if (firstError != null) throw firstError;
+    if (firstError != null) {
+      _webDavPersisted = null;
+      throw firstError;
+    }
+    _webDavPersisted = false;
   }
 }
