@@ -1,0 +1,154 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
+import 'package:scripta/features/attachments/models/attachment_auto_download.dart';
+import 'package:scripta/features/attachments/services/attachment_store.dart';
+import 'package:scripta/features/attachments/services/attachment_transfer_service.dart';
+import 'package:scripta/features/attachments/services/blob_api_service.dart';
+
+Uint8List pdf() => Uint8List.fromList([
+  ...'%PDF-1.4\n'.codeUnits,
+  ...List<int>.filled(100, 0x20),
+  ...'%%EOF'.codeUnits,
+]);
+
+AttachmentRow row(String id, List<int> bytes, int uploadState) => AttachmentRow(
+  id: id,
+  name: 'doc.pdf',
+  folderId: null,
+  kind: 'pdf',
+  mime: 'application/pdf',
+  sizeBytes: bytes.length,
+  sha256: sha256.convert(bytes).toString(),
+  isFavorite: false,
+  isPinned: false,
+  createdAt: 1000,
+  updatedAt: 2000,
+  deletedAt: null,
+  uploadState: uploadState,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory tmp;
+  late AttachmentStore store;
+  late AttachmentsDao dao;
+
+  setUp(() async {
+    AppDatabase.ensureFactoryInitialized();
+    await AppDatabase.instance.close();
+    tmp = await Directory.systemTemp.createTemp('scripta_webdav_transfer_');
+    AppDatabase.debugDatabasePathOverride = p.join(tmp.path, 'test.db');
+    store = AttachmentStore(
+      rootProvider: () async => Directory(p.join(tmp.path, 'store')),
+    );
+    dao = AttachmentsDao();
+  });
+
+  tearDown(() async {
+    await AppDatabase.instance.close();
+    AppDatabase.debugDatabasePathOverride = null;
+    if (await tmp.exists()) await tmp.delete(recursive: true);
+  });
+
+  AttachmentTransferService service({
+    required WebDavBlobTransfer upload,
+    required WebDavBlobTransfer download,
+    void Function()? onUploaded,
+    void Function()? onQuota,
+  }) => AttachmentTransferService(
+    dao: dao,
+    store: store,
+    api: BlobApiService(),
+    authorized: <T>(call) async => throw StateError('backend non usato'),
+    canTransfer: () => true,
+    autoDownloadPolicy: () => AttachmentAutoDownload.never,
+    isWebDavTransport: () => true,
+    webdavUpload: upload,
+    webdavDownload: download,
+    onUploaded: onUploaded,
+    onQuotaExceeded: onQuota,
+  );
+
+  test('upload WebDAV: pending caricato, markUploaded, onUploaded', () async {
+    final bytes = pdf();
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    await dao.insert(
+      row('00000000-0000-4000-8000-000000000007', bytes, 1),
+    );
+    var uploaded = 0;
+    var notified = 0;
+    final svc = service(
+      upload: (r, onProgress) async {
+        uploaded++;
+        onProgress(r.sizeBytes, r.sizeBytes);
+      },
+      download: (r, onProgress) async => fail('nessun download atteso'),
+      onUploaded: () => notified++,
+    );
+    await svc.pump();
+    expect(uploaded, 1);
+    expect(notified, 1);
+    final rows = await dao.getAllActive();
+    expect(rows.single.uploadState, 0);
+  });
+
+  test('download manuale WebDAV anche con policy never', () async {
+    final bytes = pdf();
+    final placeholder = row(
+      '00000000-0000-4000-8000-000000000008',
+      bytes,
+      0,
+    );
+    await dao.insert(placeholder);
+    expect(await store.exists(placeholder.sha256), isFalse);
+    final svc = service(
+      upload: (r, onProgress) async => fail('nessun upload atteso'),
+      download: (r, onProgress) async {
+        await store.ingestStream(
+          source: Stream.value(bytes),
+          fileName: r.name,
+          maxBytes: 10000,
+        );
+        onProgress(bytes.length, bytes.length);
+      },
+    );
+    await svc.pump();
+    expect(await store.exists(placeholder.sha256), isFalse);
+    await svc.enqueueDownload(placeholder.id, userInitiated: true);
+    expect(await store.exists(placeholder.sha256), isTrue);
+  });
+
+  test('quota WebDAV: pausa e callback, resta pending', () async {
+    final bytes = pdf();
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    await dao.insert(
+      row('00000000-0000-4000-8000-000000000009', bytes, 1),
+    );
+    var quota = 0;
+    final svc = service(
+      upload: (r, onProgress) async => throw const WebDavTransferFailure(
+        TransferError.quota,
+        quota: true,
+      ),
+      download: (r, onProgress) async {},
+      onQuota: () => quota++,
+    );
+    await svc.pump();
+    expect(quota, 1);
+    expect((await dao.getAllActive()).single.uploadState, 1);
+  });
+}
