@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io' show HandshakeException;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:scripta/features/sync/webdav/webdav_client.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
 import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
@@ -406,13 +408,13 @@ void main() {
       final honoring = seeded();
       expect(await clientFor(honoring).verifyPreconditions(), isTrue);
       expect(
-        honoring.allPaths.where((p) => p.contains('scripta-probe')),
+        honoring.allPaths.where((p) => p.contains('scripta-tmp')),
         isEmpty,
       );
       final ignoring = seeded(honor: false);
       expect(await clientFor(ignoring).verifyPreconditions(), isFalse);
       expect(
-        ignoring.allPaths.where((p) => p.contains('scripta-probe')),
+        ignoring.allPaths.where((p) => p.contains('scripta-tmp')),
         isEmpty,
       );
     });
@@ -568,6 +570,306 @@ void main() {
       );
       expect(entries.single.isCollection, isTrue);
       expect(entries.single.segments, ['notes']);
+    });
+  });
+
+  group('review P1/P2', () {
+    test(
+      'propfind lega href a richiesta: depth0 e figli diretti depth1',
+      () async {
+        String resp(String href) =>
+            '<d:response><d:href>$href</d:href><d:propstat><d:prop>'
+            '<d:resourcetype/><d:getetag>"e"</d:getetag>'
+            '<d:getcontentlength>1</d:getcontentlength></d:prop>'
+            '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>';
+        final body =
+            '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">'
+            '${resp('/remote.php/dav/files/user/Scripta/notes/')}'
+            '${resp('/remote.php/dav/files/user/Scripta/notes/ok.md')}'
+            '${resp('/remote.php/dav/files/user/Scripta/notes/sub/deep.md')}'
+            '${resp('/remote.php/dav/files/user/Scripta/manifest.json')}'
+            '${resp('/remote.php/dav/files/user/Scripta/attachments/evil.jpg')}'
+            '</d:multistatus>';
+        final server = seeded();
+        server.intercept = (r) =>
+            r.method == 'PROPFIND' ? http.Response(body, 207) : null;
+        final client = clientFor(server);
+        final depth1 = await client.propfind(const ['notes'], depth: 1);
+        expect(depth1.map((e) => e.segments.join('/')), [
+          'notes',
+          'notes/ok.md',
+        ]);
+        final depth0 = await client.propfind(const ['notes'], depth: 0);
+        expect(depth0.map((e) => e.segments.join('/')), ['notes']);
+        final stat = await client.stat(const ['notes']);
+        expect(stat!.segments, ['notes']);
+      },
+    );
+
+    test('guardie segmenti vuoti e move self/discendente', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      await expectLater(
+        client.delete(const []),
+        throwsA(isA<WebDavException>()),
+      );
+      await expectLater(
+        client.putBytes(const [], [1]),
+        throwsA(isA<WebDavException>()),
+      );
+      await expectLater(
+        client.move(const ['a'], const ['a']),
+        throwsA(isA<WebDavException>()),
+      );
+      await expectLater(
+        client.move(const ['a'], const ['a', 'b']),
+        throwsA(isA<WebDavException>()),
+      );
+      await expectLater(
+        client.move(const [], const ['b']),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(server.requests, isEmpty);
+    });
+
+    test('TLS/handshake mappato kind tls non retryable, senza URL', () async {
+      final server = seeded();
+      server.intercept = (_) =>
+          throw const HandshakeException('cert for cloud.example.com');
+      try {
+        await clientFor(server).options();
+        fail('doveva lanciare');
+      } on WebDavException catch (e) {
+        expect(e.kind, WebDavErrorKind.tls);
+        expect(e.retryable, isFalse);
+        expect(e.toString(), isNot(contains('cloud.example.com')));
+      }
+    });
+
+    test('errori stream download mappati WebDavException', () async {
+      final streaming = MockClient.streaming((request, body) async {
+        return http.StreamedResponse(
+          Stream<List<int>>.error(
+            http.ClientException('socket reset https://cloud.example.com/x'),
+          ),
+          200,
+          headers: {'etag': '"e1"'},
+        );
+      });
+      final client = WebDavClient(
+        baseUrl: baseUrl,
+        username: 'user',
+        password: 'app-password',
+        httpClient: streaming,
+      );
+      final download = await client.download(const ['a.md'], maxBytes: 100);
+      await expectLater(
+        download.stream.toList(),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.network,
+          ),
+        ),
+      );
+    });
+
+    test('upload: stream rotto e conteggio errato = localError', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      await expectLater(
+        client.putStream(
+          const ['a.bin'],
+          Stream<List<int>>.error(StateError('disco rotto')),
+          contentLength: 10,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.localError,
+          ),
+        ),
+      );
+      await expectLater(
+        client.putStream(
+          const ['a.bin'],
+          Stream.fromIterable([
+            [1, 2, 3],
+          ]),
+          contentLength: 10,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.localError,
+          ),
+        ),
+      );
+      await expectLater(
+        client.putStream(
+          const ['a.bin'],
+          Stream.fromIterable([List.filled(20, 1)]),
+          contentLength: 10,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.localError,
+          ),
+        ),
+      );
+    });
+
+    test('discovery: mismatch utente, legacy ownCloud, username dot', () {
+      expect(
+        () => discoverNextcloudWebDavUrl(
+          'https://cloud.example.com/remote.php/dav/files/altro/Scripta',
+          'user',
+        ),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(
+        discoverNextcloudWebDavUrl(
+          'https://cloud.example.com/remote.php/webdav',
+          'user',
+        ),
+        'https://cloud.example.com/remote.php/webdav/Scripta',
+      );
+      expect(
+        () => discoverNextcloudWebDavUrl('https://cloud.example.com', '..'),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(isValidWebDavFolderName(' Scripta'), isFalse);
+      expect(isValidWebDavFolderName('Scripta '), isFalse);
+      expect(isValidWebDavFolderName('Scr\u202eipta'), isFalse);
+      expect(isValidWebDavFolderName('Le mie note'), isTrue);
+    });
+
+    test('password normalization solo esplicita', () async {
+      final grouped = FakeWebDavServer(password: 'abcd efgh ijkl mnop');
+      grouped.seedCollection(baseSegments);
+      final plain = WebDavClient(
+        baseUrl: baseUrl,
+        username: 'user',
+        password: 'abcd efgh ijkl mnop',
+        httpClient: grouped.client,
+      );
+      await plain.options(); // intatta: auth ok
+
+      final nextcloud = FakeWebDavServer(password: 'abcdefghijklmnop');
+      nextcloud.seedCollection(baseSegments);
+      final normalized = WebDavClient(
+        baseUrl: baseUrl,
+        username: 'user',
+        password: 'abcd efgh ijkl mnop',
+        httpClient: nextcloud.client,
+        normalizeAppPassword: true,
+      );
+      await normalized.options();
+    });
+
+    test('OPTIONS senza DAV/Allow, Digest-only, mkcol 405 su file', () async {
+      final noHeaders = seeded();
+      noHeaders.intercept = (_) => http.Response('', 200);
+      await expectLater(
+        clientFor(noHeaders).options(),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.notWebDav,
+          ),
+        ),
+      );
+
+      final digest = seeded();
+      digest.intercept = (_) => http.Response(
+        '',
+        401,
+        headers: {'www-authenticate': 'Digest realm="dav", nonce="x"'},
+      );
+      await expectLater(
+        clientFor(digest).options(),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.digestOnly,
+          ),
+        ),
+      );
+
+      final server = seeded();
+      server.seedFile([...baseSegments, 'notes'], [1]);
+      await expectLater(
+        clientFor(server).mkcol(const ['notes']),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test(
+      '408/425 retryable, Retry-After overflow, delete 202, 304 spurio',
+      () async {
+        for (final status in [408, 425]) {
+          final server = seeded();
+          server.intercept = (_) => http.Response('', status);
+          try {
+            await clientFor(server).options();
+            fail('doveva lanciare');
+          } on WebDavException catch (e) {
+            expect(e.retryable, isTrue, reason: 'HTTP $status');
+          }
+        }
+        expect(
+          parseRetryAfter('99999999999999999999'),
+          const Duration(hours: 1),
+        );
+
+        final accepted = seeded();
+        accepted.intercept = (_) => http.Response('', 202);
+        await expectLater(
+          clientFor(accepted).delete(const ['a.md']),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.retryable,
+              'retryable',
+              isTrue,
+            ),
+          ),
+        );
+
+        final spurious = seeded();
+        spurious.intercept = (_) => http.Response('', 304);
+        await expectLater(
+          clientFor(spurious).getBytes(const ['a.md'], maxBytes: 10),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.kind,
+              'kind',
+              WebDavErrorKind.invalidResponse,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('atomico ritorna ETag MOVE; grammatica ETag', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      final etag = await client.putBytesAtomically(const [
+        'a.md',
+      ], utf8.encode('x'));
+      expect(etag, isNotNull);
+      expect(strongETagOrNull(etag), etag);
+      expect(strongETagOrNull('"con spazio"'), isNull);
+      expect(strongETagOrNull('"a"b"'), isNull);
+      expect(strongETagOrNull('"${'x' * 300}"'), isNull);
+      expect(strongETagOrNull('W/"abc"'), isNull);
+      expect(strongETagOrNull('"abc-123_~"'), '"abc-123_~"');
     });
   });
 }

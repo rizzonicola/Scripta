@@ -142,10 +142,16 @@ class WebDavManifest {
   /// id) con `checksum` = SHA-256 del payload canonico senza checksum.
   /// Valida prima: un manifest locale invalido non deve mai partire.
   List<int> encode() {
-    _validate();
-    final payload = _payload();
-    final full = {...payload, 'checksum': _checksumOf(payload)};
-    return utf8.encode(_canonicalJson(full));
+    try {
+      _validate();
+      final payload = _payload();
+      final full = {...payload, 'checksum': _checksumOf(payload)};
+      final bytes = utf8.encode(_canonicalJson(full));
+      if (bytes.length > kWebDavManifestMaxBytes) throw _invalid();
+      return bytes;
+    } on StackOverflowError {
+      throw _invalid();
+    }
   }
 
   String get checksum {
@@ -160,13 +166,31 @@ class WebDavManifest {
     if (bytes.length > kWebDavManifestMaxBytes) {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
-    final Object? decoded;
+    final String text;
     try {
-      decoded = jsonDecode(utf8.decode(bytes));
+      text = utf8.decode(bytes);
     } on FormatException {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
+    // Pre-scan iterativo: profondità e chiavi duplicate rifiutate prima
+    // di jsonDecode (annidamento ostile = StackOverflow nel parser).
+    _prescanJson(text);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw const WebDavException(WebDavErrorKind.invalidResponse);
+    } on StackOverflowError {
+      throw _invalid();
+    }
     if (decoded is! Map<String, dynamic>) throw _invalid();
+    // Format PRIMA delle chiavi strict: un manifest futuro con campi
+    // nuovi deve dare unsupportedFormat, non validation (§5).
+    final format = decoded['format'];
+    if (format is! int || format < 1) throw _invalid();
+    if (format > kWebDavManifestFormat) {
+      throw WebDavUnsupportedFormatException(format);
+    }
     _requireKeys(
       decoded,
       const {
@@ -183,11 +207,6 @@ class WebDavManifest {
       },
       optional: const {'ordering'},
     );
-    final format = decoded['format'];
-    if (format is! int || format < 1) throw _invalid();
-    if (format > kWebDavManifestFormat) {
-      throw WebDavUnsupportedFormatException(format);
-    }
     final manifest = WebDavManifest(
       vaultId: _string(decoded, 'vault_id'),
       generation: _int(decoded, 'generation'),
@@ -212,12 +231,22 @@ class WebDavManifest {
           ? null
           : _decodeOrdering(decoded['ordering']),
     );
-    manifest._validate();
+    // Checksum PRIMA della validazione semantica pesante: un manifest
+    // troncato/corrotto si scarta senza pagare O(n) di controlli. Non
+    // indebolisce nulla: chi è ostile può calcolare un checksum valido,
+    // e in quel caso _validate gira comunque per intero.
     final declared = decoded['checksum'];
     if (declared is! String || !isValidSha256Hex(declared)) throw _invalid();
-    if (declared != manifest.checksum) {
+    final String computed;
+    try {
+      computed = _checksumOf(manifest._payload());
+    } on StackOverflowError {
+      throw _invalid();
+    }
+    if (declared != computed) {
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
+    manifest._validate();
     return manifest;
   }
 
@@ -269,6 +298,9 @@ class WebDavManifest {
     if (prevManifestSha256 != null && !isValidSha256Hex(prevManifestSha256!)) {
       throw _invalid();
     }
+    // Coerenza catena: generation 1 è la prima (niente prev), oltre
+    // deve esistere il hash del manifest precedente (§5).
+    if ((generation == 1) != (prevManifestSha256 == null)) throw _invalid();
     _timestamp(generatedAt);
     if (folders.length > kWebDavManifestMaxFolders ||
         notes.length > kWebDavManifestMaxNotes ||
@@ -277,11 +309,12 @@ class WebDavManifest {
     }
 
     final folderIds = <String>{};
+    final allIds = <String>{vaultId};
     var descendantTotal = 0;
     for (final entry in folders) {
       final f = entry.folder;
       _id(f.id);
-      if (!folderIds.add(f.id)) throw _invalid();
+      if (!folderIds.add(f.id) || !allIds.add(f.id)) throw _invalid();
       _text(f.name, 1000);
       if (f.parentId != null) _id(f.parentId!);
       if (f.parentId == f.id) throw _invalid();
@@ -298,16 +331,27 @@ class WebDavManifest {
         if (!seen.add(id)) throw _invalid();
       }
     }
-    // Riferimenti e aciclicità delle cartelle.
+    // Riferimenti e aciclicità in O(n): DFS iterativa memoizzata
+    // (0=ignoto, 1=in visita, 2=ok). Una catena da 10k cartelle non deve
+    // costare O(n^2) né traboccare lo stack.
     final parentOf = {for (final e in folders) e.folder.id: e.folder.parentId};
+    final state = <String, int>{};
     for (final entry in folders) {
-      var current = entry.folder.parentId;
-      final chain = <String>{entry.folder.id};
-      while (current != null) {
-        if (!folderIds.contains(current) || !chain.add(current)) {
-          throw _invalid();
-        }
-        current = parentOf[current];
+      var current = entry.folder.id;
+      final path = <String>[];
+      while (true) {
+        final mark = state[current] ?? 0;
+        if (mark == 2) break;
+        if (mark == 1) throw _invalid(); // ciclo
+        state[current] = 1;
+        path.add(current);
+        final parent = parentOf[current];
+        if (parent == null) break;
+        if (!folderIds.contains(parent)) throw _invalid();
+        current = parent;
+      }
+      for (final id in path) {
+        state[id] = 2;
       }
     }
 
@@ -315,7 +359,7 @@ class WebDavManifest {
     for (final entry in notes) {
       final n = entry.note;
       _id(n.id);
-      if (!noteIds.add(n.id)) throw _invalid();
+      if (!noteIds.add(n.id) || !allIds.add(n.id)) throw _invalid();
       if (n.content.isNotEmpty) throw _invalid();
       _text(n.title, 10000);
       if (n.folderId != null &&
@@ -326,7 +370,10 @@ class WebDavManifest {
       if (n.orderIndex < 0 || n.orderIndex > 0x7fffffff) throw _invalid();
       _timestamp(n.createdAt);
       _timestamp(n.updatedAt);
-      if (n.deletedAt != null) _timestamp(n.deletedAt!);
+      if (n.deletedAt != null) {
+        _timestamp(n.deletedAt!);
+        if (n.deletedAt! < n.createdAt) throw _invalid();
+      }
       _timestamp(entry.contentUpdatedAt);
       if (entry.size < 0 || entry.size > kWebDavNoteMaxBytes) throw _invalid();
       if (n.deletedAt == null) {
@@ -339,8 +386,9 @@ class WebDavManifest {
     final attachmentIds = <String>{};
     for (final a in attachments) {
       _id(a.id);
-      if (!attachmentIds.add(a.id)) throw _invalid();
+      if (!attachmentIds.add(a.id) || !allIds.add(a.id)) throw _invalid();
       _text(a.name, 512);
+      if (a.name.contains('/') || a.name.contains(r'\')) throw _invalid();
       if (a.folderId != null &&
           (!_uuidPattern.hasMatch(a.folderId!) ||
               !folderIds.contains(a.folderId))) {
@@ -352,11 +400,22 @@ class WebDavManifest {
       }
       _timestamp(a.createdAt);
       _timestamp(a.updatedAt);
-      if (a.deletedAt != null) _timestamp(a.deletedAt!);
+      if (a.deletedAt != null) {
+        _timestamp(a.deletedAt!);
+        if (a.deletedAt! < a.createdAt) throw _invalid();
+      }
       if (a.deletedAt == null) {
         if (!isValidSha256Hex(a.sha256) || a.sizeBytes == 0) throw _invalid();
       } else if (a.sha256.isNotEmpty && !isValidSha256Hex(a.sha256)) {
         throw _invalid();
+      }
+    }
+
+    // descendant_ids: solo entità note nel manifest, mai la cartella
+    // stessa (un tombstone ostile non inventa vittime).
+    for (final entry in folders) {
+      for (final id in entry.descendantIds) {
+        if (id == entry.folder.id || !allIds.contains(id)) throw _invalid();
       }
     }
 
@@ -370,6 +429,10 @@ class WebDavManifest {
   }
 
   static void _validateOrderingData(Map<String, dynamic> data) {
+    // Profondità prima di qualsiasi ricorsione (canonical/sanitize):
+    // un ordering annidato ostile non deve traboccare lo stack, in
+    // decode come in encode.
+    _requireShallow(data, 8);
     for (final key in data.keys) {
       if (!const {'folders', 'sort_modes', 'folder_orders'}.contains(key)) {
         throw _invalid();
@@ -380,14 +443,54 @@ class WebDavManifest {
     // valori scartati in silenzio da un manifest ostile.
     final expected = {for (final key in data.keys) key: sanitized[key]};
     if (_canonicalJson(expected) != _canonicalJson(data)) throw _invalid();
-    var entries = 0;
-    final folderOrders = data['folder_orders'];
-    if (folderOrders is Map) {
-      for (final value in folderOrders.values) {
-        if (value is List) entries += value.length;
+
+    final token = RegExp(r'^[a-z0-9_-]{1,64}$');
+    final foldersMap = data['folders'];
+    if (foldersMap != null) {
+      if (foldersMap is! Map || foldersMap.length > kWebDavManifestMaxFolders) {
+        throw _invalid();
+      }
+      for (final key in foldersMap.keys) {
+        if (key is! String || !isValidWebDavId(key)) throw _invalid();
       }
     }
-    if (entries > kWebDavManifestMaxNotes) throw _invalid();
+    final sortModes = data['sort_modes'];
+    if (sortModes != null) {
+      if (sortModes is! Map || sortModes.length > 100) throw _invalid();
+      for (final entry in sortModes.entries) {
+        if (entry.key is! String ||
+            !token.hasMatch(entry.key as String) ||
+            entry.value is! String ||
+            !token.hasMatch(entry.value as String)) {
+          throw _invalid();
+        }
+      }
+    }
+    var entries = 0;
+    final folderOrders = data['folder_orders'];
+    if (folderOrders != null) {
+      if (folderOrders is! Map ||
+          folderOrders.length > kWebDavManifestMaxFolders + 2) {
+        throw _invalid();
+      }
+      for (final entry in folderOrders.entries) {
+        final key = entry.key;
+        if (key is! String ||
+            !(isValidWebDavId(key) || key == 'root' || key == 'all')) {
+          throw _invalid();
+        }
+        final value = entry.value;
+        if (value is! List) throw _invalid();
+        entries += value.length;
+        if (entries > kWebDavManifestMaxNotes) throw _invalid();
+        final seen = <String>{};
+        for (final id in value) {
+          if (id is! String || !isValidWebDavId(id) || !seen.add(id)) {
+            throw _invalid();
+          }
+        }
+      }
+    }
     if (utf8.encode(_canonicalJson(data)).length > 1024 * 1024) {
       throw _invalid();
     }
@@ -409,6 +512,14 @@ void _text(String value, int maxLength) {
   for (final rune in value.runes) {
     if (rune < 0x20 && rune != 0x09 && rune != 0x0a) throw _invalid();
     if (rune == 0x7f) throw _invalid();
+    // Bidi override/isolate e marcatori direzionali: spoofing visivo.
+    if ((rune >= 0x202a && rune <= 0x202e) ||
+        (rune >= 0x2066 && rune <= 0x2069) ||
+        rune == 0x200e ||
+        rune == 0x200f ||
+        rune == 0xfeff) {
+      throw _invalid();
+    }
   }
 }
 
@@ -600,4 +711,122 @@ WebDavManifestOrdering _decodeOrdering(Object? raw) {
     deviceId: _string(raw, 'device_id'),
     data: data,
   );
+}
+
+/// Profondità massima JSON accettata nel manifest (legittimo: ~6).
+const int kWebDavManifestMaxJsonDepth = 64;
+
+/// Pre-scan iterativo del JSON grezzo: profondità di annidamento e
+/// chiavi duplicate negli oggetti, rifiutate prima di jsonDecode.
+/// Scansione a stati con stack esplicito, nessuna ricorsione.
+void _prescanJson(String text) {
+  final units = text.codeUnits;
+  var i = 0;
+  // Frame: (isObject, chiavi viste o null, attendeChiave)
+  final stack = <({bool isObject, Set<String>? keys, bool expectKey})>[];
+
+  String parseString() {
+    // units[i] == '"'
+    final start = i;
+    i++;
+    while (i < units.length) {
+      final unit = units[i];
+      if (unit == 0x5c) {
+        i += 2; // escape: salta il carattere escapato
+        continue;
+      }
+      if (unit == 0x22) {
+        i++;
+        try {
+          return jsonDecode(text.substring(start, i)) as String;
+        } on FormatException {
+          throw const WebDavException(WebDavErrorKind.invalidResponse);
+        }
+      }
+      i++;
+    }
+    throw const WebDavException(WebDavErrorKind.invalidResponse);
+  }
+
+  void afterValue() {
+    if (stack.isEmpty) return;
+    final top = stack.last;
+    if (top.isObject && top.expectKey) {
+      // Valore dove attendevamo una chiave: JSON rotto, lascia decidere
+      // a jsonDecode; qui interessa solo profondità/duplicate.
+      return;
+    }
+  }
+
+  while (i < units.length) {
+    final unit = units[i];
+    if (unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d) {
+      i++;
+      continue;
+    }
+    switch (unit) {
+      case 0x7b: // {
+        if (stack.length >= kWebDavManifestMaxJsonDepth) throw _invalid();
+        stack.add((isObject: true, keys: <String>{}, expectKey: true));
+        i++;
+      case 0x5b: // [
+        if (stack.length >= kWebDavManifestMaxJsonDepth) throw _invalid();
+        stack.add((isObject: false, keys: null, expectKey: false));
+        i++;
+      case 0x7d: // }
+      case 0x5d: // ]
+        if (stack.isNotEmpty) stack.removeLast();
+        i++;
+        afterValue();
+      case 0x22: // "
+        final value = parseString();
+        if (stack.isNotEmpty && stack.last.isObject && stack.last.expectKey) {
+          if (!stack.last.keys!.add(value)) throw _invalid(); // duplicata
+          final top = stack.removeLast();
+          stack.add((isObject: true, keys: top.keys, expectKey: false));
+        }
+      case 0x2c: // ,
+        if (stack.isNotEmpty && stack.last.isObject) {
+          final top = stack.removeLast();
+          stack.add((isObject: true, keys: top.keys, expectKey: true));
+        }
+        i++;
+      case 0x3a: // :
+        i++;
+      default:
+        // Numero/true/false/null: consuma fino a delimitatore.
+        while (i < units.length &&
+            !const {
+              0x20,
+              0x09,
+              0x0a,
+              0x0d,
+              0x2c,
+              0x7d,
+              0x5d,
+            }.contains(units[i])) {
+          i++;
+        }
+        afterValue();
+    }
+  }
+}
+
+/// Verifica iterativa che [value] non superi [maxDepth] livelli di
+/// Map/List (cicli inclusi: la profondità cresce e scatta il tetto).
+void _requireShallow(Object? value, int maxDepth) {
+  final stack = <(Object?, int)>[(value, 0)];
+  while (stack.isNotEmpty) {
+    final (current, depth) = stack.removeLast();
+    if (depth > maxDepth) throw _invalid();
+    if (current is Map) {
+      for (final entry in current.values) {
+        stack.add((entry, depth + 1));
+      }
+    } else if (current is List) {
+      for (final entry in current) {
+        stack.add((entry, depth + 1));
+      }
+    }
+  }
 }

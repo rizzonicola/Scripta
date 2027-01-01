@@ -47,8 +47,20 @@ enum WebDavErrorKind {
   /// Altri status HTTP inattesi.
   httpError,
 
-  /// Errore di rete (DNS, connessione, TLS): distinto da [timeout].
+  /// Errore di rete (DNS, connessione): distinto da [timeout] e [tls].
   network,
+
+  /// TLS/handshake/certificato: non retryable, va risolto dall'utente
+  /// (mai eccezioni per-host o certificati self-signed, §8).
+  tls,
+
+  /// Il server offre solo Digest (Apache mod_dav tipico): nessun
+  /// downgrade silenzioso, errore chiaro (§8).
+  digestOnly,
+
+  /// Errore locale (stream sorgente upload rotto, byte != dichiarati):
+  /// non è colpa del server, non retryable in automatico.
+  localError,
 
   /// Scadenza superata.
   timeout,
@@ -111,6 +123,12 @@ class WebDavException implements Exception {
         retryable: true,
         retryAfter: retryAfter,
       ),
+      408 || 425 => WebDavException(
+        WebDavErrorKind.serverError,
+        statusCode: status,
+        retryable: true,
+        retryAfter: retryAfter,
+      ),
       429 => WebDavException(
         WebDavErrorKind.rateLimited,
         statusCode: status,
@@ -156,6 +174,11 @@ Duration? parseRetryAfter(String? header, {DateTime? now}) {
   final value = header.trim();
   if (value.isEmpty) return null;
   const maxSeconds = 3600;
+  // Overflow: una sequenza di sole cifre oltre int64 è comunque "molto
+  // più del tetto", non un valore da ignorare.
+  if (RegExp(r'^\d+$').hasMatch(value) && value.length > 9) {
+    return const Duration(seconds: maxSeconds);
+  }
   final seconds = int.tryParse(value);
   if (seconds != null) {
     if (seconds < 0) return null;

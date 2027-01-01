@@ -82,13 +82,35 @@ Map<String, dynamic> decodedSample() =>
     jsonDecode(utf8.decode(sample().encode())) as Map<String, dynamic>;
 
 /// Ricodifica un payload mutato con checksum coerente, per testare la
-/// validazione e non il checksum.
+/// validazione e non il checksum (che ora viene verificato prima).
 List<int> reencode(Map<String, dynamic> payload) {
-  // Il checksum canonico si ricalcola solo via manifest valido; qui si
-  // usa un checksum qualsiasi e si accetta che i casi invalidi falliscano
-  // in validazione prima del confronto checksum.
+  final copy = Map<String, dynamic>.of(payload)..remove('checksum');
+  // Le liste nel payload canonico sono ordinate per id e i
+  // descendant_ids ordinati: replica minima per i casi di test.
+  for (final key in ['folders', 'notes', 'attachments']) {
+    final list = copy[key];
+    if (list is List) {
+      list.sort(
+        (a, b) => '${(a as Map)['id']}'.compareTo('${(b as Map)['id']}'),
+      );
+    }
+  }
+  payload['checksum'] = sha256Hex(utf8.encode(canonicalJson(copy)));
   return utf8.encode(jsonEncode(payload));
 }
+
+String canonicalJson(Object? value) => switch (value) {
+  null => 'null',
+  bool b => b ? 'true' : 'false',
+  int i => '$i',
+  String s => jsonEncode(s),
+  List list => '[${list.map(canonicalJson).join(',')}]',
+  Map map => () {
+    final keys = map.keys.map((k) => k as String).toList()..sort();
+    return '{${keys.map((k) => '${jsonEncode(k)}:${canonicalJson(map[k])}').join(',')}}';
+  }(),
+  _ => jsonEncode(value),
+};
 
 void main() {
   group('roundtrip', () {
@@ -182,7 +204,7 @@ void main() {
       final payload = decodedSample();
       (payload['notes'] as List).first['title'] = 'Manomesso';
       expect(
-        () => WebDavManifest.decode(reencode(payload)),
+        () => WebDavManifest.decode(utf8.encode(jsonEncode(payload))),
         throwsA(
           isA<WebDavException>().having(
             (e) => e.kind,
@@ -307,6 +329,184 @@ void main() {
       expect(isValidWebDavId(noteId), isTrue);
       expect(isValidWebDavId('../$noteId'), isFalse);
       expect(isValidWebDavId(''), isFalse);
+    });
+  });
+
+  group('review P1/P2', () {
+    test('catena cartelle 10k: validazione lineare con budget', () {
+      String id(int i) =>
+          '00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+      final manifest = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 1000,
+        folders: [
+          for (var i = 0; i < 10000; i++)
+            WebDavManifestFolder(
+              folder: FolderChangeDto(
+                id: id(i),
+                name: 'f$i',
+                parentId: i == 0 ? null : id(i - 1),
+                updatedAt: 1,
+                deletedAt: null,
+              ),
+            ),
+        ],
+      );
+      final watch = Stopwatch()..start();
+      final decoded = WebDavManifest.decode(manifest.encode());
+      watch.stop();
+      expect(decoded.folders, hasLength(10000));
+      // O(n^2) su 10k catena costerebbe secondi; budget largo ma
+      // discriminante.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('ciclo cartelle rifiutato', () {
+      final payload = decodedSample();
+      (payload['folders'] as List).add({
+        'id': deviceId,
+        'name': 'B',
+        'parent_id': folderId,
+        'updated_at': 1,
+        'deleted_at': null,
+      });
+      (payload['folders'] as List).first['parent_id'] = deviceId;
+      expect(
+        () => WebDavManifest.decode(reencode(payload)),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test('JSON annidato profondo: validation, non StackOverflow', () {
+      final deep =
+          '{"format":1,"ordering":{"data":${'{"a":' * 200}1${'}' * 200}}}';
+      expect(
+        () => WebDavManifest.decode(utf8.encode(deep)),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.validation,
+          ),
+        ),
+      );
+      // Encode con ordering annidato localmente.
+      Object nested = 1;
+      for (var i = 0; i < 100; i++) {
+        nested = {'a': nested};
+      }
+      final manifest = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 0,
+        ordering: WebDavManifestOrdering(
+          version: 1,
+          updatedAt: 0,
+          deviceId: deviceId,
+          data: {'folders': nested as Map<String, dynamic>},
+        ),
+      );
+      expect(() => manifest.encode(), throwsA(isA<WebDavException>()));
+    });
+
+    test('format futuro con chiavi nuove = unsupportedFormat', () {
+      final payload = decodedSample()
+        ..['format'] = 99
+        ..['campo_futuro'] = {'x': 1};
+      expect(
+        () => WebDavManifest.decode(utf8.encode(jsonEncode(payload))),
+        throwsA(isA<WebDavUnsupportedFormatException>()),
+      );
+    });
+
+    test('chiavi JSON duplicate rifiutate', () {
+      final text = utf8.decode(sample().encode());
+      final dup = text.replaceFirst(
+        '"generation":7',
+        '"generation":7,"generation":7',
+      );
+      expect(dup, isNot(text));
+      expect(
+        () => WebDavManifest.decode(utf8.encode(dup)),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test('unicità ID globale, descendant noti, deleted>=created, catena', () {
+      final cases = <void Function(Map<String, dynamic>)>[
+        // nota con id uguale a cartella
+        (p) => (p['notes'] as List).first['id'] = folderId,
+        // descendant sconosciuto
+        (p) {
+          final f = (p['folders'] as List).first;
+          f['deleted_at'] = 2000;
+          f['descendant_ids'] = [deviceId];
+        },
+        // descendant = sé stessa
+        (p) {
+          final f = (p['folders'] as List).first;
+          f['deleted_at'] = 2000;
+          f['descendant_ids'] = [folderId];
+        },
+        (p) => (p['notes'] as List).first['deleted_at'] = 1,
+        (p) => p['generation'] = 1, // prev presente con generation 1
+        (p) => p['prev_manifest_sha256'] = null, // generation 7 senza prev
+        // ordering: id duplicato in folder_orders
+        (p) => ((p['ordering'] as Map)['data'] as Map)['folder_orders'] = {
+          folderId: [noteId, noteId],
+        },
+        // ordering: chiave folders non UUID
+        (p) => ((p['ordering'] as Map)['data'] as Map)['folders'] = {
+          'non-uuid': 0,
+        },
+        // nome allegato con slash / bidi
+        (p) => (p['attachments'] as List).first['name'] = 'a/b.jpg',
+        (p) => (p['attachments'] as List).first['name'] = 'foto\u202egpj.jpg',
+      ];
+      for (final mutate in cases) {
+        final payload = decodedSample();
+        mutate(payload);
+        expect(
+          () => WebDavManifest.decode(reencode(payload)),
+          throwsA(isA<WebDavException>()),
+        );
+      }
+    });
+
+    test('encode oltre tetto 32MiB rifiutato', () {
+      final title = 'x' * 10000;
+      String id(int i) =>
+          '00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+      final manifest = WebDavManifest(
+        vaultId: vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 0,
+        notes: [
+          for (var i = 0; i < 3500; i++)
+            WebDavManifestNote(
+              note: NoteChangeDto(
+                id: id(i),
+                title: title,
+                content: '',
+                folderId: null,
+                isFavorite: false,
+                isPinned: false,
+                orderIndex: 0,
+                createdAt: 0,
+                updatedAt: 0,
+                deletedAt: null,
+              ),
+              contentUpdatedAt: 0,
+              sha256: noteSha,
+              size: 1,
+            ),
+        ],
+      );
+      expect(() => manifest.encode(), throwsA(isA<WebDavException>()));
     });
   });
 }

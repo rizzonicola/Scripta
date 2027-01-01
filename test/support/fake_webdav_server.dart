@@ -323,7 +323,12 @@ class FakeWebDavServer {
           : _Node.file(entry.value.bytes!, _nextETag());
       _nodes['$destKey$suffix'] = moved;
     }
-    return http.Response('', created ? 201 : 204);
+    final destNode = _nodes[destKey];
+    return http.Response(
+      '',
+      created ? 201 : 204,
+      headers: {if (destNode?.etag != null) 'etag': destNode!.etag!},
+    );
   }
 }
 

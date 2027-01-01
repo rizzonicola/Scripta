@@ -47,9 +47,20 @@ bool isValidWebDavFolderName(String name) =>
     name.length <= 100 &&
     name != '.' &&
     name != '..' &&
+    name.trim() == name &&
+    !name.endsWith('.') &&
     !name.contains('/') &&
     !name.contains(r'\') &&
-    name.runes.every((r) => r >= 0x20 && r != 0x7f);
+    name.runes.every(
+      (r) =>
+          r >= 0x20 &&
+          r != 0x7f &&
+          !(r >= 0x202a && r <= 0x202e) &&
+          !(r >= 0x2066 && r <= 0x2069) &&
+          r != 0x200e &&
+          r != 0x200f &&
+          r != 0xfeff,
+    );
 
 /// Discovery percorso Nextcloud/ownCloud da URL base (funzione pura, §9):
 /// `https://cloud.example.com` + user + `Scripta` ->
@@ -65,7 +76,10 @@ String discoverNextcloudWebDavUrl(
   final cleaned = _cleanOrThrow(baseUrl);
   final user = username.trim();
   if (user.isEmpty ||
+      user == '.' ||
+      user == '..' ||
       user.contains('/') ||
+      user.contains(r'\') ||
       user.runes.any((r) => r < 0x20 || r == 0x7f)) {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
@@ -83,13 +97,21 @@ String discoverNextcloudWebDavUrl(
   if (davIndex >= 0) {
     final afterUser = davIndex + 4; // remote.php/dav/files/<user>
     if (segments.length < afterUser) {
-      // …/dav/files senza utente: completa con utente + cartella.
       result = [...segments, user, folder];
-    } else if (segments.length == afterUser) {
-      result = [...segments, folder];
     } else {
-      result = segments; // cartella già precisa: rispettata
+      if (segments[davIndex + 3] != user) {
+        throw const WebDavException(WebDavErrorKind.invalidConfig);
+      }
+      result = segments.length == afterUser
+          ? [...segments, folder]
+          : segments; // cartella già precisa: rispettata
     }
+  } else if (_indexOfSequence(segments, const ['remote.php', 'webdav'])
+      case final legacyIndex when legacyIndex >= 0) {
+    // ownCloud legacy: /remote.php/webdav/ è la radice dell'utente.
+    result = segments.length == legacyIndex + 2
+        ? [...segments, folder]
+        : segments;
   } else {
     result = [...segments, 'remote.php', 'dav', 'files', user, folder];
   }
@@ -131,9 +153,16 @@ String _cleanOrThrow(String url) {
 String? strongETagOrNull(String? etag) {
   if (etag == null) return null;
   final value = etag.trim();
-  if (value.length < 2 || value.startsWith('W/')) return null;
+  if (value.length < 2 || value.length > 256 || value.startsWith('W/')) {
+    return null;
+  }
   if (!value.startsWith('"') || !value.endsWith('"')) return null;
-  if (value.runes.any((r) => r < 0x20 || r == 0x7f)) return null;
+  final inner = value.substring(1, value.length - 1);
+  if (inner.codeUnits.any(
+    (u) => !(u == 0x21 || (u >= 0x23 && u <= 0x7e) || u >= 0x80),
+  )) {
+    return null;
+  }
   return value;
 }
 
@@ -218,15 +247,21 @@ class WebDavStreamDownload {
 }
 
 class WebDavClient {
+  /// [normalizeAppPassword]: true solo per provider Nextcloud/ownCloud
+  /// (app password incollate a gruppi con spazi, §9). Default false:
+  /// una password generica WebDAV con spazi resta intatta.
   WebDavClient({
     required String baseUrl,
     required String username,
     required String password,
     http.Client? httpClient,
     this.timeout = kWebDavDefaultTimeout,
+    bool normalizeAppPassword = false,
   }) : _base = Uri.parse(_cleanOrThrow(baseUrl)),
        _username = username.trim(),
-       _password = normalizeWebDavAppPassword(password),
+       _password = normalizeAppPassword
+           ? normalizeWebDavAppPassword(password)
+           : password.trim(),
        _client = httpClient ?? http.Client(),
        _ownsClient = httpClient == null {
     if (_username.isEmpty ||
@@ -313,17 +348,68 @@ class WebDavClient {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     } on TimeoutException {
       throw const WebDavException(WebDavErrorKind.timeout, retryable: true);
-    } on http.ClientException {
-      throw const WebDavException(WebDavErrorKind.network, retryable: true);
+    } on http.ClientException catch (e) {
+      throw _mapTransportError(e);
+    } on Exception catch (e) {
+      if (_isTransportError(e)) throw _mapTransportError(e);
+      rethrow;
     }
+  }
+
+  static bool _isTransportError(Object error) {
+    final type = error.runtimeType.toString();
+    return type.contains('Socket') ||
+        type.contains('Handshake') ||
+        type.contains('Certificate') ||
+        type.contains('Tls') ||
+        type.contains('Http');
+  }
+
+  /// Mappa errori di trasporto (socket/TLS/handshake/certificato) senza
+  /// mai includere messaggio, URL o credenziali nell'eccezione.
+  static WebDavException _mapTransportError(Object error) {
+    if (error is WebDavException) return error;
+    if (error is TimeoutException) {
+      return const WebDavException(WebDavErrorKind.timeout, retryable: true);
+    }
+    final text = '${error.runtimeType} $error'.toLowerCase();
+    if (text.contains('handshake') ||
+        text.contains('certificate') ||
+        text.contains('tls') ||
+        text.contains('ssl')) {
+      return const WebDavException(WebDavErrorKind.tls);
+    }
+    return const WebDavException(WebDavErrorKind.network, retryable: true);
+  }
+
+  static WebDavException _fromResponse(
+    int statusCode,
+    Map<String, String> headers,
+  ) {
+    if (statusCode == 401) {
+      final challenge = (headers['www-authenticate'] ?? '').toLowerCase();
+      if (challenge.contains('digest') && !challenge.contains('basic')) {
+        return const WebDavException(
+          WebDavErrorKind.digestOnly,
+          statusCode: 401,
+        );
+      }
+    }
+    return WebDavException.fromStatus(
+      statusCode,
+      retryAfterHeader: headers['retry-after'],
+    );
   }
 
   void _requireSuccess(http.Response response, Set<int> ok) {
     if (ok.contains(response.statusCode)) return;
-    throw WebDavException.fromStatus(
-      response.statusCode,
-      retryAfterHeader: response.headers['retry-after'],
-    );
+    throw _fromResponse(response.statusCode, response.headers);
+  }
+
+  void _requireSegments(List<String> segments) {
+    if (segments.isEmpty) {
+      throw const WebDavException(WebDavErrorKind.invalidConfig);
+    }
   }
 
   // --- Capacità ------------------------------------------------------------
@@ -345,6 +431,9 @@ class WebDavClient {
       davClasses: split(response.headers['dav']),
       allowedMethods: split(response.headers['allow']),
     );
+    if (caps.davClasses.isEmpty && caps.allowedMethods.isEmpty) {
+      throw const WebDavException(WebDavErrorKind.notWebDav);
+    }
     if (!caps.supportsPropfind || !caps.supportsMove) {
       throw const WebDavException(WebDavErrorKind.notWebDav);
     }
@@ -367,7 +456,7 @@ class WebDavClient {
   /// sbagliato su un file di prova. 412 = supportate; 2xx = il server le
   /// ignora. Il file di prova viene sempre rimosso.
   Future<bool> verifyPreconditions({List<String> segments = const []}) async {
-    final probe = [...segments, '.scripta-probe-${_randomSuffix()}'];
+    final probe = [...segments, 'probe.scripta-tmp-${_randomSuffix()}'];
     await putBytes(probe, utf8.encode('scripta'), contentType: 'text/plain');
     try {
       await putBytes(
@@ -437,7 +526,7 @@ class WebDavClient {
       throw const WebDavException(WebDavErrorKind.notWebDav, statusCode: 200);
     }
     _requireSuccess(response, const {207});
-    return _parseMultiStatus(response.bodyBytes, segments);
+    return _parseMultiStatus(response.bodyBytes, segments, depth);
   }
 
   /// Entry singola o null se assente (404).
@@ -454,6 +543,7 @@ class WebDavClient {
   List<WebDavEntry> _parseMultiStatus(
     List<int> bodyBytes,
     List<String> requestedSegments,
+    int depth,
   ) {
     final String text;
     try {
@@ -464,10 +554,7 @@ class WebDavClient {
     // XXE/billion laughs: DOCTYPE ed entità sono rifiutati prima del
     // parser; package:xml non risolve entità esterne, ma un DOCTYPE in
     // un 207 è comunque fuori contratto.
-    final upper = text.toUpperCase();
-    if (upper.contains('<!DOCTYPE') || upper.contains('<!ENTITY')) {
-      throw const WebDavException(WebDavErrorKind.invalidResponse);
-    }
+    _rejectDoctypeInProlog(text);
     final XmlDocument document;
     try {
       document = XmlDocument.parse(text);
@@ -488,11 +575,49 @@ class WebDavClient {
         throw const WebDavException(WebDavErrorKind.invalidResponse);
       }
       final entry = _parseResponse(response, requestedSegments);
-      if (entry != null && seen.add(entry.segments.join('/'))) {
-        entries.add(entry);
+      if (entry == null) continue;
+      if (!_isBoundToRequest(entry.segments, requestedSegments, depth)) {
+        continue;
       }
+      if (seen.add(entry.segments.join('/'))) entries.add(entry);
     }
     return entries;
+  }
+
+  static bool _isBoundToRequest(
+    List<String> entry,
+    List<String> requested,
+    int depth,
+  ) {
+    if (entry.length < requested.length) return false;
+    for (var i = 0; i < requested.length; i++) {
+      if (entry[i] != requested[i]) return false;
+    }
+    return depth == 0
+        ? entry.length == requested.length
+        : entry.length <= requested.length + 1;
+  }
+
+  /// DOCTYPE/ENTITY rifiutati solo nel prologo (prima della radice).
+  static void _rejectDoctypeInProlog(String text) {
+    var i = 0;
+    while (i < text.length) {
+      final open = text.indexOf('<', i);
+      if (open < 0) return;
+      if (text.startsWith('<?', open)) {
+        final close = text.indexOf('?>', open);
+        if (close < 0) return;
+        i = close + 2;
+      } else if (text.startsWith('<!--', open)) {
+        final close = text.indexOf('-->', open);
+        if (close < 0) return;
+        i = close + 3;
+      } else if (text.startsWith('<!', open)) {
+        throw const WebDavException(WebDavErrorKind.invalidResponse);
+      } else {
+        return;
+      }
+    }
   }
 
   WebDavEntry? _parseResponse(
@@ -516,7 +641,7 @@ class WebDavClient {
     for (final propstat in response.childElements) {
       if (propstat.name.local != 'propstat') continue;
       final status = childText(propstat, 'status') ?? '';
-      if (!status.contains(' 200')) continue;
+      if (!RegExp(r'^HTTP/\d\.\d 200( |$)').hasMatch(status)) continue;
       for (final child in propstat.childElements) {
         if (child.name.local == 'prop') prop = child;
       }
@@ -652,6 +777,7 @@ class WebDavClient {
     required int maxBytes,
     String? ifNoneMatch,
   }) async {
+    _requireSegments(segments);
     final strong = strongETagOrNull(ifNoneMatch);
     final response = await _send(
       'GET',
@@ -660,6 +786,12 @@ class WebDavClient {
       maxBodyBytes: maxBytes,
     );
     if (response.statusCode == 304) {
+      if (strong == null) {
+        throw const WebDavException(
+          WebDavErrorKind.invalidResponse,
+          statusCode: 304,
+        );
+      }
       return WebDavBytesDownload(
         bytes: Uint8List(0),
         etag: response.headers['etag'] ?? strong,
@@ -682,6 +814,7 @@ class WebDavClient {
     Duration idleTimeout = const Duration(seconds: 60),
     Duration totalTimeout = const Duration(hours: 2),
   }) async {
+    _requireSegments(segments);
     final strong = strongETagOrNull(ifNoneMatch);
     final request = http.Request('GET', _uriFor(segments))
       ..followRedirects = false
@@ -692,8 +825,11 @@ class WebDavClient {
       response = await _client.send(request).timeout(timeout);
     } on TimeoutException {
       throw const WebDavException(WebDavErrorKind.timeout, retryable: true);
-    } on http.ClientException {
-      throw const WebDavException(WebDavErrorKind.network, retryable: true);
+    } on http.ClientException catch (e) {
+      throw _mapTransportError(e);
+    } on Exception catch (e) {
+      if (_isTransportError(e)) throw _mapTransportError(e);
+      rethrow;
     }
     if (isHttpRedirectStatus(response.statusCode)) {
       unawaited(response.stream.listen(null).cancel());
@@ -704,6 +840,12 @@ class WebDavClient {
     }
     if (response.statusCode == 304) {
       unawaited(response.stream.listen(null).cancel());
+      if (strong == null) {
+        throw const WebDavException(
+          WebDavErrorKind.invalidResponse,
+          statusCode: 304,
+        );
+      }
       return WebDavStreamDownload(
         stream: const Stream.empty(),
         etag: response.headers['etag'] ?? strong,
@@ -713,10 +855,7 @@ class WebDavClient {
     }
     if (response.statusCode != 200) {
       unawaited(response.stream.listen(null).cancel());
-      throw WebDavException.fromStatus(
-        response.statusCode,
-        retryAfterHeader: response.headers['retry-after'],
-      );
+      throw _fromResponse(response.statusCode, response.headers);
     }
     final declared = response.contentLength;
     if (declared != null && declared > maxBytes) {
@@ -724,13 +863,26 @@ class WebDavClient {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
     return WebDavStreamDownload(
-      stream: guardedByteStream(
-        response.stream,
-        maxBytes: maxBytes,
-        idleTimeout: idleTimeout,
-        totalTimeout: totalTimeout,
-        statusCode: response.statusCode,
-      ),
+      stream:
+          guardedByteStream(
+            response.stream,
+            maxBytes: maxBytes,
+            idleTimeout: idleTimeout,
+            totalTimeout: totalTimeout,
+            statusCode: response.statusCode,
+          ).transform(
+            StreamTransformer<List<int>, List<int>>.fromHandlers(
+              handleError: (error, stackTrace, sink) {
+                sink.addError(
+                  error is HttpBodyTooLargeException
+                      ? const WebDavException(WebDavErrorKind.invalidResponse)
+                      : _mapTransportError(error),
+                  stackTrace,
+                );
+                sink.close();
+              },
+            ),
+          ),
       etag: response.headers['etag'],
       contentLength: declared,
       notModified: false,
@@ -759,6 +911,7 @@ class WebDavClient {
     String? ifMatch,
     bool ifNoneMatchStar = false,
   }) async {
+    _requireSegments(segments);
     final response = await _send(
       'PUT',
       segments,
@@ -787,6 +940,7 @@ class WebDavClient {
     bool ifNoneMatchStar = false,
     Duration uploadTimeout = const Duration(hours: 2),
   }) async {
+    _requireSegments(segments);
     if (contentLength < 0) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
     }
@@ -803,10 +957,36 @@ class WebDavClient {
           ),
         }),
       );
-    // pipe chiude il sink a fine stream; gli errori dello stream
-    // sorgente emergono dalla risposta/connessione, non vanno persi in
-    // una zona senza handler.
-    unawaited(stream.pipe(request.sink).catchError((Object _) => request.sink));
+    // Conteggio byte contro il dichiarato: stream locale rotto o
+    // byte != dichiarati = errore LOCALE distinto. Su errore locale si
+    // chiude il sink SENZA addError: l'errore non deve rientrare dalla
+    // connessione travestito da errore di rete (e la classificazione
+    // non deve dipendere da una race tra callback).
+    var sent = 0;
+    Object? localError;
+    // Niente asFuture() sulla subscription: sovrascriverebbe
+    // onDone/onError qui sotto.
+    stream.listen(
+      (chunk) {
+        sent += chunk.length;
+        if (sent > contentLength) {
+          localError ??= StateError('upload oltre Content-Length');
+          return;
+        }
+        request.sink.add(chunk);
+      },
+      onError: (Object e) {
+        localError ??= e;
+        unawaited(request.sink.close());
+      },
+      onDone: () {
+        if (sent != contentLength) {
+          localError ??= StateError('upload sotto Content-Length');
+        }
+        unawaited(request.sink.close());
+      },
+      cancelOnError: true,
+    );
     final http.Response response;
     try {
       response = await guardedSend(
@@ -815,12 +995,26 @@ class WebDavClient {
         timeout: uploadTimeout,
         discardBody: true,
       );
-    } on HttpRedirectException catch (e) {
-      throw WebDavException(WebDavErrorKind.redirect, statusCode: e.statusCode);
-    } on TimeoutException {
-      throw const WebDavException(WebDavErrorKind.timeout, retryable: true);
-    } on http.ClientException {
-      throw const WebDavException(WebDavErrorKind.network, retryable: true);
+    } catch (e) {
+      if (localError != null) {
+        throw const WebDavException(WebDavErrorKind.localError);
+      }
+      if (e is HttpRedirectException) {
+        throw WebDavException(
+          WebDavErrorKind.redirect,
+          statusCode: e.statusCode,
+        );
+      }
+      if (e is TimeoutException) {
+        throw const WebDavException(WebDavErrorKind.timeout, retryable: true);
+      }
+      if (e is http.ClientException || _isTransportError(e)) {
+        throw _mapTransportError(e);
+      }
+      rethrow;
+    }
+    if (localError != null || sent != contentLength) {
+      throw const WebDavException(WebDavErrorKind.localError);
     }
     _requireSuccess(response, const {200, 201, 204});
     return response.headers['etag'];
@@ -830,7 +1024,7 @@ class WebDavClient {
   /// poi MOVE `Overwrite: T`. [ifMatch]/[ifNoneMatchStar] si riferiscono
   /// alla destinazione (verificati lato client, vedi _checkDestination).
   /// Su errore il temp viene rimosso.
-  Future<void> putBytesAtomically(
+  Future<String?> putBytesAtomically(
     List<String> segments,
     List<int> bytes, {
     String contentType = 'application/octet-stream',
@@ -841,14 +1035,14 @@ class WebDavClient {
     try {
       await putBytes(temp, bytes, contentType: contentType);
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
-      await move(temp, segments);
+      return await move(temp, segments);
     } catch (_) {
       await _deleteQuietly(temp);
       rethrow;
     }
   }
 
-  Future<void> putStreamAtomically(
+  Future<String?> putStreamAtomically(
     List<String> segments,
     Stream<List<int>> stream, {
     required int contentLength,
@@ -867,7 +1061,7 @@ class WebDavClient {
         uploadTimeout: uploadTimeout,
       );
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
-      await move(temp, segments);
+      return await move(temp, segments);
     } catch (_) {
       await _deleteQuietly(temp);
       rethrow;
@@ -926,12 +1120,24 @@ class WebDavClient {
   /// `Overwrite: T`. [ifMatch]/[ifNoneMatchStar] sono precondizioni
   /// RFC sulla risorsa sorgente; per la scrittura atomica con
   /// precondizione sulla destinazione usare i `put*Atomically`.
-  Future<void> move(
+  /// Restituisce l'ETag di risposta se il server lo fornisce.
+  Future<String?> move(
     List<String> source,
     List<String> destination, {
     String? ifMatch,
     bool ifNoneMatchStar = false,
   }) async {
+    _requireSegments(source);
+    _requireSegments(destination);
+    final isSelfOrDescendant =
+        destination.length >= source.length &&
+        List.generate(
+          source.length,
+          (i) => i,
+        ).every((i) => destination[i] == source[i]);
+    if (isSelfOrDescendant) {
+      throw const WebDavException(WebDavErrorKind.invalidConfig);
+    }
     final destinationUri = _uriFor(destination);
     final response = await _send(
       'MOVE',
@@ -947,16 +1153,25 @@ class WebDavClient {
       discardBody: true,
     );
     _requireSuccess(response, const {200, 201, 204});
+    return response.headers['etag'];
   }
 
   Future<void> delete(List<String> segments, {String? ifMatch}) async {
+    _requireSegments(segments);
     final response = await _send(
       'DELETE',
       segments,
       headers: _preconditionHeaders(ifMatch: ifMatch),
       discardBody: true,
     );
-    _requireSuccess(response, const {200, 202, 204});
+    if (response.statusCode == 202) {
+      throw const WebDavException(
+        WebDavErrorKind.serverError,
+        statusCode: 202,
+        retryable: true,
+      );
+    }
+    _requireSuccess(response, const {200, 204});
   }
 
   /// True se cancellato, false se già assente.
@@ -978,7 +1193,11 @@ class WebDavClient {
       collection: true,
       discardBody: true,
     );
-    if (response.statusCode == 405) return false;
+    if (response.statusCode == 405) {
+      final existing = await stat(segments);
+      if (existing != null && existing.isCollection) return false;
+      throw const WebDavException(WebDavErrorKind.httpError, statusCode: 405);
+    }
     _requireSuccess(response, const {201});
     return true;
   }
