@@ -1041,23 +1041,32 @@ class SecureStorageService {
   /// delete fallisce e la riverifica trova il bundle o non può
   /// verificarne l'assenza, l'errore viene propagato dopo aver comunque
   /// tentato la pulizia di tutto il resto.
-  Future<void> clearAuth() async {
+  /// [includeWebDav] falso = chiudi solo la sessione backend: un
+  /// bundle WebDAV inattivo (cambio trasporto non completato) non deve
+  /// sparire per un 401/logout backend, e viceversa il collegamento
+  /// WebDAV chiude il backend senza toccare il nuovo bundle.
+  Future<void> clearAuth({bool includeWebDav = true}) async {
     await _ensureLegacyMigration();
     final knownNeverPersisted = _webDavPersisted == false;
     _memoryOnlyToken = null;
     _memoryOnlyRefreshToken = null;
     _memoryOnlySession = null;
-    _memoryOnlyWebDav = null;
-    var firstError = await _clearWebDavBundle(
-      knownNeverPersisted: knownNeverPersisted,
-    );
+    Object? firstError;
+    if (includeWebDav) {
+      _memoryOnlyWebDav = null;
+      firstError = await _clearWebDavBundle(
+        knownNeverPersisted: knownNeverPersisted,
+      );
+    }
     // Valutata sempre, anche con errore WebDAV già presente: `??=` con
     // await a destra cortocircuiterebbe e salterebbe la pulizia.
     final otherError = await _deleteKeys(
       _clearedKeys.where((spec) => !identical(spec, _webDavKeys)),
     );
+    // _clearedKeys include il bundle WebDAV solo via _webDavKeys,
+    // escluso qui e gestito sopra secondo [includeWebDav].
     firstError ??= otherError;
-    if (_fallbackEnabled) {
+    if (includeWebDav && _fallbackEnabled) {
       // Come in clearWebDavCredentials: nessuna copia in chiaro del bundle
       // deve sopravvivere, anche se la delete sicura è fallita.
       final prefs = await SharedPreferences.getInstance();

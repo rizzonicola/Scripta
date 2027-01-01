@@ -46,7 +46,7 @@ class MockSecureStorageService extends SecureStorageService {
   Future<String?> getUsername() async => _memory['user'];
 
   @override
-  Future<void> clearAuth() async {
+  Future<void> clearAuth({bool includeWebDav = true}) async {
     _memory.remove('token');
     _memory.remove('user');
     _memory.remove('uid');

@@ -27,7 +27,7 @@ class _MemorySecureStorage extends SecureStorageService {
   Future<String?> getUsername() async => null;
 
   @override
-  Future<void> clearAuth() async {}
+  Future<void> clearAuth({bool includeWebDav = true}) async {}
 
   @override
   Future<StoredSession?> getSession() async => null;

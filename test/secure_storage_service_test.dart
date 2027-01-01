@@ -393,4 +393,39 @@ void main() {
     expect(await atomicService.getSession(), isNull);
     expect(storage.data.containsKey('scripta_session_v1'), isFalse);
   });
+
+  test(
+    'clearAuth senza WebDAV conserva il bundle, default lo elimina',
+    () async {
+      final storage = _TestSecureStorage();
+      final svc = SecureStorageService.withFallback(
+        storage,
+        fallbackEnabled: true,
+      );
+      await svc.saveSession(
+        const StoredSession(
+          token: 'jwt-secret',
+          refreshToken: 'refresh-secret',
+          serverUrl: 'https://notes.example',
+          username: 'mario',
+          userId: 'u1',
+        ),
+      );
+      await svc.saveWebDavCredentials(
+        const StoredWebDavCredentials(
+          url: 'https://cloud.example.com/dav/Scripta',
+          username: 'user',
+          appPassword: 'app-password',
+          folder: 'Scripta',
+        ),
+      );
+
+      await svc.clearAuth(includeWebDav: false);
+      expect(await svc.getSession(), isNull);
+      expect(await svc.getWebDavCredentials(), isNotNull);
+
+      await svc.clearAuth();
+      expect(await svc.getWebDavCredentials(), isNull);
+    },
+  );
 }

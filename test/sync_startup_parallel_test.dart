@@ -58,7 +58,7 @@ class _SeededSecureStorage extends SecureStorageService {
   Future<String?> getUsername() async => _memory['user'];
 
   @override
-  Future<void> clearAuth() async => _memory.clear();
+  Future<void> clearAuth({bool includeWebDav = true}) async => _memory.clear();
 
   @override
   Future<StoredSession?> getSession() async {

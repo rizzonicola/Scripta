@@ -65,7 +65,7 @@ class _MemorySecureStorage extends SecureStorageService {
   Future<void> saveUserId(String userId) async => _memory['uid'] = userId;
 
   @override
-  Future<void> clearAuth() async => _memory.clear();
+  Future<void> clearAuth({bool includeWebDav = true}) async => _memory.clear();
 
   @override
   Future<StoredSession?> getSession() async {

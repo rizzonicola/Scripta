@@ -1,3 +1,5 @@
+import '../webdav/webdav_errors.dart';
+
 /// Severità del messaggio mostrato sotto l'ultima sync. Evita che la UI
 /// interpreti il testo (o che un errore venga dipinto con l'icona verde del
 /// successo).
@@ -28,6 +30,20 @@ class SyncConfig {
   /// path contiene lo username). Null sul backend, dove si mostra
   /// [serverUrl].
   final String? webdavHost;
+
+  /// Solo WebDAV connesso: l'URL DAV è HTTP su LAN/VPN. La UI mostra
+  /// l'avviso credenziale-in-chiaro da questo flag, mai derivandolo da
+  /// [serverUrl] (che sul WebDAV non contiene l'URL DAV).
+  final bool webdavIsLanHttp;
+
+  /// Ultimo errore WebDAV tipizzato: la UI lo localizza
+  /// (`webdav_error_<kind>`), nessun testo italiano duplicato in
+  /// [lastError]/[lastSyncMessage] per questi errori.
+  final WebDavErrorKind? webdavErrorKind;
+
+  /// Ultimo errore di collegamento/recupero WebDAV tipizzato
+  /// (`webdav_connect_error_<error>` in UI).
+  final WebDavConnectError? webdavConnectError;
   final bool isAuthenticated;
   final bool isOnline;
   final bool isSyncing;
@@ -57,6 +73,9 @@ class SyncConfig {
     this.username,
     this.webdavFolder,
     this.webdavHost,
+    this.webdavIsLanHttp = false,
+    this.webdavErrorKind,
+    this.webdavConnectError,
     this.isAuthenticated = false,
     this.isOnline = false,
     this.isSyncing = false,
@@ -90,6 +109,9 @@ class SyncConfig {
     String? Function()? username,
     String? Function()? webdavFolder,
     String? Function()? webdavHost,
+    bool? webdavIsLanHttp,
+    WebDavErrorKind? Function()? webdavErrorKind,
+    WebDavConnectError? Function()? webdavConnectError,
     bool? isAuthenticated,
     bool? isOnline,
     bool? isSyncing,
@@ -115,6 +137,13 @@ class SyncConfig {
       username: username != null ? username() : this.username,
       webdavFolder: webdavFolder != null ? webdavFolder() : this.webdavFolder,
       webdavHost: webdavHost != null ? webdavHost() : this.webdavHost,
+      webdavIsLanHttp: webdavIsLanHttp ?? this.webdavIsLanHttp,
+      webdavErrorKind: webdavErrorKind != null
+          ? webdavErrorKind()
+          : this.webdavErrorKind,
+      webdavConnectError: webdavConnectError != null
+          ? webdavConnectError()
+          : this.webdavConnectError,
       isAuthenticated: isAuthenticated ?? this.isAuthenticated,
       isOnline: isOnline ?? this.isOnline,
       isSyncing: isSyncing ?? this.isSyncing,
@@ -156,6 +185,9 @@ class SyncConfig {
         other.username == username &&
         other.webdavFolder == webdavFolder &&
         other.webdavHost == webdavHost &&
+        other.webdavIsLanHttp == webdavIsLanHttp &&
+        other.webdavErrorKind == webdavErrorKind &&
+        other.webdavConnectError == webdavConnectError &&
         other.isAuthenticated == isAuthenticated &&
         other.isOnline == isOnline &&
         other.isSyncing == isSyncing &&
@@ -183,6 +215,9 @@ class SyncConfig {
     username,
     webdavFolder,
     webdavHost,
+    webdavIsLanHttp,
+    webdavErrorKind,
+    webdavConnectError,
     isAuthenticated,
     isOnline,
     isSyncing,

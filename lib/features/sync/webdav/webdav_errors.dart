@@ -232,3 +232,23 @@ DateTime? _tryParseHttpDate(String value) {
     return null;
   }
 }
+
+/// Errori di collegamento/recupero non coperti dalla tassonomia HTTP:
+/// tipizzati come [WebDavErrorKind] così la UI li localizza senza
+/// interpretare testi. Vive qui (non in webdav_connect) perché
+/// SyncConfig lo espone senza importare client/discovery.
+enum WebDavConnectError {
+  manifestMissingWithFiles,
+  manifestUnreadable,
+  vaultMismatch,
+  confirmationRequired,
+  accountSwitchConfirmationRequired,
+}
+
+class WebDavConnectException implements Exception {
+  const WebDavConnectException(this.error);
+  final WebDavConnectError error;
+
+  @override
+  String toString() => 'WebDavConnectException(${error.name})';
+}

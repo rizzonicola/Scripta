@@ -56,9 +56,9 @@ class MockStorage extends SecureStorageService {
   Future<String?> getUsername() async => memory['user'];
 
   @override
-  Future<void> clearAuth() async {
+  Future<void> clearAuth({bool includeWebDav = true}) async {
     memory.clear();
-    webdav = null;
+    if (includeWebDav) webdav = null;
   }
 
   @override
@@ -177,10 +177,7 @@ void main() {
     expect(state.quotaKnown, isTrue);
     expect(storage.webdav, isNotNull);
     expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
-    expect(
-      await SyncMetaDao().getMetaValue('transport:v1:selected'),
-      'webdav',
-    );
+    expect(await SyncMetaDao().getMetaValue('transport:v1:selected'), 'webdav');
 
     await notifier.disconnectWebDav();
     expect(storage.webdav, isNull);
@@ -300,27 +297,29 @@ void main() {
     expect(manifest, contains('deleted_at'));
   });
 
-  test('401 in preview: errore tipizzato, nessuna credenziale salvata',
-      () async {
-    final container = makeContainer();
-    final notifier = container.read(syncProvider.notifier);
-    await notifier.initialized;
-    await expectLater(
-      notifier.previewWebDavConnection(
-        url: 'https://cloud.example.com',
-        username: 'user',
-        password: 'password-sbagliata',
-      ),
-      throwsA(
-        isA<WebDavException>().having(
-          (e) => e.kind,
-          'kind',
-          WebDavErrorKind.authentication,
+  test(
+    '401 in preview: errore tipizzato, nessuna credenziale salvata',
+    () async {
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      await expectLater(
+        notifier.previewWebDavConnection(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'password-sbagliata',
         ),
-      ),
-    );
-    expect(storage.webdav, isNull);
-  });
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.authentication,
+          ),
+        ),
+      );
+      expect(storage.webdav, isNull);
+    },
+  );
 
   test('preview HTTP LAN segnalata', () async {
     server.seedCollection(baseSegments);
@@ -362,8 +361,16 @@ void main() {
     expect(state.isWebDav, isTrue);
     expect(state.isAuthenticated, isTrue);
     expect(state.webdavFolder, 'Scripta');
+    expect(state.serverUrl, isEmpty);
     container.dispose();
 
+    // Secondo scenario legacy separato: senza identità registrata il
+    // bundle backend è quello attivo, WebDAV inattivo mai usato.
+    await (await AppDatabase.instance.db).delete(
+      'sync_meta',
+      where: 'key = ?',
+      whereArgs: ['account_identity'],
+    );
     await SyncMetaDao().setMetaValue('transport:v1:selected', 'backend');
     final container2 = makeContainer();
     final notifier2 = container2.read(syncProvider.notifier);
@@ -372,5 +379,86 @@ void main() {
     expect(state.isWebDav, isFalse);
     expect(state.isAuthenticated, isTrue);
     expect(state.username, 'nicola');
+    expect(state.webdavFolder, isNull);
+  });
+
+  test(
+    'startup: identità registrata diversa dal bundle WebDAV: scollegato',
+    () async {
+      server.seedCollection(baseSegments);
+      storage.webdav = const StoredWebDavCredentials(
+        url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+        username: 'user',
+        appPassword: 'app-password',
+        folder: 'Scripta',
+      );
+      await SyncMetaDao().setMetaValue('transport:v1:selected', 'webdav');
+      await SyncMetaDao().setAccountIdentity(
+        'webdav:https://other.example.com/dav|other|Scripta',
+      );
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isFalse);
+      expect(
+        state.webdavConnectError,
+        WebDavConnectError.accountSwitchConfirmationRequired,
+      );
+      expect(state.lastError, isNull);
+      expect(server.requests, isEmpty);
+    },
+  );
+
+  test('auth-blocked: automatici fermi, manuale ritenta una volta', () async {
+    server.seedCollection(baseSegments);
+    storage.webdav = const StoredWebDavCredentials(
+      url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+    await SyncMetaDao().setMetaValue('transport:v1:selected', 'webdav');
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    server.intercept = (_) => http.Response('', 401);
+    expect(await notifier.triggerSync(), isFalse);
+    final state = container.read(syncProvider);
+    expect(state.webdavErrorKind, WebDavErrorKind.authentication);
+    expect(state.lastError, isNull);
+    expect(state.lastSyncMessage, isNull);
+
+    server.requests.clear();
+    expect(await notifier.triggerSync(manual: false), isFalse);
+    expect(await notifier.checkConnection(manual: false), isFalse);
+    expect(server.requests, isEmpty);
+
+    expect(await notifier.triggerSync(), isFalse);
+    expect(server.requests, isNotEmpty);
+    server.requests.clear();
+    expect(await notifier.triggerSync(manual: false), isFalse);
+    expect(server.requests, isEmpty);
+  });
+
+  test('conferma massa: impronte, sottoinsieme ok, riga cambiata no', () {
+    FullResyncConfirmation conf(Map<String, String> notes) =>
+        FullResyncConfirmation(
+          notesToDelete: notes.length,
+          cleanNotes: 20,
+          foldersToDelete: 0,
+          cleanFolders: 0,
+          attachmentsToDelete: 0,
+          cleanAttachments: 0,
+          noteDeletions: notes,
+        );
+    final accepted = conf({'a': 'h1', 'b': 'h2'});
+    expect(accepted.coversDeletionsOf(conf({'a': 'h1'})), isTrue);
+    expect(accepted.coversDeletionsOf(conf({'a': 'h1', 'b': 'hX'})), isFalse);
+    expect(accepted.coversDeletionsOf(conf({'c': 'h1'})), isFalse);
   });
 }
