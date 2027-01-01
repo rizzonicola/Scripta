@@ -17,7 +17,9 @@ import 'package:scripta/features/sync/webdav/webdav_attachment_adapter.dart';
 import 'package:scripta/features/sync/webdav/webdav_client.dart';
 import 'package:scripta/features/sync/webdav/webdav_connect.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
+import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 import 'package:scripta/features/sync/webdav/webdav_runner.dart';
+import 'package:scripta/features/sync/webdav/webdav_state_store.dart';
 
 import 'support/fake_webdav_server.dart';
 
@@ -102,6 +104,8 @@ class Device {
     Future<void> Function(String step)? faultHook,
     bool allowVaultAdoption = false,
     bool Function()? isCurrent,
+    bool syncOrdering = true,
+    Map<String, dynamic>? orderingData,
   }) {
     return on(() async {
       now += 1000;
@@ -120,12 +124,15 @@ class Device {
             confirmMassDeletion: confirmMass == null
                 ? null
                 : (guard) => confirmMass(guard),
-            exportOrdering: () async => {
-              'folders': <String, int>{},
-              'sort_modes': <String, String>{},
-              'folder_orders': <String, List<String>>{},
-            },
+            exportOrdering: () async =>
+                orderingData ??
+                {
+                  'folders': <String, int>{},
+                  'sort_modes': <String, String>{},
+                  'folder_orders': <String, List<String>>{},
+                },
             applyOrdering: (_) async => false,
+            syncOrdering: syncOrdering,
             deviceId: uuid(900),
             nowMillis: () => now,
             faultHook: faultHook,
@@ -687,6 +694,139 @@ void main() {
       expect((await NotesDao().getActive()).single.content, 'v2');
     });
   });
+
+  test(
+    'prev peer indietro: recovery + seconda scrittura, terzo converge',
+    () async {
+      final c = Device('c', tmp);
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server); // gen 1
+      await b.sync(server);
+      await c.sync(server);
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+      );
+      await a.sync(server); // gen 2, prev = gen 1
+      await c.sync(server); // C ha visto gen 2 (prev = gen 1)
+      // B è rimasto a gen 1: è il peer indietro.
+
+      server.seedFile([
+        ...baseSegments,
+        'manifest.json',
+      ], utf8.encode('{rotto'));
+      await b.sync(server); // B recupera da prev e riscrive (gen 2')
+      await a.sync(server); // A accetta il recovery e scrive ancora (gen 3)
+      // C ha visto solo gen 2 originale: gen 3 ha prev = recovery,
+      // riconoscibile solo verificando la catena sul prev file.
+      final result = await c.sync(server);
+      expect(result.noOp, isFalse);
+      await c.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'v2');
+      });
+      // Convergenza stabile: giro successivo senza errori.
+      await c.sync(server);
+      await a.sync(server);
+      await b.sync(server);
+    },
+  );
+
+  test('ordering prima pubblicazione: niente no-op eterno', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    // Primo sync con ordering disattivato: manifest senza ordering.
+    await a.sync(server, syncOrdering: false);
+    await b.sync(server, syncOrdering: false);
+    final ordering = {
+      'folders': <String, int>{},
+      'sort_modes': <String, String>{},
+      'folder_orders': <String, List<String>>{
+        'root': [uuid(2)],
+      },
+    };
+    // Ordering attivato dopo: base assente = prima pubblicazione,
+    // il giro non deve chiudersi in no-op.
+    final result = await b.sync(server, orderingData: ordering);
+    expect(result.noOp, isFalse);
+    final manifest = WebDavManifest.decode(
+      server.fileBytes([...baseSegments, 'manifest.json'])!,
+    );
+    expect(manifest.ordering, isNotNull);
+    // E il giro dopo torna no-op.
+    final noop = await b.sync(server, orderingData: ordering);
+    expect(noop.noOp, isTrue);
+  });
+
+  test('no-op: backfill prevHash per stato vecchio', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server); // gen 2
+    await b.sync(server);
+    // Simula stato vecchio senza prevHash.
+    await b.on(() async {
+      final store = WebDavStateStore.forCredentials(credentials);
+      final state = await store.load();
+      expect(state.manifestPrevHash, isNotNull);
+      state.manifestPrevHash = null;
+      await store.save(state);
+    });
+    final noop = await b.sync(server);
+    expect(noop.noOp, isTrue);
+    await b.on(() async {
+      final state = await WebDavStateStore.forCredentials(credentials).load();
+      expect(state.manifestPrevHash, isNotNull);
+      expect(state.manifestGeneration, 2);
+    });
+  });
+
+  test(
+    'checkCurrent prima di PUT prev/manifest: switch a rilettura ferma tutto',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      await b.sync(server);
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+      );
+      await a.sync(server);
+      final manifestBefore = server.fileBytes([
+        ...baseSegments,
+        'manifest.json',
+      ]);
+      final prevBefore = server.fileBytes([
+        ...baseSegments,
+        'manifest.prev.json',
+      ]);
+
+      // B deve scrivere (nota locale nuova): lo switch scatta alla
+      // rilettura del manifest prima della scrittura.
+      await b.on(() => NotesDao().upsert(note(3, content: 'locale B')));
+      var current = true;
+      var manifestGets = 0;
+      server.intercept = (request) {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/manifest.json')) {
+          manifestGets++;
+          if (manifestGets >= 2) current = false;
+        }
+        return null;
+      };
+      await expectLater(
+        b.sync(server, isCurrent: () => current),
+        throwsA(isA<WebDavRoundCancelled>()),
+      );
+      server.intercept = null;
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        manifestBefore,
+      );
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.prev.json']),
+        prevBefore,
+      );
+    },
+  );
 
   test('401: errore tipizzato senza credenziali nel messaggio', () async {
     final bad = FakeWebDavServer(password: 'altra-password');

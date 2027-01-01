@@ -1143,10 +1143,15 @@ class WebDavClient {
     String contentType = 'application/octet-stream',
     String? ifMatch,
     bool ifNoneMatchStar = false,
+    FutureOr<void> Function()? beforeMove,
   }) async {
     final temp = _tempSibling(segments);
     try {
       await putBytes(temp, bytes, contentType: contentType);
+      // Ultima verifica prima del MOVE (identità ancora corrente,
+      // hash tee del blob): se lancia, il temp viene rimosso e la
+      // destinazione resta intatta.
+      await beforeMove?.call();
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
       return await move(temp, segments);
     } catch (_) {
@@ -1163,6 +1168,7 @@ class WebDavClient {
     String? ifMatch,
     bool ifNoneMatchStar = false,
     Duration uploadTimeout = const Duration(hours: 2),
+    FutureOr<void> Function()? beforeMove,
   }) async {
     final temp = _tempSibling(segments);
     try {
@@ -1173,6 +1179,7 @@ class WebDavClient {
         contentType: contentType,
         uploadTimeout: uploadTimeout,
       );
+      await beforeMove?.call();
       await _checkDestination(segments, ifMatch, ifNoneMatchStar);
       return await move(temp, segments);
     } catch (_) {

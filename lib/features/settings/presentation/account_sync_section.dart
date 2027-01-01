@@ -59,6 +59,41 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   _WebDavPhase? _webDavPhase;
   bool _webDavLongWait = false;
   Timer? _webDavWaitTimer;
+
+  /// Attesa lunga residua: il timer si SOSPENDE mentre un dialog di
+  /// conferma è aperto (l'utente sta decidendo, non sta aspettando la
+  /// rete) e riprende col tempo rimasto, non da capo.
+  Duration _webDavWaitRemaining = const Duration(seconds: 15);
+  DateTime? _webDavWaitStartedAt;
+
+  void _startWebDavWaitTimer() {
+    _webDavWaitTimer?.cancel();
+    _webDavWaitStartedAt = DateTime.now();
+    _webDavWaitTimer = Timer(_webDavWaitRemaining, () {
+      if (mounted && _webDavBusy) {
+        setState(() => _webDavLongWait = true);
+      }
+    });
+  }
+
+  void _suspendWebDavWaitTimer() {
+    final started = _webDavWaitStartedAt;
+    if (started != null) {
+      final elapsed = DateTime.now().difference(started);
+      _webDavWaitRemaining = elapsed >= _webDavWaitRemaining
+          ? Duration.zero
+          : _webDavWaitRemaining - elapsed;
+    }
+    _webDavWaitTimer?.cancel();
+    _webDavWaitTimer = null;
+    _webDavWaitStartedAt = null;
+  }
+
+  void _resumeWebDavWaitTimer() {
+    if (!_webDavBusy || _webDavLongWait) return;
+    _startWebDavWaitTimer();
+  }
+
   bool _appPasswordHelpExpanded = false;
   bool _webDavAdvancedExpanded = false;
   bool _disconnectingWebDav = false;
@@ -134,12 +169,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       if (segments[i] == 'remote.php' &&
           segments[i + 1] == 'dav' &&
           segments[i + 2] == 'files') {
-        return segments.length > i + 4 ? segments[i + 4] : requestedFolder;
+        // Cartella effettiva = ultimo segmento del path preciso.
+        return segments.length > i + 4 ? segments.last : requestedFolder;
       }
     }
     for (var i = 0; i + 1 < segments.length; i++) {
       if (segments[i] == 'remote.php' && segments[i + 1] == 'webdav') {
-        return segments.length > i + 2 ? segments[i + 2] : requestedFolder;
+        return segments.length > i + 2 ? segments.last : requestedFolder;
       }
     }
     return requestedFolder;
@@ -532,60 +568,120 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
-  /// Unico messaggio della card, localizzato. Il provider può tenere
-  /// testo grezzo in [SyncConfig.lastSyncMessage]/[SyncConfig.lastError]
-  /// (spesso identici): la UI non li mostra mai entrambi e, per WebDAV,
-  /// non mostra mai il testo grezzo — solo la mappatura tipizzata
-  /// kind/connect-error sulle chiavi l10n. Un kind residuo di un giro
-  /// precedente non viene mostrato se lo stato corrente non è di errore
-  /// (il provider lo azzera a inizio giro/successo; qui è difensivo).
+  /// Unico messaggio della card, localizzato dal motivo tipizzato
+  /// ([SyncConfig.lastSyncMessageReason]): nessuna inferenza da
+  /// quota/autenticazione/storage e nessuna duplicazione con i
+  /// riquadri dedicati (quota, full_resync in attesa). Il testo grezzo
+  /// resta solo come fallback backend senza motivo (conteggi
+  /// full_resync/orologio server); per WebDAV mai testo grezzo.
   ({String text, SyncMessageKind kind})? _cardMessage(
     AppLocalizations l10n,
     SyncConfig syncConfig,
   ) {
+    final reason = syncConfig.lastSyncMessageReason;
     final hasTypedWebDavError =
         syncConfig.isWebDav &&
         (syncConfig.webdavErrorKind != null ||
             syncConfig.webdavConnectError != null);
     final hasRaw =
         syncConfig.lastSyncMessage != null || syncConfig.lastError != null;
-    if (!hasRaw && !hasTypedWebDavError) return null;
+    if (reason == null &&
+        syncConfig.lastSyncMessageKind == null &&
+        !hasRaw &&
+        !hasTypedWebDavError) {
+      return null;
+    }
     final kind =
         syncConfig.lastSyncMessageKind ??
         (syncConfig.lastError != null || hasTypedWebDavError
             ? SyncMessageKind.error
             : SyncMessageKind.info);
-    // Il riquadro dedicato sotto spiega già tutto: niente duplicato.
+    // Riquadri dedicati sotto: niente duplicato nella card.
+    if (reason == SyncMessageReason.quota && syncConfig.quotaExceeded) {
+      return null;
+    }
     if (kind == SyncMessageKind.warning &&
         ref.read(syncProvider.notifier).pendingFullResync != null) {
       return null;
     }
-    if (kind == SyncMessageKind.warning &&
-        syncConfig.quotaExceeded &&
-        syncConfig.quotaKnown) {
-      return null;
+    if (reason != null) {
+      final text = switch (reason) {
+        SyncMessageReason.cancelled =>
+          syncConfig.isWebDav
+              ? l10n.syncCancelledLocalDataKept
+              : l10n.loginCancelledLocalDataKept,
+        SyncMessageReason.pending => l10n.syncCompletedWithPending,
+        SyncMessageReason.memoryOnly => l10n.webdavMemoryOnlyNotice,
+        SyncMessageReason.quota =>
+          syncConfig.isWebDav
+              ? l10n.webdav_error_quotaExceeded
+              : l10n.quotaExceededSnack,
+        SyncMessageReason.auth =>
+          syncConfig.isWebDav
+              ? _webDavErrorText(l10n, syncConfig)
+              : l10n.syncErrorSessionExpired,
+        SyncMessageReason.fullResyncKept => l10n.syncFullResyncKept,
+        SyncMessageReason.accountBlocked => l10n.syncErrorAccountBlocked,
+        SyncMessageReason.rateLimited => l10n.syncErrorRateLimited,
+        SyncMessageReason.rejected => l10n.syncRejectedGeneric,
+        SyncMessageReason.invalidResponse => l10n.syncErrorInvalidResponseShort,
+        SyncMessageReason.localError => l10n.syncLocalError,
+        SyncMessageReason.serverBusy => l10n.syncErrorServerBusy,
+        SyncMessageReason.serverError => l10n.syncServerError,
+        SyncMessageReason.unreachable => l10n.syncErrorConnection,
+        SyncMessageReason.internalError => l10n.webdav_error_internal,
+      };
+      return (text: text, kind: kind);
     }
     if (syncConfig.isWebDav) {
       final text = switch (kind) {
         SyncMessageKind.error => _webDavErrorText(l10n, syncConfig),
         SyncMessageKind.success => l10n.syncSuccess,
         SyncMessageKind.info => l10n.syncing,
-        SyncMessageKind.warning =>
-          syncConfig.quotaExceeded
-              ? l10n.webdav_error_quotaExceeded
-              : !syncConfig.isAuthenticated
-              ? l10n.syncCancelledLocalDataKept
-              : ref.read(secureStorageProvider).isWebDavCredentialsMemoryOnly
-              ? l10n.webdavMemoryOnlyNotice
-              : l10n.syncCompletedWithPending,
+        // Warning senza motivo: lo spiega il riquadro dedicato.
+        SyncMessageKind.warning => null,
       };
-      return (text: text, kind: kind);
+      return text == null ? null : (text: text, kind: kind);
+    }
+    if (kind == SyncMessageKind.success) {
+      return (text: l10n.syncSuccess, kind: kind);
+    }
+    if (kind == SyncMessageKind.info) {
+      return (text: l10n.syncing, kind: kind);
     }
     final raw = kind == SyncMessageKind.error
         ? (syncConfig.lastError ?? syncConfig.lastSyncMessage)
         : (syncConfig.lastSyncMessage ?? syncConfig.lastError);
     if (raw == null || raw.isEmpty) return null;
     return (text: raw, kind: kind);
+  }
+
+  /// Riga quota corretta anche parziale: uso/totale solo se entrambi
+  /// noti, altrimenti solo uso o solo disponibile dichiarati. Mai
+  /// 0/totale né uso/uso inventati.
+  String? _quotaLine(AppLocalizations l10n, SyncConfig syncConfig) {
+    if (syncConfig.quotaUsageKnown &&
+        syncConfig.quotaTotalKnown &&
+        syncConfig.storageQuotaBytes > 0) {
+      return '${l10n.storageUsageLabel}: '
+          '${_formatBytes(syncConfig.storageUsageBytes)} / '
+          '${_formatBytes(syncConfig.storageQuotaBytes)}';
+    }
+    if (syncConfig.quotaUsageKnown && syncConfig.isWebDav) {
+      return l10n.webdavPreviewQuotaUsed(
+        _formatBytes(syncConfig.storageUsageBytes),
+      );
+    }
+    if (syncConfig.storageAvailableBytes != null) {
+      return l10n.webdavPreviewQuotaAvailable(
+        _formatBytes(syncConfig.storageAvailableBytes!),
+      );
+    }
+    if (syncConfig.quotaUsageKnown && syncConfig.storageUsageBytes > 0) {
+      return '${l10n.storageUsageLabel}: '
+          '${_formatBytes(syncConfig.storageUsageBytes)}';
+    }
+    return null;
   }
 
   Widget _buildCardMessage(
@@ -719,7 +815,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               _buildCardMessage(theme, cardMessage),
             ],
 
-            if (syncConfig.quotaExceeded && syncConfig.quotaKnown) ...[
+            if (syncConfig.quotaExceeded) ...[
               const SizedBox(height: 10),
               Semantics(
                 liveRegion: true,
@@ -765,10 +861,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                           fontSize: 12,
                         ),
                       ),
-                      if (syncConfig.storageQuotaBytes > 0) ...[
+                      if (_quotaLine(l10n, syncConfig) case final line?) ...[
                         const SizedBox(height: 6),
                         Text(
-                          '${l10n.storageUsageLabel}: ${_formatBytes(syncConfig.storageUsageBytes)} / ${_formatBytes(syncConfig.storageQuotaBytes)}',
+                          line,
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -891,9 +987,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     ),
                   ],
                 ),
+                // Riga persistente solo se la card non sta già
+                // mostrando lo stesso avviso tipizzato.
                 if (ref
-                    .read(secureStorageProvider)
-                    .isWebDavCredentialsMemoryOnly) ...[
+                        .read(secureStorageProvider)
+                        .isWebDavCredentialsMemoryOnly &&
+                    syncConfig.lastSyncMessageReason !=
+                        SyncMessageReason.memoryOnly) ...[
                   const SizedBox(height: 6),
                   Semantics(
                     liveRegion: true,
@@ -919,13 +1019,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     ),
                   ),
                 ],
-                // Quota dichiarata dal server: mostrata anche senza
-                // esaurimento, con testo neutro. Mai inventata: solo
-                // se nota e con un totale/uso reale.
+                // Quota dichiarata dal server (anche parziale):
+                // mostrata senza esaurimento, mai inventata.
                 if (syncConfig.quotaKnown &&
                     !syncConfig.quotaExceeded &&
-                    (syncConfig.storageQuotaBytes > 0 ||
-                        syncConfig.storageUsageBytes > 0)) ...[
+                    _quotaLine(l10n, syncConfig) != null) ...[
                   const SizedBox(height: 6),
                   Semantics(
                     liveRegion: true,
@@ -940,12 +1038,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            syncConfig.storageQuotaBytes > 0
-                                ? '${l10n.storageUsageLabel}: '
-                                      '${_formatBytes(syncConfig.storageUsageBytes)} / '
-                                      '${_formatBytes(syncConfig.storageQuotaBytes)}'
-                                : '${l10n.storageUsageLabel}: '
-                                      '${_formatBytes(syncConfig.storageUsageBytes)}',
+                            _quotaLine(l10n, syncConfig)!,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.mutedTextColor,
                               fontSize: 12,
@@ -1637,8 +1730,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 warningLine(l10n.webdavPreviewVaultMismatch),
               if (preview.requiresAccountSwitchWipe)
                 warningLine(l10n.webdavPreviewAccountSwitch),
-              if (preview.memoryOnlyCredentials ||
-                  ref.read(secureStorageProvider).isWebDavCredentialsMemoryOnly)
+              if (preview.memoryOnlyCredentials)
                 warningLine(l10n.webdavPreviewMemoryOnly),
               if (preview.isLanHttp) ...[
                 const SizedBox(height: 12),
@@ -1691,7 +1783,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         };
       }
     }
-    final usernameError = username.isEmpty
+    var usernameError = username.isEmpty
         ? l10n.requiredField
         : (username == '.' ||
                   username == '..' ||
@@ -1701,9 +1793,32 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               ? l10n.webdavUsernameInvalid
               : null);
     final passwordError = password.trim().isEmpty ? l10n.requiredField : null;
-    final folderError = isValidWebDavFolderName(folder)
+    var folderError = isValidWebDavFolderName(folder)
         ? null
         : l10n.webdavFolderInvalid;
+    // Cartella EFFETTIVA e username nel path DAV preciso, validati
+    // prima di qualsiasi dialog: un path .../files/<altro>/... o una
+    // cartella effettiva invalida non devono arrivare alla conferma
+    // credenziali né al provider.
+    if (cleanedUrl != null) {
+      final effective = _effectiveFolderForDisplay(cleanedUrl, folder);
+      if (!isValidWebDavFolderName(effective)) {
+        folderError ??= l10n.webdavFolderInvalid;
+      }
+      final segments = Uri.parse(cleanedUrl).pathSegments
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (var i = 0; i + 3 < segments.length; i++) {
+        if (segments[i] == 'remote.php' &&
+            segments[i + 1] == 'dav' &&
+            segments[i + 2] == 'files') {
+          if (segments[i + 3] != username) {
+            usernameError ??= l10n.webdavUsernameInvalid;
+          }
+          break;
+        }
+      }
+    }
 
     setState(() {
       _webDavUrlError = urlError;
@@ -1780,13 +1895,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       _webDavLongWait = false;
     });
     // L'API provider non espone cancellazione: dopo un'attesa lunga lo
-    // si dichiara in chiaro invece di offrire un annulla finto.
-    _webDavWaitTimer?.cancel();
-    _webDavWaitTimer = Timer(const Duration(seconds: 15), () {
-      if (mounted && _webDavBusy) {
-        setState(() => _webDavLongWait = true);
-      }
-    });
+    // si dichiara in chiaro invece di offrire un annulla finto. Il
+    // timer si sospende durante i dialog di conferma.
+    _webDavWaitRemaining = const Duration(seconds: 15);
+    _startWebDavWaitTimer();
     var cancelledByUser = false;
     // Un solo flusso provider: risoluzione e anteprima interne, il
     // dialog con i conteggi è la callback confirmPreview; la fase
@@ -1799,7 +1911,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           password: password,
           folder: folder,
           confirmPreview: (preview) async {
+            _suspendWebDavWaitTimer();
             final confirmed = await _confirmWebDavPreview(l10n, preview);
+            _resumeWebDavWaitTimer();
             cancelledByUser = !confirmed;
             if (confirmed && mounted) {
               setState(() => _webDavPhase = _WebDavPhase.syncing);
@@ -1807,7 +1921,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             return confirmed;
           },
           confirmAccountSwitch: (info) async {
+            _suspendWebDavWaitTimer();
             final confirmed = await _confirmAccountSwitchWipe(l10n, info);
+            _resumeWebDavWaitTimer();
             cancelledByUser = !confirmed;
             return confirmed;
           },

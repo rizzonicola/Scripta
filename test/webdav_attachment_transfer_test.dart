@@ -181,6 +181,34 @@ void main() {
     expect(server.requests.where((r) => r.method == 'PUT'), isEmpty);
   });
 
+  test('adapter: upload e download stesso id serializzati', () async {
+    final bytes = pdf();
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    final server = FakeWebDavServer();
+    server.seedCollection(['dav', 'Scripta', 'attachments']);
+    WebDavAttachmentAdapter make() => WebDavAttachmentAdapter(
+      client: WebDavClient(
+        baseUrl: 'https://dav.example.com/dav/Scripta',
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+      ),
+      store: store,
+    );
+    final r = row('00000000-0000-4000-8000-000000000012', bytes, 1);
+    // Download partito mentre l'upload è in corso: deve attendere il
+    // MOVE, non scaricare in parallelo lo stesso id.
+    final uploading = make().upload(r);
+    final downloading = make().download(r);
+    await Future.wait([uploading, downloading]);
+    final methods = server.requests.map((req) => req.method).toList();
+    expect(methods.indexOf('GET'), greaterThan(methods.indexOf('MOVE')));
+  });
+
   test('adapter: upload concorrente stesso blob, un solo PUT', () async {
     final bytes = pdf();
     await store.ingestStream(

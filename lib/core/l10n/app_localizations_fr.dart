@@ -607,6 +607,22 @@ class AppLocalizationsFr extends AppLocalizations {
       'Synchronisation terminée, avec certains éléments encore en attente.';
 
   @override
+  String get syncFullResyncKept =>
+      'Synchronisation suspendue : données locales conservées. Le serveur déclare une archive beaucoup plus petite que celle de cet appareil.';
+
+  @override
+  String get syncRejectedGeneric =>
+      'Échec de la synchronisation : certains éléments ne sont pas valides pour le serveur.';
+
+  @override
+  String get syncLocalError =>
+      'Échec de la synchronisation : erreur de la base de données locale.';
+
+  @override
+  String get syncServerError =>
+      'Échec de la synchronisation : erreur du serveur.';
+
+  @override
   String get showPassword => 'Afficher le mot de passe';
 
   @override

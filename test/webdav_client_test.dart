@@ -1106,6 +1106,35 @@ void main() {
     });
   });
 
+  group('scrittura atomica', () {
+    test('beforeMove che lancia: niente MOVE, temp rimosso', () async {
+      final server = seeded();
+      server.seedFile([
+        ...baseSegments,
+        'manifest.json',
+      ], utf8.encode('vecchio'));
+      final client = clientFor(server);
+      await expectLater(
+        client.putBytesAtomically(
+          WebDavClient.manifestSegments,
+          utf8.encode('nuovo'),
+          beforeMove: () =>
+              throw const WebDavException(WebDavErrorKind.localError),
+        ),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(
+        utf8.decode(server.fileBytes([...baseSegments, 'manifest.json'])!),
+        'vecchio',
+      );
+      expect(server.requests.where((r) => r.method == 'MOVE'), isEmpty);
+      expect(
+        server.allPaths.where((path) => path.contains('.scripta-tmp-')),
+        isEmpty,
+      );
+    });
+  });
+
   group('root candidate', () {
     WebDavManifest emptyManifest() => const WebDavManifest(
       vaultId: '11111111-1111-4111-8111-111111111111',
@@ -1147,6 +1176,68 @@ void main() {
       );
       expect(target.folder, 'dav.example.com');
       expect(target.manifest, isNotNull);
+    });
+
+    test(
+      'errore fatale su candidato successivo non scarta successo valido',
+      () async {
+        final server = FakeWebDavServer();
+        server.seedCollection(['dav', 'Scripta']);
+        // La radice esatta risponde 401: il candidato URL+cartella
+        // già valido deve restare il target.
+        server.intercept = (request) =>
+            request.url.path == '/dav' ? http.Response('', 401) : null;
+        final target = await resolveWebDavTarget(
+          url: 'https://dav.example.com/dav',
+          username: 'user',
+          password: 'app-password',
+          httpClientFactory: () => server.client,
+        );
+        expect(target.url, 'https://dav.example.com/dav/Scripta');
+      },
+    );
+
+    test('manifest formato futuro su altro candidato: fail-closed', () async {
+      final server = FakeWebDavServer();
+      server.seedCollection(['dav', 'Scripta']);
+      final future = jsonDecode(
+        utf8.decode(emptyManifest().encode()),
+      ) as Map<String, dynamic>;
+      future['format'] = 99;
+      server.seedFile([
+        'dav',
+        'manifest.json',
+      ], utf8.encode(jsonEncode(future)));
+      await expectLater(
+        resolveWebDavTarget(
+          url: 'https://dav.example.com/dav',
+          username: 'user',
+          password: 'app-password',
+          httpClientFactory: () => server.client,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.unsupportedFormat,
+          ),
+        ),
+      );
+    });
+
+    test('manifest illeggibile su altro candidato: fail-closed', () async {
+      final server = FakeWebDavServer();
+      server.seedCollection(['dav', 'Scripta']);
+      server.seedFile(['dav', 'manifest.json'], utf8.encode('{rotto'));
+      await expectLater(
+        resolveWebDavTarget(
+          url: 'https://dav.example.com/dav',
+          username: 'user',
+          password: 'app-password',
+          httpClientFactory: () => server.client,
+        ),
+        throwsA(isA<WebDavConnectException>()),
+      );
     });
 
     test('URL che termina con la cartella non la annida', () {

@@ -402,7 +402,7 @@ void main() {
         // Un nuovo controllo parte e resta in attesa del gate; poi fallirà.
         server.healthGate = Completer<void>();
         server.healthStatus = 500;
-        final probe = notifier.checkConnection();
+        final probe = notifier.checkConnection(manual: true);
         await _waitUntil(
           () => server.healthCalls >= 2,
           reason: 'il secondo controllo non è partito',
@@ -442,7 +442,7 @@ void main() {
         // (il watchdog scatta ogni 25 s), quindi l'esito negativo è l'ultimo
         // dato disponibile e deve valere.
         server.healthStatus = 500;
-        final probeResult = await notifier.checkConnection();
+        final probeResult = await notifier.checkConnection(manual: true);
 
         expect(probeResult, isFalse);
         expect(container.read(syncProvider).isOnline, isFalse);

@@ -1152,6 +1152,30 @@ abstract class AppLocalizations {
   /// **'Synchronized, with some items still pending.'**
   String get syncCompletedWithPending;
 
+  /// No description provided for @syncFullResyncKept.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended: local data kept. The server reports a much smaller archive than this device.'**
+  String get syncFullResyncKept;
+
+  /// No description provided for @syncRejectedGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: some items are not valid for the server.'**
+  String get syncRejectedGeneric;
+
+  /// No description provided for @syncLocalError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: local database error.'**
+  String get syncLocalError;
+
+  /// No description provided for @syncServerError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed: server error.'**
+  String get syncServerError;
+
   /// No description provided for @showPassword.
   ///
   /// In en, this message translates to:

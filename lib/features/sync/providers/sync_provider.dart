@@ -317,6 +317,46 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// Fusione vault confermata in anteprima: vale per un solo giro.
   bool _webDavVaultAdoptionApproved = false;
 
+  /// Transizione di identità in corso (login/connect/disconnect/logout):
+  /// token del proprietario, null fuori transizione. Mentre è attiva
+  /// nessun trigger (automatico o manuale) parte: `isSyncing` da solo
+  /// non basta, perché un giro vecchio che finisce durante lo switch
+  /// lo azzera e un trigger automatico partirebbe con le VECCHIE
+  /// credenziali ma la NUOVA generazione, superando i controlli di
+  /// sessione. I trigger arrivati in transizione si accodano e vengono
+  /// serviti a transizione chiusa (o dal primo giro del nuovo login).
+  Object? _transitionToken;
+  bool _resyncQueuedDuringTransition = false;
+
+  /// Identità WebDAV attiva (URL+username+cartella), aggiornata solo
+  /// quando lo switch è applicato: `isCurrent` del runner e i blob la
+  /// confrontano con le credenziali lette, così credenziali vecchie
+  /// lette in una finestra di switch non risultano mai correnti.
+  String? _activeWebDavIdentity;
+
+  Object _beginTransition() {
+    final token = Object();
+    _transitionToken = token;
+    return token;
+  }
+
+  /// Chiude la transizione [token] (solo se è ancora la sua: una
+  /// transizione più recente vince). Con [drain] serve un trigger
+  /// accodato durante la transizione; senza, lo assorbe (il primo giro
+  /// del login/connect lo copre già).
+  void _endTransition(Object token, {bool drain = true}) {
+    if (!identical(_transitionToken, token)) return;
+    _transitionToken = null;
+    final queued = _resyncQueuedDuringTransition;
+    _resyncQueuedDuringTransition = false;
+    if (!drain || !queued || !mounted) return;
+    if (!state.isAuthenticated || state.isSyncing) return;
+    _resyncRequested = false;
+    unawaited(Future<void>.microtask(() => triggerSync(manual: false)));
+  }
+
+  bool get _inTransition => _transitionToken != null;
+
   static const _transportMetaKey = 'transport:v1:selected';
   static const _webDavDeviceIdMetaKey = 'webdav:v1:device-id';
 
@@ -472,10 +512,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     _pendingFullResync = null;
     if (mounted) {
       state = state.copyWith(
-        lastSyncMessage: () =>
-            'Sincronizzazione sospesa: dati locali conservati. '
-            'Il server dichiara un archivio molto più piccolo di quello locale.',
+        lastSyncMessage: () => null,
         lastSyncMessageKind: () => SyncMessageKind.warning,
+        lastSyncMessageReason: () => SyncMessageReason.fullResyncKept,
       );
     }
   }
@@ -544,6 +583,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     bridge.authorized = authorizedCall;
     bridge.canTransfer = () =>
         state.isAuthenticated &&
+        !_inTransition &&
         // Auth-blocked: la pump non deve martellare credenziali
         // rifiutate (contatore anti brute-force); si sblocca con sync
         // manuale o ricollegamento.
@@ -616,6 +656,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     state = state.copyWith(
       quotaExceeded: true,
       quotaWarningTick: state.quotaWarningTick + 1,
+      lastSyncMessageReason: () => SyncMessageReason.quota,
     );
     unawaited(_persistQuotaExceeded(true));
   }
@@ -700,17 +741,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<void> _endSession(int generation) async {
     if (generation != _sessionGeneration) return;
     final endedGeneration = ++_sessionGeneration;
-    _clearFullResyncGate(resetDeletionWindow: true);
-    _ref.read(settingsProvider.notifier).discardPendingPush();
-    await _withSessionWriteLock(() async {
-      if (_sessionGeneration != endedGeneration) return;
-      await _stampCurrentAccountIdentity();
-      await _clearAuthCredentials();
-    });
-    if (_sessionGeneration == endedGeneration) {
-      _stopConnectivityWatchdog();
-      _ref.read(attachmentTransferServiceProvider).invalidate();
-      await SessionStateService.clear();
+    // Stessa finestra di switch: nessun trigger con vecchie
+    // credenziali sotto la nuova generazione mentre si cancella.
+    final transition = _inTransition ? null : _beginTransition();
+    try {
+      _clearFullResyncGate(resetDeletionWindow: true);
+      _ref.read(settingsProvider.notifier).discardPendingPush();
+      await _withSessionWriteLock(() async {
+        if (_sessionGeneration != endedGeneration) return;
+        await _stampCurrentAccountIdentity();
+        await _clearAuthCredentials();
+      });
+      if (_sessionGeneration == endedGeneration) {
+        _stopConnectivityWatchdog();
+        _ref.read(attachmentTransferServiceProvider).invalidate();
+        await SessionStateService.clear();
+      }
+    } finally {
+      if (transition != null) _endTransition(transition, drain: false);
     }
   }
 
@@ -1032,19 +1080,35 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     var quotaKnown = true;
     var quotaUsed = 0;
     var quotaTotal = 0;
+    var quotaUsageKnown = true;
+    var quotaTotalKnown = true;
+    int? quotaAvailable;
+    if (isWebDav) {
+      quotaKnown = false;
+      quotaUsageKnown = false;
+      quotaTotalKnown = false;
+    }
     if (isWebDav && isConnected) {
+      _activeWebDavIdentity = _webDavIdentity(savedWebDav!);
       try {
         final webDavState = await WebDavStateStore.forCredentials(
-          savedWebDav!,
+          savedWebDav,
           dao: _syncMetaDao,
         ).load();
         final caps = webDavState.capabilities;
         quotaKnown = caps?.quotaKnown ?? false;
+        quotaUsageKnown = caps?.quotaUsedBytes != null;
         quotaUsed = caps?.quotaUsedBytes ?? 0;
-        final available = caps?.quotaAvailableBytes;
-        quotaTotal = available == null ? 0 : quotaUsed + available;
+        quotaAvailable = caps?.quotaAvailableBytes;
+        // Totale solo se uso E disponibile sono dichiarati: un solo
+        // valore noto non diventa 0/totale né uso/uso.
+        quotaTotalKnown = quotaUsageKnown && quotaAvailable != null;
+        quotaTotal = quotaTotalKnown ? quotaUsed + quotaAvailable : 0;
       } catch (_) {
         quotaKnown = false;
+        quotaUsageKnown = false;
+        quotaTotalKnown = false;
+        quotaAvailable = null;
       }
     }
 
@@ -1086,6 +1150,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       quotaKnown: quotaKnown,
       storageUsageBytes: quotaUsed,
       storageQuotaBytes: quotaTotal,
+      quotaUsageKnown: quotaUsageKnown,
+      quotaTotalKnown: quotaTotalKnown,
+      storageAvailableBytes: () => quotaAvailable,
+      lastSyncMessageKind: () => quotaExceeded ? SyncMessageKind.warning : null,
+      lastSyncMessageReason: () =>
+          quotaExceeded ? SyncMessageReason.quota : null,
       lastSyncTime: () => lastSyncTime,
     );
 
@@ -1186,9 +1256,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       state = state.copyWith(
         isAuthenticated: false,
         lastError: () => reason,
-        lastSyncMessage: () =>
-            'Sessione scaduta: effettua nuovamente l\'accesso',
+        lastSyncMessage: () => null,
         lastSyncMessageKind: () => SyncMessageKind.error,
+        lastSyncMessageReason: () => SyncMessageReason.auth,
       );
       await _endSession(generation);
       return true;
@@ -1197,8 +1267,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       state = state.copyWith(
         isAuthenticated: false,
         lastError: () => error.message,
-        lastSyncMessage: () => 'Account bloccato: contatta l\'amministratore',
+        lastSyncMessage: () => null,
         lastSyncMessageKind: () => SyncMessageKind.error,
+        lastSyncMessageReason: () => SyncMessageReason.accountBlocked,
       );
       await _endSession(generation);
       return true;
@@ -1432,7 +1503,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     required bool upload,
   }) async {
     final generation = _sessionGeneration;
-    if (_webDavAuthBlocked) {
+    if (_inTransition || _webDavAuthBlocked) {
       throw const WebDavTransferFailure(
         TransferError.network,
         authentication: true,
@@ -1442,6 +1513,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (credentials == null ||
         !credentials.isUsable ||
         !_isCurrentSession(generation) ||
+        _inTransition ||
+        _activeWebDavIdentity != _webDavIdentity(credentials) ||
         !state.isWebDav ||
         !state.isAuthenticated) {
       throw const WebDavTransferFailure(
@@ -1463,7 +1536,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // Switch durante il trasferimento: il blob può essere arrivato
       // sulla vecchia identità, ma non deve risultare riuscito per la
       // nuova (markUploaded/onUploaded della pump).
-      if (!_isCurrentSession(generation) || !state.isWebDav) {
+      if (!_isCurrentSession(generation) ||
+          _inTransition ||
+          _activeWebDavIdentity != _webDavIdentity(credentials) ||
+          !state.isWebDav) {
         throw const WebDavTransferFailure(
           TransferError.network,
           authentication: true,
@@ -1482,6 +1558,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             lastError: () => null,
             lastSyncMessage: () => null,
             lastSyncMessageKind: () => SyncMessageKind.error,
+            lastSyncMessageReason: () => SyncMessageReason.auth,
           );
         }
       }
@@ -1493,13 +1570,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
   /// Watchdog leggero WebDAV: un solo PROPFIND Depth 0, nessun retry.
   /// Su 401/403 si ferma (credenziali conservate, niente martellamento).
-  Future<bool> _checkWebDavConnection({bool manual = true}) async {
-    if (!state.isAuthenticated) return false;
+  Future<bool> _checkWebDavConnection({required bool manual}) async {
+    if (!state.isAuthenticated || _inTransition) return false;
     if (_webDavAuthBlocked && !manual) return false;
     if (manual) _webDavAuthBlocked = false;
     final generation = _sessionGeneration;
     final credentials = await _secureStorage.getWebDavCredentials();
-    if (credentials == null) return false;
+    if (credentials == null ||
+        _inTransition ||
+        !_isCurrentSession(generation) ||
+        _activeWebDavIdentity != _webDavIdentity(credentials)) {
+      return false;
+    }
     final client = _makeWebDavClient(credentials);
     try {
       await client.propfind(const [], depth: 0);
@@ -1521,6 +1603,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastError: () => null,
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => SyncMessageReason.auth,
         );
         return false;
       }
@@ -1536,7 +1619,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
-  Future<bool> checkConnection({bool manual = true}) async {
+  Future<bool> checkConnection({required bool manual}) async {
+    if (_inTransition) return false;
     if (state.isWebDav) return _checkWebDavConnection(manual: manual);
     bool isOnline = false;
     final mark = _reachabilityMark();
@@ -1630,6 +1714,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         quotaExceeded: false,
         storageUsageBytes: 0,
         storageQuotaBytes: 0,
+        quotaUsageKnown: false,
+        quotaTotalKnown: false,
+        storageAvailableBytes: () => null,
+        lastSyncMessageReason: () => null,
       );
     }
   }
@@ -1691,6 +1779,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     await initialized;
     if (!mounted) return false;
     final generation = ++_sessionGeneration;
+    final transition = _beginTransition();
     final normalizedUrl = _normalizedServerUrl(serverUrl);
     final wasAuthenticated = state.isAuthenticated;
     final wasOnline = state.isOnline;
@@ -1698,7 +1787,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // quelli della sessione precedente finché il login non riesce (SEC-03),
     // così un fallimento o un annullamento non li lascia incoerenti con le
     // credenziali salvate.
-    state = state.copyWith(isSyncing: true, lastError: () => null);
+    state = state.copyWith(
+      isSyncing: true,
+      lastError: () => null,
+      lastSyncMessageReason: () => null,
+    );
 
     // Vero da quando il login ha iniziato a distruggere/sostituire lo stato
     // precedente (wipe o salvataggio della nuova sessione): da lì in poi un
@@ -1823,6 +1916,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           }
         } catch (_) {}
         _webDavAuthBlocked = false;
+        _activeWebDavIdentity = null;
         await _persistTransport(SyncTransport.backend);
         state = state.copyWith(
           transport: SyncTransport.backend,
@@ -1836,8 +1930,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           webdavErrorKind: () => null,
           webdavConnectError: () => null,
           quotaKnown: true,
+          quotaExceeded: false,
+          quotaUsageKnown: true,
+          quotaTotalKnown: true,
+          storageAvailableBytes: () => null,
           isSyncing: false,
           lastError: () => null,
+          lastSyncMessageReason: () => null,
         );
         _rememberOnline(true);
         return true;
@@ -1849,14 +1948,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           state = state.copyWith(
             isSyncing: false,
             lastError: () => null,
-            lastSyncMessage: () => 'Accesso annullato: dati locali conservati.',
+            lastSyncMessage: () => null,
             lastSyncMessageKind: () => SyncMessageKind.warning,
+            lastSyncMessageReason: () => SyncMessageReason.cancelled,
           );
           if (wasAuthenticated) _startConnectivityWatchdog();
         }
         return false;
       }
 
+      _endTransition(transition, drain: false);
       _startConnectivityWatchdog();
 
       // Fetch remote settings & run initial sync. L'esito della sync resta
@@ -1885,6 +1986,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             isSyncing: false,
             username: () => null,
             lastError: () => _loginErrorMessage(e),
+            lastSyncMessageKind: () => SyncMessageKind.error,
+            lastSyncMessageReason: () => _loginErrorReason(e),
           );
           _rememberOnline(nextOnline);
         } else {
@@ -1897,17 +2000,39 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             isSyncing: false,
             isOnline: nextOnline,
             lastError: () => _loginErrorMessage(e),
+            lastSyncMessageKind: () => SyncMessageKind.error,
+            lastSyncMessageReason: () => _loginErrorReason(e),
           );
           if (!wasAuthenticated) _rememberOnline(nextOnline);
           if (wasAuthenticated) _startConnectivityWatchdog();
         }
       }
       return false;
+    } finally {
+      _endTransition(transition);
     }
+  }
+
+  SyncMessageReason _loginErrorReason(Object e) {
+    if (_isAccountBlocked(e)) return SyncMessageReason.accountBlocked;
+    if (e is SyncApiException) {
+      return switch (e.statusCode) {
+        401 || 403 => SyncMessageReason.auth,
+        429 => SyncMessageReason.rateLimited,
+        502 => SyncMessageReason.invalidResponse,
+        503 => SyncMessageReason.serverBusy,
+        _ when e.statusCode != null => SyncMessageReason.serverError,
+        _ => SyncMessageReason.unreachable,
+      };
+    }
+    if (e is TimeoutException) return SyncMessageReason.unreachable;
+    if (e is FormatException) return SyncMessageReason.invalidResponse;
+    return SyncMessageReason.unreachable;
   }
 
   Future<void> logout() async {
     final generation = ++_sessionGeneration;
+    final transition = _beginTransition();
     _ref.read(settingsProvider.notifier).discardPendingPush();
     _inactivityTimer?.cancel();
     _noteSwitchDebounceTimer?.cancel();
@@ -1933,7 +2058,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       );
     }
 
-    await _finishLogout(generation);
+    try {
+      await _finishLogout(generation);
+    } finally {
+      _endTransition(transition, drain: false);
+    }
   }
 
   /// Chiude tutte le sessioni dell'utente, su ogni dispositivo. Prova prima
@@ -1941,6 +2070,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// scaduto), poi chiude comunque la sessione locale.
   Future<bool> logoutAllDevices() async {
     final generation = _sessionGeneration;
+    final transition = _beginTransition();
     _ref.read(settingsProvider.notifier).discardPendingPush();
     _inactivityTimer?.cancel();
     _noteSwitchDebounceTimer?.cancel();
@@ -1965,9 +2095,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     // Un login partito durante la revoca ha la precedenza: non cancellare le
     // sue credenziali.
-    if (!_isCurrentSession(generation)) return revoked;
+    if (!_isCurrentSession(generation)) {
+      _endTransition(transition);
+      return revoked;
+    }
     final endedGeneration = ++_sessionGeneration;
-    await _finishLogout(endedGeneration);
+    try {
+      await _finishLogout(endedGeneration);
+    } finally {
+      _endTransition(transition, drain: false);
+    }
     return revoked;
   }
 
@@ -1985,6 +2122,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // posizione dell'interfaccia non deve riaprire note dell'account uscito.
     await SessionStateService.clear();
     _ref.read(attachmentTransferServiceProvider).invalidate();
+    _activeWebDavIdentity = null;
     state = state.copyWith(
       isAuthenticated: false,
       isSyncing: false,
@@ -1996,7 +2134,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       webdavConnectError: () => null,
       lastSyncMessage: () => null,
       lastSyncMessageKind: () => null,
+      lastSyncMessageReason: () => null,
       lastError: () => null,
+      quotaExceeded: false,
+      quotaUsageKnown: false,
+      quotaTotalKnown: false,
+      storageAvailableBytes: () => null,
+      storageUsageBytes: 0,
+      storageQuotaBytes: 0,
     );
   }
 
@@ -2034,11 +2179,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     } on FormatException {
       throw const WebDavException(WebDavErrorKind.validation);
     }
-    final existing = await _secureStorage.getWebDavCredentials();
-    final memoryOnly =
-        _secureStorage.isWebDavCredentialsMemoryOnly &&
-        existing != null &&
-        _webDavIdentity(existing) == identity;
+    // Stato dello storage, non inferenza UI: se le credenziali WebDAV
+    // correnti vivono solo in memoria, anche il nuovo bundle (primo
+    // collegamento a questa identità compreso) va annunciato come
+    // solo-in-memoria nell'anteprima, prima della conferma.
+    final memoryOnly = _secureStorage.isWebDavCredentialsMemoryOnly;
     return WebDavConnectPreview(
       host: Uri.parse(target.url).host,
       folder: target.folder,
@@ -2066,6 +2211,45 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     );
   }
 
+  /// Validazione pre-dialog e pre-distruttiva: cartella effettiva e
+  /// username nel path DAV devono essere validi e coerenti PRIMA di
+  /// mostrare conferme e prima di wipe/salvataggio. Un path preciso
+  /// con username diverso o cartella effettiva invalida (controlli
+  /// bidi, punto finale, troppo lunga) è invalidConfig, mai un
+  /// collegamento a sorpresa su un'altra identità.
+  void _validateWebDavTarget(
+    WebDavResolvedTarget target,
+    StoredWebDavCredentials credentials,
+  ) {
+    final username = credentials.username.trim();
+    bool validUsername(String u) =>
+        u.isNotEmpty &&
+        u != '.' &&
+        u != '..' &&
+        !u.contains('/') &&
+        !u.contains(r'\') &&
+        u.runes.every((r) => r >= 0x20 && r != 0x7f);
+    if (!credentials.isUsable ||
+        !validUsername(username) ||
+        !isValidWebDavFolderName(target.folder) ||
+        !isValidWebDavFolderName(credentials.folder)) {
+      throw const WebDavException(WebDavErrorKind.invalidConfig);
+    }
+    final segments = Uri.parse(target.url).pathSegments
+        .where((e) => e.isNotEmpty)
+        .toList();
+    for (var i = 0; i + 3 < segments.length; i++) {
+      if (segments[i] == 'remote.php' &&
+          segments[i + 1] == 'dav' &&
+          segments[i + 2] == 'files') {
+        if (segments[i + 3] != username) {
+          throw const WebDavException(WebDavErrorKind.invalidConfig);
+        }
+        break;
+      }
+    }
+  }
+
   /// Anteprima di collegamento in sola lettura: discovery Nextcloud/
   /// generica, capacità, quota, conteggi, mismatch. Non tocca dati
   /// locali né remoti e non salva credenziali. Lancia [WebDavException]
@@ -2090,6 +2274,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       appPassword: password,
       folder: target.folder,
     );
+    _validateWebDavTarget(target, credentials);
     return _buildWebDavPreview(target, credentials);
   }
 
@@ -2113,8 +2298,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     await initialized;
     if (!mounted) return false;
     final generation = ++_sessionGeneration;
+    final transition = _beginTransition();
     final wasAuthenticated = state.isAuthenticated;
-    state = state.copyWith(isSyncing: true, lastError: () => null);
+    state = state.copyWith(
+      isSyncing: true,
+      lastError: () => null,
+      lastSyncMessageReason: () => null,
+    );
     var destructiveStarted = false;
     try {
       final target = await resolveWebDavTarget(
@@ -2131,6 +2321,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         appPassword: normalizeWebDavAppPassword(password),
         folder: target.folder,
       ).normalized();
+      _validateWebDavTarget(target, credentials);
       final preview = await _buildWebDavPreview(target, credentials);
       if (!_isCurrentSession(generation)) return false;
       if (preview.manifestMissingWithFiles) {
@@ -2140,18 +2331,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       }
       if (confirmPreview != null) {
         if (!await confirmPreview(preview)) {
-          _abortWebDavConnect(
-            generation,
-            wasAuthenticated,
-            'Collegamento annullato: dati locali conservati.',
-          );
+          _abortWebDavConnect(generation, wasAuthenticated);
           return false;
         }
       } else if (preview.requiresConfirmation) {
         _abortWebDavConnect(
           generation,
           wasAuthenticated,
-          null,
           connectError: WebDavConnectError.confirmationRequired,
         );
         return false;
@@ -2161,6 +2347,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       final identity = _webDavIdentity(credentials);
       final applied = await _withSessionWriteLock(() async {
         if (!_isCurrentSession(generation)) return false;
+        // Riverifica pre-distruttiva, subito prima di wipe/salvataggio.
+        _validateWebDavTarget(target, credentials);
         if (preview.requiresAccountSwitchWipe) {
           final counts = await _localDataCounts();
           if (!_isCurrentSession(generation)) return false;
@@ -2187,6 +2375,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         await _persistTransport(SyncTransport.webdav);
         _clearFullResyncGate(resetDeletionWindow: true);
         _webDavAuthBlocked = false;
+        _activeWebDavIdentity = identity;
         _webDavVaultAdoptionApproved = preview.vaultMismatch;
         if (!mounted) return false;
         state = state.copyWith(
@@ -2204,17 +2393,25 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           quotaKnown: preview.quotaKnown,
           storageUsageBytes: preview.quotaUsedBytes ?? 0,
           storageQuotaBytes:
-              (preview.quotaUsedBytes ?? 0) +
-              (preview.quotaAvailableBytes ?? 0),
+              preview.quotaUsedBytes != null &&
+                  preview.quotaAvailableBytes != null
+              ? preview.quotaUsedBytes! + preview.quotaAvailableBytes!
+              : 0,
+          quotaUsageKnown: preview.quotaUsedBytes != null,
+          quotaTotalKnown:
+              preview.quotaUsedBytes != null &&
+              preview.quotaAvailableBytes != null,
+          storageAvailableBytes: () => preview.quotaAvailableBytes,
           quotaExceeded: false,
           lastError: () => null,
-          lastSyncMessage: () => _secureStorage.isWebDavCredentialsMemoryOnly
-              ? 'Collegato. Le credenziali restano solo in memoria: '
-                    'alla chiusura dell\'app andranno reinserite.'
-              : null,
+          lastSyncMessage: () => null,
           lastSyncMessageKind: () =>
               _secureStorage.isWebDavCredentialsMemoryOnly
               ? SyncMessageKind.warning
+              : null,
+          lastSyncMessageReason: () =>
+              _secureStorage.isWebDavCredentialsMemoryOnly
+              ? SyncMessageReason.memoryOnly
               : null,
         );
         _rememberOnline(true);
@@ -2225,11 +2422,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           _abortWebDavConnect(
             generation,
             wasAuthenticated && !destructiveStarted,
-            'Collegamento annullato: dati locali conservati.',
           );
         }
         return false;
       }
+      _endTransition(transition, drain: false);
       _startConnectivityWatchdog();
       await triggerSync();
       return _isCurrentSession(generation) &&
@@ -2251,29 +2448,36 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastError: () => null,
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => authError
+              ? SyncMessageReason.auth
+              : e is WebDavException && e.kind == WebDavErrorKind.quotaExceeded
+              ? SyncMessageReason.quota
+              : null,
         );
         if (wasAuthenticated && !destructiveStarted) {
           _startConnectivityWatchdog();
         }
       }
       return false;
+    } finally {
+      _endTransition(transition);
     }
   }
 
   void _abortWebDavConnect(
     int generation,
-    bool restartWatchdog,
-    String? message, {
+    bool restartWatchdog, {
     WebDavConnectError? connectError,
   }) {
     if (!_isCurrentSession(generation) || !mounted) return;
-    _resyncRequested = false;
     state = state.copyWith(
       isSyncing: false,
       webdavConnectError: () => connectError,
       lastError: () => null,
-      lastSyncMessage: () => message,
+      lastSyncMessage: () => null,
       lastSyncMessageKind: () => SyncMessageKind.warning,
+      lastSyncMessageReason: () =>
+          connectError == null ? SyncMessageReason.cancelled : null,
     );
     if (restartWatchdog) _startConnectivityWatchdog();
   }
@@ -2340,38 +2544,48 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       return;
     }
     final generation = ++_sessionGeneration;
-    _ref.read(settingsProvider.notifier).discardPendingPush();
-    _inactivityTimer?.cancel();
-    _noteSwitchDebounceTimer?.cancel();
-    _folderStructureDebounceTimer?.cancel();
-    _noteMutationDebounceTimer?.cancel();
-    _stopConnectivityWatchdog();
-    _ref.read(attachmentTransferServiceProvider).invalidate();
-    _clearFullResyncGate(resetDeletionWindow: true);
-    await _withSessionWriteLock(() async {
-      if (_sessionGeneration != generation) return;
-      await _secureStorage.clearWebDavCredentials();
-    });
-    if (!_isCurrentSession(generation)) return;
-    await SessionStateService.clear();
-    _webDavAuthBlocked = false;
-    state = state.copyWith(
-      isAuthenticated: false,
-      isSyncing: false,
-      username: () => null,
-      webdavFolder: () => null,
-      webdavHost: () => null,
-      webdavIsLanHttp: false,
-      webdavErrorKind: () => null,
-      webdavConnectError: () => null,
-      lastSyncMessage: () => null,
-      lastSyncMessageKind: () => null,
-      lastError: () => null,
-      quotaExceeded: false,
-      quotaKnown: false,
-      storageUsageBytes: 0,
-      storageQuotaBytes: 0,
-    );
+    final transition = _beginTransition();
+    try {
+      _ref.read(settingsProvider.notifier).discardPendingPush();
+      _inactivityTimer?.cancel();
+      _noteSwitchDebounceTimer?.cancel();
+      _folderStructureDebounceTimer?.cancel();
+      _noteMutationDebounceTimer?.cancel();
+      _stopConnectivityWatchdog();
+      _ref.read(attachmentTransferServiceProvider).invalidate();
+      _clearFullResyncGate(resetDeletionWindow: true);
+      await _withSessionWriteLock(() async {
+        if (_sessionGeneration != generation) return;
+        await _secureStorage.clearWebDavCredentials();
+      });
+      if (!_isCurrentSession(generation)) return;
+      await SessionStateService.clear();
+      _webDavAuthBlocked = false;
+      _activeWebDavIdentity = null;
+      state = state.copyWith(
+        isAuthenticated: false,
+        isSyncing: false,
+        username: () => null,
+        webdavFolder: () => null,
+        webdavHost: () => null,
+        webdavIsLanHttp: false,
+        webdavErrorKind: () => null,
+        webdavConnectError: () => null,
+        lastSyncMessage: () => null,
+        lastSyncMessageKind: () => null,
+        lastSyncMessageReason: () => null,
+        lastError: () => null,
+        quotaExceeded: false,
+        quotaKnown: false,
+        storageUsageBytes: 0,
+        storageQuotaBytes: 0,
+        quotaUsageKnown: false,
+        quotaTotalKnown: false,
+        storageAvailableBytes: () => null,
+      );
+    } finally {
+      _endTransition(transition, drain: false);
+    }
   }
 
   Future<void> setSyncOnAppLaunch(bool value) async {
@@ -2534,7 +2748,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // il polling resterebbe fermo fino al prossimo login/resume. Il controllo
     // immediato, invece, si salta per non sovrapporre un health check alla sync.
     if (!state.isSyncing) {
-      unawaited(checkConnection());
+      unawaited(checkConnection(manual: false));
     }
     // Riavvia il poll periodico messo in pausa da onAppPaused (annulla
     // internamente eventuali timer residui, quindi è sicuro anche se non
@@ -2769,6 +2983,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// nuovo tentativo. I trigger automatici interni passano false e con
   /// credenziali rifiutate non partono né si accodano.
   Future<bool> triggerSync({bool manual = true}) async {
+    // Transizione di identità: nessun giro parte con le vecchie
+    // credenziali sotto la nuova generazione (nemmeno manuale: non
+    // deve sbloccare un auth-blocked della vecchia identità). Si
+    // accoda e viene servito a transizione chiusa.
+    if (_inTransition) {
+      _resyncRequested = true;
+      _resyncQueuedDuringTransition = true;
+      return false;
+    }
     if (state.isWebDav && _webDavAuthBlocked) {
       if (!manual) return false;
       _webDavAuthBlocked = false;
@@ -2800,7 +3023,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // ci pensano i trigger e il watchdog di connettività) e al massimo
       // [_maxFollowUpRounds] volte di fila.
       for (var round = 0; round < _maxFollowUpRounds; round++) {
-        if (!ok || !_resyncRequested || !mounted || !state.isAuthenticated) {
+        if (!ok ||
+            !_resyncRequested ||
+            !mounted ||
+            !state.isAuthenticated ||
+            _inTransition) {
           break;
         }
         _resyncRequested = false;
@@ -2811,7 +3038,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     } finally {
       // Rete di sicurezza: qualunque uscita (anche eccezione inattesa) deve
       // riportare isSyncing a false, altrimenti la sync resterebbe bloccata.
-      if (mounted && _syncTriggerId == triggerId && state.isSyncing) {
+      // In transizione isSyncing appartiene allo switch: un giro
+      // vecchio che finisce ora non deve azzerarlo (aprirebbe la
+      // finestra al trigger automatico con vecchie credenziali).
+      if (mounted &&
+          _syncTriggerId == triggerId &&
+          state.isSyncing &&
+          !_inTransition) {
         state = state.copyWith(isSyncing: false);
       }
     }
@@ -2826,8 +3059,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       webdavErrorKind: () => null,
       webdavConnectError: () => null,
       lastError: () => null,
-      lastSyncMessage: () => 'Sincronizzazione in corso...',
+      lastSyncMessage: () => null,
       lastSyncMessageKind: () => SyncMessageKind.info,
+      lastSyncMessageReason: () => null,
     );
   }
 
@@ -2847,9 +3081,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         state = state.copyWith(
           isSyncing: false,
           lastError: () => e.toString(),
-          lastSyncMessage: () =>
-              'Sincronizzazione non riuscita: errore interno',
+          lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => SyncMessageReason.internalError,
         );
       }
       return false;
@@ -3151,9 +3385,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// con backoff e Retry-After, entro il budget esistente.
   Future<bool> _runWebDavRound() async {
     final generation = _sessionGeneration;
+    if (_inTransition) return false;
     final credentials = await _secureStorage.getWebDavCredentials();
     if (credentials == null || !credentials.isUsable) {
-      if (_isCurrentSession(generation) && mounted) {
+      if (_isCurrentSession(generation) && !_inTransition && mounted) {
         state = state.copyWith(
           isAuthenticated: false,
           isSyncing: false,
@@ -3162,15 +3397,23 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastError: () => null,
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => SyncMessageReason.auth,
         );
       }
       return false;
     }
     final identity = _webDavIdentity(credentials);
+    // Identity-bound: credenziali non coincidenti con l'identità
+    // attiva (finestra di switch, bundle residuo) non partono mai.
+    if (_inTransition || _activeWebDavIdentity != identity) return false;
 
     await _ref.read(notesProvider.notifier).flushPendingSaves();
     await _ref.read(folderProvider.notifier).flushPendingWrites();
-    if (!_isCurrentSession(generation)) return false;
+    if (!_isCurrentSession(generation) ||
+        _inTransition ||
+        _activeWebDavIdentity != identity) {
+      return false;
+    }
 
     var massConfirmedUsed = false;
     Future<bool?> confirmMassDeletion(WebDavMassDeletionGuard guard) async {
@@ -3261,6 +3504,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             deviceId: deviceId,
             isCurrent: () =>
                 _isCurrentSession(generation) &&
+                !_inTransition &&
+                _activeWebDavIdentity == identity &&
                 state.isWebDav &&
                 state.isAuthenticated,
           ),
@@ -3325,23 +3570,28 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           webdavErrorKind: () => null,
           webdavConnectError: () => null,
           lastSyncTime: () => syncedAt,
-          lastSyncMessage: () => quotaExceeded
-              ? 'Sincronizzato con allegati in attesa: spazio di '
-                    'archiviazione esaurito nella cartella cloud.'
-              : hasPending
-              ? 'Sincronizzato (${result.uploaded} inviate, '
-                    '${result.downloaded} ricevute) con elementi in attesa'
-              : 'Sincronizzato (${result.uploaded} inviate, '
-                    '${result.downloaded} ricevute)',
+          lastSyncMessage: () => null,
           lastSyncMessageKind: () => quotaExceeded || hasPending
               ? SyncMessageKind.warning
               : SyncMessageKind.success,
+          lastSyncMessageReason: () => quotaExceeded
+              ? SyncMessageReason.quota
+              : hasPending
+              ? SyncMessageReason.pending
+              : null,
           lastError: () => null,
           quotaKnown: result.quotaKnown,
-          storageUsageBytes: result.quotaUsedBytes ?? state.storageUsageBytes,
-          storageQuotaBytes: result.quotaAvailableBytes == null
-              ? state.storageQuotaBytes
-              : (result.quotaUsedBytes ?? 0) + result.quotaAvailableBytes!,
+          storageUsageBytes: result.quotaUsedBytes ?? 0,
+          storageQuotaBytes:
+              result.quotaUsedBytes != null &&
+                  result.quotaAvailableBytes != null
+              ? result.quotaUsedBytes! + result.quotaAvailableBytes!
+              : 0,
+          quotaUsageKnown: result.quotaUsedBytes != null,
+          quotaTotalKnown:
+              result.quotaUsedBytes != null &&
+              result.quotaAvailableBytes != null,
+          storageAvailableBytes: () => result.quotaAvailableBytes,
           quotaExceeded: quotaExceeded,
           quotaWarningTick: quotaExceeded && !wasQuotaExceeded
               ? state.quotaWarningTick + 1
@@ -3371,6 +3621,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           // testo italiano con numeri incorporati qui.
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.warning,
+          lastSyncMessageReason: () => null,
         );
         _rememberOnline(true);
         return false;
@@ -3419,6 +3670,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastError: () => null,
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => authError
+              ? SyncMessageReason.auth
+              : quotaError
+              ? SyncMessageReason.quota
+              : null,
         );
         if (quotaError && !wasQuotaExceeded) {
           await _persistQuotaExceeded(true);
@@ -3741,10 +3997,17 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             isOnline: true,
             isSyncing: false,
             lastSyncTime: () => syncedAt,
-            lastSyncMessage: () =>
-                'Sincronizzato (${dirtyFolders.length + dirtyNotes.length} inviate, ${response.folders.length + response.notes.length} ricevute)',
-            lastSyncMessageKind: () => SyncMessageKind.success,
+            lastSyncMessage: () => null,
+            lastSyncMessageKind: () => quotaExceeded
+                ? SyncMessageKind.warning
+                : SyncMessageKind.success,
+            lastSyncMessageReason: () =>
+                quotaExceeded ? SyncMessageReason.quota : null,
             lastError: () => null,
+            quotaKnown: true,
+            quotaUsageKnown: true,
+            quotaTotalKnown: true,
+            storageAvailableBytes: () => null,
             storageUsageBytes: storage?.usageBytes ?? state.storageUsageBytes,
             storageQuotaBytes: storage?.quotaBytes ?? state.storageQuotaBytes,
             quotaExceeded: quotaExceeded,
@@ -3820,10 +4083,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
               ? state.quotaWarningTick
               : state.quotaWarningTick + 1,
           lastError: () => null,
-          lastSyncMessage: () =>
-              'Sincronizzazione sospesa: spazio di archiviazione esaurito. '
-              'Libera spazio o chiedi all\'amministratore di aumentare la quota.',
+          lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.warning,
+          lastSyncMessageReason: () => SyncMessageReason.quota,
         );
         if (!wasQuotaExceeded) await _persistQuotaExceeded(true);
         _rememberOnline(true);
@@ -3840,28 +4102,30 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             : e is SyncApiException
             ? e.message
             : e.toString(),
-        lastSyncMessage: () => isFullResyncBlocked || isServerTimeInvalid
-            ? e.message
-            : isBlocked
-            ? 'Account bloccato: contatta l\'amministratore'
-            : isAuthError
-            ? 'Sessione scaduta: effettua nuovamente l\'accesso'
-            : isRateLimited
-            ? 'Sincronizzazione non riuscita: limite di richieste raggiunto, riprova tra poco'
-            : isRejected
-            ? 'Sincronizzazione non riuscita: alcuni elementi non sono validi per il server'
-            : isBadResponse
-            ? 'Sincronizzazione non riuscita: risposta del server non valida'
-            : isLocalDbError
-            ? 'Sincronizzazione non riuscita: errore del database locale'
-            : isServerBusy
-            ? 'Sincronizzazione non riuscita: server temporaneamente occupato'
-            : e is SyncApiException && e.statusCode != null
-            ? 'Sincronizzazione non riuscita: errore del server'
-            : 'Sincronizzazione non riuscita: server non raggiungibile',
+        lastSyncMessage: () =>
+            isFullResyncBlocked || isServerTimeInvalid ? e.message : null,
         lastSyncMessageKind: () => isFullResyncBlocked
             ? SyncMessageKind.warning
             : SyncMessageKind.error,
+        lastSyncMessageReason: () => isFullResyncBlocked || isServerTimeInvalid
+            ? null
+            : isBlocked
+            ? SyncMessageReason.accountBlocked
+            : isAuthError
+            ? SyncMessageReason.auth
+            : isRateLimited
+            ? SyncMessageReason.rateLimited
+            : isRejected
+            ? SyncMessageReason.rejected
+            : isBadResponse
+            ? SyncMessageReason.invalidResponse
+            : isLocalDbError
+            ? SyncMessageReason.localError
+            : isServerBusy
+            ? SyncMessageReason.serverBusy
+            : e is SyncApiException && e.statusCode != null
+            ? SyncMessageReason.serverError
+            : SyncMessageReason.unreachable,
       );
       _rememberOnline(nextOnline);
       if (isAuthError || isBlocked) {

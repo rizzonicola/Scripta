@@ -245,16 +245,26 @@ class WebDavSyncRunner {
         pendingUploadIds.isNotEmpty ||
         (hooks.syncOrdering &&
             orderingLocal != null &&
-            state.ordering != null &&
-            orderingLocal.dataHash != state.ordering!.dataHash);
+            // Prima pubblicazione: ordering locale mai pubblicato
+            // (base assente) è una modifica, altrimenti il no-op lo
+            // rimanderebbe per sempre.
+            (state.ordering == null ||
+                orderingLocal.dataHash != state.ordering!.dataHash));
     _ManifestFetch? prefetched;
     List<WebDavRemoteFile>? prefetchedFiles;
     if (!hasLocalChanges &&
         state.manifestHash != null &&
         state.vaultId != null &&
         !allowVaultAdoption) {
+      // prevHash mancante (stato vecchio, generation > 1): niente
+      // If-None-Match, serve il corpo una volta per il backfill.
+      final needsPrevBackfill =
+          state.manifestGeneration == null ||
+          (state.manifestGeneration! > 1 && state.manifestPrevHash == null);
       final manifestEtag = state.files['manifest.json']?.etag;
-      final strongEtag = strongETagOrNull(manifestEtag);
+      final strongEtag = needsPrevBackfill
+          ? null
+          : strongETagOrNull(manifestEtag);
       final check = await _fetchManifestRaw(ifNoneMatch: strongEtag);
       _checkCurrent();
       final manifestUnchanged =
@@ -278,6 +288,24 @@ class WebDavSyncRunner {
         final knownPaths = files.map((f) => f.path).toSet();
         final noMissing = baseFiles.keys.every(knownPaths.contains);
         if (unchanged && noMissing) {
+          // Backfill prevHash per stati vecchi senza il campo: il
+          // corpo del manifest è già qui e il suo hash coincide con
+          // quello visto, quindi prev/generation sono affidabili.
+          // Senza backfill il recovery da prev di un peer non sarebbe
+          // riconoscibile. Solo locale, nessuna richiesta in più.
+          if (check.rawBytes != null && needsPrevBackfill) {
+            try {
+              final seen = WebDavManifest.decode(check.rawBytes!);
+              if (seen.vaultId == state.vaultId) {
+                state.manifestPrevHash = seen.prevManifestSha256;
+                state.manifestGeneration = seen.generation;
+                state.manifestGeneratedAt = seen.generatedAt;
+                await stateStore.save(state);
+              }
+            } catch (_) {
+              // Best effort: il prossimo giro completo lo ripopola.
+            }
+          }
           return WebDavRoundResult(
             uploaded: 0,
             downloaded: 0,
@@ -375,7 +403,7 @@ class WebDavSyncRunner {
         state.manifestGeneratedAt = null;
       }
       vaultId = manifest.vaultId;
-      _guardAntiRegression(state, fetch);
+      await _guardAntiRegression(state, fetch);
     }
     vaultId ??= _uuid.v4();
 
@@ -750,13 +778,16 @@ class WebDavSyncRunner {
       // corrente è leggibile: mai sovrascrivere un prev valido con un
       // principale corrotto.
       if (fetch.rawBytes != null && !fetch.mainUnreadable) {
+        _checkCurrent();
         await client.putBytesAtomically(
           WebDavClient.manifestPrevSegments,
           fetch.rawBytes!,
           contentType: 'application/json',
+          beforeMove: _checkCurrent,
         );
       }
       final usePreconditions = capabilities.preconditionsSupported == true;
+      _checkCurrent();
       writtenManifestEtag = await client.putBytesAtomically(
         WebDavClient.manifestSegments,
         encoded,
@@ -764,6 +795,7 @@ class WebDavSyncRunner {
         ifMatch: usePreconditions ? fetch.mainEtag : null,
         ifNoneMatchStar:
             (manifestCreated || fetch.mainAbsent) && usePreconditions,
+        beforeMove: _checkCurrent,
       );
       writtenManifestHash = sha256Hex(encoded);
       resultingGeneration = encodedResult.generation;
@@ -1109,7 +1141,10 @@ class WebDavSyncRunner {
     return fetch;
   }
 
-  void _guardAntiRegression(WebDavSyncState state, _ManifestFetch fetch) {
+  Future<void> _guardAntiRegression(
+    WebDavSyncState state,
+    _ManifestFetch fetch,
+  ) async {
     final manifest = fetch.manifest!;
     final seenGeneration = state.manifestGeneration;
     if (seenGeneration == null) return;
@@ -1144,13 +1179,47 @@ class WebDavSyncRunner {
         throw const WebDavException(WebDavErrorKind.checksumMismatch);
       }
     }
+    // Solo +1: +2 è anche la normale progressione di un peer che ha
+    // scritto due volte, e non va bloccata.
     if (manifest.generation == seenGeneration + 1 &&
         state.manifestHash != null &&
         manifest.prevManifestSha256 != state.manifestHash &&
         !fetch.recoveredFromPrev &&
         !peerRecovery &&
         state.manifestPrevHash != null) {
-      throw const WebDavException(WebDavErrorKind.checksumMismatch);
+      // Seconda scrittura dopo un recovery da prev di un peer
+      // indietro: il recovery riscrive il main con prev = prev del
+      // main visto (riconosciuto sopra), poi un altro dispositivo
+      // sincronizza e scrive ancora. Per chi ha visto solo il main
+      // originale, questa generazione+1 ha prev ignoto e sembra un
+      // fork. Si verifica la catena sul prev file: deve essere
+      // esattamente il manifest puntato da prevManifestSha256, dello
+      // stesso vault, generazione precedente, e ancorato al prev del
+      // main visto (è il recovery). Solo allora si converge.
+      if (!await _isPeerRecoveryChain(state, manifest)) {
+        throw const WebDavException(WebDavErrorKind.checksumMismatch);
+      }
+    }
+  }
+
+  Future<bool> _isPeerRecoveryChain(
+    WebDavSyncState state,
+    WebDavManifest manifest,
+  ) async {
+    try {
+      final prev = await client.getBytes(
+        WebDavClient.manifestPrevSegments,
+        maxBytes: kWebDavManifestMaxBytes,
+      );
+      if (sha256Hex(prev.bytes) != manifest.prevManifestSha256) {
+        return false;
+      }
+      final prevManifest = WebDavManifest.decode(prev.bytes);
+      return prevManifest.vaultId == manifest.vaultId &&
+          prevManifest.generation == manifest.generation - 1 &&
+          prevManifest.prevManifestSha256 == state.manifestPrevHash;
+    } on WebDavException {
+      return false;
     }
   }
 

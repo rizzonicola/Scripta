@@ -602,6 +602,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Synchronized, with some items still pending.';
 
   @override
+  String get syncFullResyncKept =>
+      'Sync suspended: local data kept. The server reports a much smaller archive than this device.';
+
+  @override
+  String get syncRejectedGeneric =>
+      'Sync failed: some items are not valid for the server.';
+
+  @override
+  String get syncLocalError => 'Sync failed: local database error.';
+
+  @override
+  String get syncServerError => 'Sync failed: server error.';
+
+  @override
   String get showPassword => 'Show password';
 
   @override

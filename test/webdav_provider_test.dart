@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import 'package:scripta/core/services/secure_storage_provider.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
 import 'package:scripta/features/attachments/providers/attachment_services_provider.dart';
 import 'package:scripta/features/attachments/services/attachment_store.dart';
+import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
@@ -25,6 +27,11 @@ class MockStorage extends SecureStorageService {
   MockStorage() : super(null);
   final Map<String, String> memory = {};
   StoredWebDavCredentials? webdav;
+  bool memoryOnly = false;
+  Completer<void>? clearGate;
+
+  @override
+  bool get isWebDavCredentialsMemoryOnly => memoryOnly;
 
   @override
   Future<void> saveSession(StoredSession session) async {
@@ -67,7 +74,10 @@ class MockStorage extends SecureStorageService {
   @override
   Future<StoredWebDavCredentials?> getWebDavCredentials() async => webdav;
   @override
-  Future<void> clearWebDavCredentials() async => webdav = null;
+  Future<void> clearWebDavCredentials() async {
+    if (clearGate != null) await clearGate!.future;
+    webdav = null;
+  }
 }
 
 NoteRow note(int id, String content) => NoteRow(
@@ -436,7 +446,11 @@ void main() {
     server.requests.clear();
     expect(await notifier.triggerSync(manual: false), isFalse);
     expect(await notifier.checkConnection(manual: false), isFalse);
+    // onAppResumed è automatico: non deve sbloccare l'auth-blocked.
+    notifier.onAppResumed();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(server.requests, isEmpty);
+    expect(state.lastSyncMessageReason, SyncMessageReason.auth);
 
     expect(await notifier.triggerSync(), isFalse);
     expect(server.requests, isNotEmpty);
@@ -444,6 +458,117 @@ void main() {
     expect(await notifier.triggerSync(manual: false), isFalse);
     expect(server.requests, isEmpty);
   });
+
+  test('transizione disconnect: trigger automatico non parte con vecchie credenziali', () async {
+    await NotesDao().upsert(note(2, 'locale'));
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    server.requests.clear();
+    storage.clearGate = Completer<void>();
+    final disconnecting = notifier.disconnectWebDav();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    // Finestra di switch: isSyncing è false e le credenziali sono
+    // ancora quelle vecchie, ma la generazione è già nuova.
+    expect(await notifier.triggerSync(manual: false), isFalse);
+    expect(await notifier.checkConnection(manual: false), isFalse);
+    expect(server.requests, isEmpty);
+    storage.clearGate!.complete();
+    await disconnecting;
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+    expect(server.requests, isEmpty);
+  });
+
+  test(
+    'transizione connect: trigger in dialog accodato e servito dopo abort',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      var requestsDuringDialog = -1;
+      final refused = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async {
+          server.requests.clear();
+          expect(await notifier.triggerSync(manual: false), isFalse);
+          requestsDuringDialog = server.requests.length;
+          return false;
+        },
+      );
+      expect(refused, isFalse);
+      expect(requestsDuringDialog, 0);
+      expect(
+        container.read(syncProvider).lastSyncMessageReason,
+        SyncMessageReason.cancelled,
+      );
+      // Il trigger accodato viene servito a transizione chiusa.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(server.requests, isNotEmpty);
+    },
+  );
+
+  test('preview primo connect: memory-only da stato storage', () async {
+    storage.memoryOnly = true;
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    final preview = await notifier.previewWebDavConnection(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(preview.memoryOnlyCredentials, isTrue);
+  });
+
+  test(
+    'cartella effettiva invalida: stop pre-dialog, niente wipe/save',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      server.seedCollection(['remote.php', 'dav', 'files', 'user', 'Scripta.']);
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      var confirmCalled = false;
+      final ok = await notifier.connectWebDav(
+        url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta.',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async {
+          confirmCalled = true;
+          return true;
+        },
+      );
+      expect(ok, isFalse);
+      expect(confirmCalled, isFalse);
+      expect(storage.webdav, isNull);
+      expect(await NotesDao().getActive(), hasLength(1));
+      expect(
+        container.read(syncProvider).webdavErrorKind,
+        WebDavErrorKind.invalidConfig,
+      );
+    },
+  );
 
   test('conferma massa: impronte, sottoinsieme ok, riga cambiata no', () {
     FullResyncConfirmation conf(Map<String, String> notes) =>

@@ -110,6 +110,7 @@ class _FakeSyncNotifier extends SyncNotifier {
   WebDavConnectPreview? confirmedPreview;
   WebDavConnectPreview? previewOverride;
   Completer<void>? connectGate;
+  Completer<void>? connectGateAfterPreview;
   WebDavErrorKind? fakeErrorKind;
   FullResyncConfirmation? fakePendingFullResync;
 
@@ -164,6 +165,9 @@ class _FakeSyncNotifier extends SyncNotifier {
     );
     if (confirmPreview != null && !await confirmPreview(preview)) {
       return false;
+    }
+    if (connectGateAfterPreview != null) {
+      await connectGateAfterPreview!.future;
     }
     confirmedPreview = preview;
     state = state.copyWith(
@@ -1065,5 +1069,235 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('warning tipizzato: motivo in stato, niente inferenza', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      memoryOnlyCredentials: true,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+        lastSyncMessageKind: SyncMessageKind.warning,
+        lastSyncMessageReason: SyncMessageReason.pending,
+      ),
+    );
+    // Pending dalla card; memory-only dalla riga persistente: due
+    // avvisi diversi, nessuno inferito dall'altro.
+    expect(find.textContaining('some items still pending'), findsOneWidget);
+    expect(find.textContaining('kept in memory only'), findsOneWidget);
+
+    notifier.debugSetState(
+      notifier.state.copyWith(
+        lastSyncMessageReason: () => SyncMessageReason.memoryOnly,
+      ),
+    );
+    await tester.pump();
+    // Stesso avviso in card e riga: una sola volta.
+    expect(find.textContaining('kept in memory only'), findsOneWidget);
+    expect(find.textContaining('some items still pending'), findsNothing);
+
+    notifier.debugSetState(
+      notifier.state.copyWith(
+        isAuthenticated: false,
+        lastSyncMessageReason: () => SyncMessageReason.cancelled,
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.textContaining('Connection cancelled: local data kept'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('quotaExceeded: riquadro anche senza quota nota, no duplicato', (
+    tester,
+  ) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+        quotaExceeded: true,
+        lastSyncMessageKind: SyncMessageKind.warning,
+        lastSyncMessageReason: SyncMessageReason.quota,
+      ),
+    );
+    expect(find.text('Sync suspended'), findsOneWidget);
+    expect(
+      find.textContaining('declared by your cloud is full'),
+      findsOneWidget,
+    );
+    // La card non ripete l'avviso quota del riquadro.
+    expect(
+      find.textContaining('storage space exhausted in the cloud folder'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('quota parziale: solo disponibile o solo uso, mai inventata', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: true,
+        quotaUsageKnown: false,
+        quotaTotalKnown: false,
+        storageAvailableBytes: 4096,
+      ),
+    );
+    expect(find.textContaining('available: 4.0 KB'), findsOneWidget);
+    expect(find.textContaining('0 B /'), findsNothing);
+
+    notifier.debugSetState(
+      notifier.state.copyWith(
+        quotaUsageKnown: true,
+        storageUsageBytes: 1024,
+        storageAvailableBytes: () => null,
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('used: 1.0 KB'), findsOneWidget);
+    expect(find.textContaining('/ 1.0 KB'), findsNothing);
+  });
+
+  testWidgets('backend: card localizzata da motivo, niente grezzo', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.backend,
+        serverUrl: 'https://sync.example.com',
+        username: 'mario.rossi',
+        isAuthenticated: true,
+        isOnline: true,
+        lastSyncMessage: 'testo grezzo italiano',
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastSyncMessageReason: SyncMessageReason.auth,
+        lastError: 'testo grezzo italiano',
+      ),
+    );
+    expect(find.textContaining('Session expired'), findsOneWidget);
+    expect(find.textContaining('testo grezzo'), findsNothing);
+
+    notifier.debugSetState(
+      notifier.state.copyWith(
+        lastSyncMessageKind: () => SyncMessageKind.warning,
+        lastSyncMessageReason: () => SyncMessageReason.fullResyncKept,
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.textContaining('Sync suspended: local data kept'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'dialog credenziali: cartella effettiva ultimo segmento; username path validato pre-dialog',
+    (tester) async {
+      final notifier = await _pumpSection(tester);
+      await tester.tap(find.text('WebDAV'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final fields = find.byType(TextField);
+      await tester.enterText(
+        fields.at(0),
+        'https://cloud.example.com/remote.php/dav/files/mario.rossi/Archivio/NoteFinali',
+      );
+      await tester.enterText(fields.at(1), 'mario.rossi');
+      await tester.enterText(fields.at(2), 'app-password');
+      final cta = find.ancestor(
+        of: find.text('Connect and sync'),
+        matching: find.byType(FilledButton),
+      );
+      await tester.ensureVisible(cta);
+      await tester.pumpAndSettle();
+      await tester.tap(cta);
+      await tester.pump(const Duration(milliseconds: 300));
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining('NoteFinali')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining('Archivio')),
+        findsNothing,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Username nel path diverso dal campo: errore locale, nessun dialog.
+      await tester.enterText(
+        fields.at(0),
+        'https://cloud.example.com/remote.php/dav/files/altro/NoteFinali',
+      );
+      await tester.ensureVisible(cta);
+      await tester.pumpAndSettle();
+      await tester.tap(cta);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('Enter a valid username'), findsOneWidget);
+      expect(notifier.connectCalls, 0);
+    },
+  );
+
+  testWidgets('timer attesa sospeso durante dialog anteprima', (tester) async {
+    final notifier = await _pumpSection(tester);
+    notifier.connectGateAfterPreview = Completer<void>();
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Send and check'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('First sync preview'), findsOneWidget);
+    // Dialog aperto oltre i 15 s: l'attesa lunga non deve scattare.
+    await tester.pump(const Duration(seconds: 20));
+    expect(find.textContaining('Still working'), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Connect and sync'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 14));
+    expect(find.textContaining('Still working'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.textContaining('Still working'), findsOneWidget);
+    notifier.connectGateAfterPreview!.complete();
+    await tester.pump(const Duration(milliseconds: 300));
   });
 }

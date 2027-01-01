@@ -377,13 +377,10 @@ void main() {
         expect(await h.notifier.triggerSync(), isFalse);
         expect(h.notifier.state.isOnline, isTrue);
         expect(
-          h.notifier.state.lastSyncMessage,
-          contains('risposta del server non valida'),
+          h.notifier.state.lastSyncMessageReason,
+          SyncMessageReason.invalidResponse,
         );
-        expect(
-          h.notifier.state.lastSyncMessageKind,
-          SyncMessageKind.error,
-        );
+        expect(h.notifier.state.lastSyncMessageKind, SyncMessageKind.error);
         expect(h.delays, isEmpty, reason: 'un 502 non è transitorio');
       },
     );
@@ -416,7 +413,10 @@ void main() {
         isTrue,
         reason: 'il server ha risposto, anche se con un errore',
       );
-      expect(h.notifier.state.lastSyncMessage, contains('errore del server'));
+      expect(
+        h.notifier.state.lastSyncMessageReason,
+        SyncMessageReason.serverError,
+      );
       expect(h.delays, isEmpty, reason: 'un 500 non è transitorio per la sync');
     });
 
@@ -428,8 +428,8 @@ void main() {
 
       expect(h.notifier.state.isOnline, isTrue);
       expect(
-        h.notifier.state.lastSyncMessage,
-        contains('server temporaneamente occupato'),
+        h.notifier.state.lastSyncMessageReason,
+        SyncMessageReason.serverBusy,
       );
       expect(h.delays, hasLength(2));
     });
@@ -514,8 +514,7 @@ void main() {
             kind: 'pdf',
             mime: 'application/pdf',
             sizeBytes: 100,
-            sha256:
-                '0000000000000000000000000000000000000000000000000000000000000000',
+            sha256: '0000000000000000000000000000000000000000000000000000000000000000',
             isFavorite: false,
             isPinned: false,
             createdAt: 1,
@@ -576,8 +575,7 @@ void main() {
           kind: 'pdf',
           mime: 'application/pdf',
           sizeBytes: 100,
-          sha256:
-              '0000000000000000000000000000000000000000000000000000000000000000',
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000',
           isFavorite: false,
           isPinned: false,
           createdAt: 1,
@@ -649,10 +647,7 @@ void main() {
         );
 
         expect(await h.notifier.triggerSync(), isTrue);
-        expect(
-          h.notifier.state.lastSyncMessageKind,
-          SyncMessageKind.success,
-        );
+        expect(h.notifier.state.lastSyncMessageKind, SyncMessageKind.success);
 
         final byId = {for (final n in notes.state.notes) n.id: n};
         expect(byId.keys, unorderedEquals(['a', 'b']));
@@ -775,7 +770,7 @@ void main() {
         );
         final state = h.container.read(syncProvider);
         expect(state.isAuthenticated, isFalse);
-        expect(state.lastSyncMessage, contains('Sessione scaduta'));
+        expect(state.lastSyncMessageReason, SyncMessageReason.auth);
       },
     );
 
@@ -803,23 +798,20 @@ void main() {
       },
     );
 
-    test(
-      'upload piccolo con token «scaduto»: nessuna verifica, si sincronizza e basta',
-      () async {
-        final server = _Server();
-        final h = harness(server);
-        await h.login();
-        await NotesDao().upsert(_note('piccola', 'poche righe'));
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt(_expiryKey, 1000);
-        final syncsBefore = server.syncCalls;
-        final getsBefore = server.settingsGets;
+    test('upload piccolo con token «scaduto»: nessuna verifica, si sincronizza e basta', () async {
+      final server = _Server();
+      final h = harness(server);
+      await h.login();
+      await NotesDao().upsert(_note('piccola', 'poche righe'));
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_expiryKey, 1000);
+      final syncsBefore = server.syncCalls;
+      final getsBefore = server.settingsGets;
 
-        expect(await h.notifier.triggerSync(), isTrue);
-        expect(server.syncCalls, syncsBefore + 1);
-        expect(server.settingsGets, getsBefore);
-      },
-    );
+      expect(await h.notifier.triggerSync(), isTrue);
+      expect(server.syncCalls, syncsBefore + 1);
+      expect(server.settingsGets, getsBefore);
+    });
 
     test('un 401 sulle impostazioni dà un messaggio chiaro', () async {
       final server = _Server();
@@ -831,7 +823,7 @@ void main() {
 
       final state = h.container.read(syncProvider);
       expect(state.isAuthenticated, isFalse);
-      expect(state.lastSyncMessage, contains('Sessione scaduta'));
+      expect(state.lastSyncMessageReason, SyncMessageReason.auth);
       expect(state.lastError, isNotNull);
     });
   });

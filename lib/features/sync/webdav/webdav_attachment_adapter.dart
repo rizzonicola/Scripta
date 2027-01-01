@@ -29,31 +29,54 @@ class WebDavAttachmentAdapter {
 
   /// Lock per-blob condiviso tra istanze (runner parallelo, pump,
   /// download manuale): lo stesso blob sulla stessa identità non viene
-  /// mai trasferito due volte in contemporanea; il secondo chiamante
-  /// attende lo stesso esito.
-  static final Map<String, Future<dynamic>> _inFlight = {};
+  /// mai trasferito due volte in contemporanea, in nessuna direzione
+  /// (upload e download dello stesso id si serializzano: la pump non
+  /// deve scaricare un blob mentre lo sta caricando). Stessa direzione
+  /// = stesso esito condiviso; direzione opposta = attende e poi
+  /// esegue il proprio trasferimento.
+  static final Map<String, ({String direction, Future<dynamic> future})>
+  _inFlight = {};
 
   /// Hash verificati memoizzati per path+size+mtime: la verifica
   /// pre-upload non ri-hasha un blob immutato a ogni giro.
   static final Map<String, String> _verifiedHashes = {};
 
-  Future<T> _singleFlight<T>(String key, Future<T> Function() action) {
+  Future<T> _singleFlight<T>(
+    String key,
+    String direction,
+    Future<T> Function() action,
+  ) {
     final existing = _inFlight[key];
-    if (existing != null) return existing.then((v) => v as T);
-    final future = action();
-    _inFlight[key] = future;
+    if (existing != null && existing.direction == direction) {
+      return existing.future.then((v) => v as T);
+    }
+    final Future<T> future;
+    if (existing == null) {
+      future = action();
+    } else {
+      // Direzione opposta sullo stesso id: serializza, poi esegui.
+      future = existing.future.then((_) => action(), onError: (_) => action());
+    }
+    _inFlight[key] = (direction: direction, future: future);
     unawaited(
       future.then(
         (_) {
-          _inFlight.remove(key);
+          if (identical(_inFlight[key]?.future, future)) {
+            _inFlight.remove(key);
+          }
         },
         onError: (_) {
-          _inFlight.remove(key);
+          if (identical(_inFlight[key]?.future, future)) {
+            _inFlight.remove(key);
+          }
         },
       ),
     );
     return future;
   }
+
+  String _blobKey(AttachmentRow row) =>
+      'blob|${client.identityKey}|${row.id}|${row.sha256}';
 
   final WebDavClient client;
   final AttachmentStore store;
@@ -87,7 +110,8 @@ class WebDavAttachmentAdapter {
   }) {
     final segments = segmentsFor(row);
     return _singleFlight(
-      'up|${client.identityKey}|${segments.join('/')}|${row.sha256}',
+      _blobKey(row),
+      'up',
       () => _uploadVerified(row, segments, onProgress: onProgress),
     );
   }
@@ -126,9 +150,17 @@ class WebDavAttachmentAdapter {
     if (actualHash != row.sha256) {
       throw const WebDavException(WebDavErrorKind.localError);
     }
+    // Tee: l'hash si ricalcola sui byte EFFETTIVAMENTE inviati. Il
+    // pre-hash sopra non basta (il file potrebbe cambiare tra verifica
+    // e stream, stessa dimensione): se il digest dello stream non
+    // coincide, si abortisce prima del MOVE e il temp viene rimosso,
+    // mai un blob corrotto sotto lo sha256 dichiarato.
     var sent = 0;
+    final digestSink = _DigestSink();
+    final hashInput = sha256.startChunkedConversion(digestSink);
     final stream = file.openRead().map((chunk) {
       sent += chunk.length;
+      hashInput.add(chunk);
       onProgress?.call(sent, length);
       return chunk;
     });
@@ -137,6 +169,12 @@ class WebDavAttachmentAdapter {
       stream,
       contentLength: length,
       contentType: row.mime,
+      beforeMove: () {
+        hashInput.close();
+        if (sent != length || digestSink.digest.toString() != row.sha256) {
+          throw const WebDavException(WebDavErrorKind.localError);
+        }
+      },
     );
   }
 
@@ -152,7 +190,8 @@ class WebDavAttachmentAdapter {
         ? segmentsForPath(remotePath)
         : segmentsFor(row);
     return _singleFlight(
-      'down|${client.identityKey}|${segments.join('/')}|${row.sha256}',
+      _blobKey(row),
+      'down',
       () => _downloadVerified(row, segments, onProgress: onProgress),
     );
   }

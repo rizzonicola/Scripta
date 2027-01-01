@@ -330,6 +330,14 @@ String _lastSegment(String url) {
 /// (credenziali/permessi: provare altri percorsi non aiuta e alimenta
 /// il contatore anti brute-force); 404/non-WebDAV passano al candidato
 /// successivo.
+///
+/// Un errore fatale su un candidato SUCCESSIVO (es. la radice esatta
+/// risponde 401/redirect mentre il percorso Nextcloud scoperto è già
+/// valido) non scarta il successo già ottenuto. Decisione fail-closed,
+/// unica eccezione: un manifest esistente ma non supportato/illeggibile
+/// su un altro candidato ferma tutto — lì c'è una libreria Scripta
+/// vera, e collegarsi in silenzio a un'altra cartella creerebbe due
+/// librerie divergenti.
 Future<WebDavResolvedTarget> resolveWebDavTarget({
   required String url,
   required String username,
@@ -352,15 +360,27 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
           httpClientFactory: httpClientFactory,
         ),
       );
+    } on WebDavConnectException {
+      // Manifest presente ma illeggibile su questo candidato: libreria
+      // esistente, fail-closed anche con un successo precedente.
+      rethrow;
     } on WebDavException catch (e) {
-      if (e.kind == WebDavErrorKind.authentication ||
+      final fatal =
+          e.kind == WebDavErrorKind.authentication ||
           e.kind == WebDavErrorKind.forbidden ||
           e.kind == WebDavErrorKind.redirect ||
           e.kind == WebDavErrorKind.tls ||
           e.kind == WebDavErrorKind.digestOnly ||
-          e.kind == WebDavErrorKind.unsupportedFormat) {
+          e.kind == WebDavErrorKind.unsupportedFormat;
+      if (fatal && successes.isEmpty) rethrow;
+      if (e.kind == WebDavErrorKind.unsupportedFormat) {
+        // Manifest di formato futuro: libreria esistente, fail-closed.
         rethrow;
       }
+      // Successo valido già in mano: l'errore fatale di questo
+      // candidato (tipicamente la radice) non lo scarta; si continua
+      // a cercare un candidato migliore (le credenziali sono già
+      // state accettate, non è un tentativo a vuoto).
       lastError = e;
       if (candidate == exact) exactError = e;
     }

@@ -5,6 +5,29 @@ import '../webdav/webdav_errors.dart';
 /// successo).
 enum SyncMessageKind { info, success, warning, error }
 
+/// Motivo tipizzato dell'ultimo messaggio di sync: la UI lo localizza
+/// senza inferirlo da altri flag (quota, autenticazione, storage) e
+/// senza duplicare riquadri dedicati. I primi sei sono gli avvisi
+/// condivisi dai due trasporti; gli altri coprono gli errori backend
+/// che prima viaggiavano come testo italiano grezzo.
+enum SyncMessageReason {
+  cancelled,
+  pending,
+  memoryOnly,
+  quota,
+  auth,
+  fullResyncKept,
+  accountBlocked,
+  rateLimited,
+  rejected,
+  invalidResponse,
+  localError,
+  serverBusy,
+  serverError,
+  unreachable,
+  internalError,
+}
+
 /// Trasporto di sync attivo: uno solo alla volta. `backend` è il server
 /// Scripta dedicato (comportamento storico, default), `webdav` è una
 /// cartella WebDAV dell'utente (Nextcloud/ownCloud/…). Cambiare trasporto
@@ -56,10 +79,24 @@ class SyncConfig {
   final bool quotaKnown;
   final int storageUsageBytes;
   final int storageQuotaBytes; // 0 = illimitato (solo se quotaKnown)
+
+  /// Quota parziale (WebDAV RFC 4331): uso e totale sono noti solo se
+  /// il server li dichiara entrambi. Senza questi flag, un solo valore
+  /// noto verrebbe mostrato come 0/totale o uso/uso (falso pieno).
+  /// Sul backend uso e totale arrivano insieme: default veri.
+  final bool quotaUsageKnown;
+  final bool quotaTotalKnown;
+
+  /// Spazio disponibile dichiarato, se noto (quota parziale: può
+  /// esserci questo senza uso, o viceversa). Null = non dichiarato.
+  final int? storageAvailableBytes;
   final int quotaWarningTick;
   final DateTime? lastSyncTime;
   final String? lastSyncMessage;
   final SyncMessageKind? lastSyncMessageKind;
+
+  /// Motivo tipizzato di [lastSyncMessageKind] (vedi [SyncMessageReason]).
+  final SyncMessageReason? lastSyncMessageReason;
   final String? lastError;
 
   const SyncConfig({
@@ -84,10 +121,14 @@ class SyncConfig {
     this.quotaKnown = true,
     this.storageUsageBytes = 0,
     this.storageQuotaBytes = 0,
+    this.quotaUsageKnown = true,
+    this.quotaTotalKnown = true,
+    this.storageAvailableBytes,
     this.quotaWarningTick = 0,
     this.lastSyncTime,
     this.lastSyncMessage,
     this.lastSyncMessageKind,
+    this.lastSyncMessageReason,
     this.lastError,
   });
 
@@ -120,10 +161,14 @@ class SyncConfig {
     bool? quotaKnown,
     int? storageUsageBytes,
     int? storageQuotaBytes,
+    bool? quotaUsageKnown,
+    bool? quotaTotalKnown,
+    int? Function()? storageAvailableBytes,
     int? quotaWarningTick,
     DateTime? Function()? lastSyncTime,
     String? Function()? lastSyncMessage,
     SyncMessageKind? Function()? lastSyncMessageKind,
+    SyncMessageReason? Function()? lastSyncMessageReason,
     String? Function()? lastError,
   }) {
     return SyncConfig(
@@ -152,6 +197,11 @@ class SyncConfig {
       quotaKnown: quotaKnown ?? this.quotaKnown,
       storageUsageBytes: storageUsageBytes ?? this.storageUsageBytes,
       storageQuotaBytes: storageQuotaBytes ?? this.storageQuotaBytes,
+      quotaUsageKnown: quotaUsageKnown ?? this.quotaUsageKnown,
+      quotaTotalKnown: quotaTotalKnown ?? this.quotaTotalKnown,
+      storageAvailableBytes: storageAvailableBytes != null
+          ? storageAvailableBytes()
+          : this.storageAvailableBytes,
       quotaWarningTick: quotaWarningTick ?? this.quotaWarningTick,
       lastSyncTime: lastSyncTime != null ? lastSyncTime() : this.lastSyncTime,
       lastSyncMessage: lastSyncMessage != null
@@ -160,6 +210,9 @@ class SyncConfig {
       lastSyncMessageKind: lastSyncMessageKind != null
           ? lastSyncMessageKind()
           : this.lastSyncMessageKind,
+      lastSyncMessageReason: lastSyncMessageReason != null
+          ? lastSyncMessageReason()
+          : this.lastSyncMessageReason,
       lastError: lastError != null ? lastError() : this.lastError,
     );
   }
@@ -196,10 +249,14 @@ class SyncConfig {
         other.quotaKnown == quotaKnown &&
         other.storageUsageBytes == storageUsageBytes &&
         other.storageQuotaBytes == storageQuotaBytes &&
+        other.quotaUsageKnown == quotaUsageKnown &&
+        other.quotaTotalKnown == quotaTotalKnown &&
+        other.storageAvailableBytes == storageAvailableBytes &&
         other.quotaWarningTick == quotaWarningTick &&
         other.lastSyncTime == lastSyncTime &&
         other.lastSyncMessage == lastSyncMessage &&
         other.lastSyncMessageKind == lastSyncMessageKind &&
+        other.lastSyncMessageReason == lastSyncMessageReason &&
         other.lastError == lastError;
   }
 
@@ -226,10 +283,14 @@ class SyncConfig {
     quotaKnown,
     storageUsageBytes,
     storageQuotaBytes,
+    quotaUsageKnown,
+    quotaTotalKnown,
+    storageAvailableBytes,
     quotaWarningTick,
     lastSyncTime,
     lastSyncMessage,
     lastSyncMessageKind,
+    lastSyncMessageReason,
     lastError,
   ]);
 }

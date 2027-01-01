@@ -583,7 +583,7 @@ void main() {
           isTrue,
           reason: 'il server ha risposto con un 403',
         );
-        expect(state.lastSyncMessage, contains('Account bloccato'));
+        expect(state.lastSyncMessageReason, SyncMessageReason.accountBlocked);
         expect(state.lastSyncMessageKind, SyncMessageKind.error);
         expect(state.lastError, contains('Account bloccato'));
       },
@@ -609,7 +609,7 @@ void main() {
           isTrue,
           reason: 'il rate limit è temporaneo, non invalida il token',
         );
-        expect(state.lastSyncMessage, contains('limite di richieste'));
+        expect(state.lastSyncMessageReason, SyncMessageReason.rateLimited);
         expect(state.lastSyncMessageKind, SyncMessageKind.error);
         expect(state.lastError, isNot(contains('Account bloccato')));
       },
