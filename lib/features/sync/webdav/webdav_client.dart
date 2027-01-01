@@ -283,6 +283,10 @@ class WebDavClient {
   /// Host per la UI (identità = host + cartella, §9): mai l'URL completo
   /// nei log; questo è solo per mostrarlo all'utente che l'ha configurato.
   String get host => _base.host;
+
+  /// Chiave interna per lock/dedupe trasferimenti (mai loggata: il path
+  /// contiene lo username). Senza password.
+  String get identityKey => '$_base|$_username';
   bool get isHttps => _base.scheme == 'https';
   bool get isLanHttp => isLanHttpServerUrl(_base.toString());
 

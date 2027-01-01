@@ -27,6 +27,34 @@ import 'webdav_mapping.dart';
 class WebDavAttachmentAdapter {
   WebDavAttachmentAdapter({required this.client, required this.store});
 
+  /// Lock per-blob condiviso tra istanze (runner parallelo, pump,
+  /// download manuale): lo stesso blob sulla stessa identità non viene
+  /// mai trasferito due volte in contemporanea; il secondo chiamante
+  /// attende lo stesso esito.
+  static final Map<String, Future<dynamic>> _inFlight = {};
+
+  /// Hash verificati memoizzati per path+size+mtime: la verifica
+  /// pre-upload non ri-hasha un blob immutato a ogni giro.
+  static final Map<String, String> _verifiedHashes = {};
+
+  Future<T> _singleFlight<T>(String key, Future<T> Function() action) {
+    final existing = _inFlight[key];
+    if (existing != null) return existing.then((v) => v as T);
+    final future = action();
+    _inFlight[key] = future;
+    unawaited(
+      future.then(
+        (_) {
+          _inFlight.remove(key);
+        },
+        onError: (_) {
+          _inFlight.remove(key);
+        },
+      ),
+    );
+    return future;
+  }
+
   final WebDavClient client;
   final AttachmentStore store;
 
@@ -56,14 +84,46 @@ class WebDavAttachmentAdapter {
   Future<String?> upload(
     AttachmentRow row, {
     void Function(int bytesDone, int bytesTotal)? onProgress,
-  }) async {
+  }) {
     final segments = segmentsFor(row);
+    return _singleFlight(
+      'up|${client.identityKey}|${segments.join('/')}|${row.sha256}',
+      () => _uploadVerified(row, segments, onProgress: onProgress),
+    );
+  }
+
+  Future<String?> _uploadVerified(
+    AttachmentRow row,
+    List<String> segments, {
+    void Function(int bytesDone, int bytesTotal)? onProgress,
+  }) async {
     final file = await store.fileFor(row.sha256);
     if (!await store.exists(row.sha256)) {
       throw const WebDavException(WebDavErrorKind.localError);
     }
     final length = await file.length();
-    if (length != row.sizeBytes) {
+    if (length != row.sizeBytes || !isValidSha256(row.sha256)) {
+      throw const WebDavException(WebDavErrorKind.localError);
+    }
+    // Hash del blob locale verificato PRIMA dell'upload: dimensione
+    // giusta non basta, byte corrotti/sostituiti non devono partire
+    // sotto lo sha256 dichiarato nel manifest.
+    final stat = await file.stat();
+    final memoKey =
+        '${file.path}|$length|${stat.modified.microsecondsSinceEpoch}';
+    var actualHash = _verifiedHashes[memoKey];
+    if (actualHash == null) {
+      final digestSink = _DigestSink();
+      final input = sha256.startChunkedConversion(digestSink);
+      await for (final chunk in file.openRead()) {
+        input.add(chunk);
+      }
+      input.close();
+      actualHash = digestSink.digest.toString();
+      if (_verifiedHashes.length >= 128) _verifiedHashes.clear();
+      _verifiedHashes[memoKey] = actualHash;
+    }
+    if (actualHash != row.sha256) {
       throw const WebDavException(WebDavErrorKind.localError);
     }
     var sent = 0;
@@ -87,10 +147,21 @@ class WebDavAttachmentAdapter {
     AttachmentRow row, {
     String? remotePath,
     void Function(int bytesDone, int bytesTotal)? onProgress,
-  }) async {
+  }) {
     final segments = remotePath != null
         ? segmentsForPath(remotePath)
         : segmentsFor(row);
+    return _singleFlight(
+      'down|${client.identityKey}|${segments.join('/')}|${row.sha256}',
+      () => _downloadVerified(row, segments, onProgress: onProgress),
+    );
+  }
+
+  Future<void> _downloadVerified(
+    AttachmentRow row,
+    List<String> segments, {
+    void Function(int bytesDone, int bytesTotal)? onProgress,
+  }) async {
     final ext = webDavAttachmentExtension(row.mime);
     if (ext == null || !isValidSha256(row.sha256)) {
       throw const WebDavException(WebDavErrorKind.validation);

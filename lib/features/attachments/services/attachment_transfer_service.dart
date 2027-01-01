@@ -355,6 +355,9 @@ class AttachmentTransferService {
     }
     for (final row in pending) {
       if (_disposed || gen != _generation) return;
+      // Un solo trasferimento per allegato: se un download dello
+      // stesso id è attivo, l'upload aspetta il prossimo pump.
+      if (_jobs.containsKey(row.id)) continue;
       final job = _Job(gen);
       _jobs[row.id] = job;
       try {

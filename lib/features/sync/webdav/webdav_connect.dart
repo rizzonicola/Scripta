@@ -3,6 +3,8 @@ import 'package:http/http.dart' as http;
 import '../../../core/utils/server_url.dart';
 import 'webdav_client.dart';
 import 'webdav_errors.dart';
+
+export 'webdav_errors.dart' show WebDavConnectError, WebDavConnectException;
 import 'webdav_manifest.dart';
 
 /// API pubblica di collegamento WebDAV per la UI (design §9, §16).
@@ -106,23 +108,6 @@ class WebDavConnectPreview {
       'local: $localNoteCount, remote: $remoteNoteCount, '
       'empty: $remoteEmpty, unknown: $remoteHasUnknownFiles, '
       'vaultMismatch: $vaultMismatch, wipe: $requiresAccountSwitchWipe)';
-}
-
-/// Errori di collegamento non coperti dalla tassonomia HTTP del client.
-enum WebDavConnectError {
-  manifestMissingWithFiles,
-  manifestUnreadable,
-  vaultMismatch,
-  confirmationRequired,
-  accountSwitchConfirmationRequired,
-}
-
-class WebDavConnectException implements Exception {
-  const WebDavConnectException(this.error);
-  final WebDavConnectError error;
-
-  @override
-  String toString() => 'WebDavConnectException(${error.name})';
 }
 
 /// Testo di stato per un errore WebDAV, senza credenziali né URL.
@@ -290,7 +275,9 @@ List<String> webDavUrlCandidates(
   }
   final candidates = <String>[
     discoverNextcloudWebDavUrl(cleaned, username, folder: folder),
-    _appendSegment(cleaned, folder),
+    // URL già terminante con la cartella dedicata: non annidarla
+    // (…/Scripta/Scripta) come candidato generico.
+    if (_lastSegment(cleaned) != folder) _appendSegment(cleaned, folder),
     cleaned,
   ];
   return candidates.toSet().toList();
@@ -351,14 +338,19 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
   WebDavHttpClientFactory? httpClientFactory,
 }) async {
   final candidates = webDavUrlCandidates(url, username, folder: folder);
+  final exact = _clean(url);
+  final successes = <WebDavResolvedTarget>[];
+  WebDavException? exactError;
   WebDavException? lastError;
   for (final candidate in candidates) {
     try {
-      return await _probeCandidate(
-        candidate,
-        username: username,
-        password: password,
-        httpClientFactory: httpClientFactory,
+      successes.add(
+        await _probeCandidate(
+          candidate,
+          username: username,
+          password: password,
+          httpClientFactory: httpClientFactory,
+        ),
       );
     } on WebDavException catch (e) {
       if (e.kind == WebDavErrorKind.authentication ||
@@ -370,9 +362,35 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
         rethrow;
       }
       lastError = e;
+      if (candidate == exact) exactError = e;
     }
   }
-  throw lastError ?? const WebDavException(WebDavErrorKind.notWebDav);
+  if (successes.isEmpty) {
+    throw exactError ??
+        lastError ??
+        const WebDavException(WebDavErrorKind.notWebDav);
+  }
+  // Preferenza: una libreria Scripta esistente (manifest, o file senza
+  // manifest da segnalare) vince su una cartella vuota/da creare, e
+  // l'URL esatto dato dall'utente (root candidate: cartella precisa)
+  // vince sul percorso scoperto. Senza librerie esistenti vale
+  // l'ordine storico: Nextcloud scoperto, URL+cartella, URL com'è.
+  int score(WebDavResolvedTarget t) =>
+      (t.manifest != null ? 4 : 0) +
+      (t.manifestMissingWithFiles ? 2 : 0) +
+      (!t.remoteEmpty ? 1 : 0);
+  final withLibrary = successes.where((t) => score(t) >= 2).toList();
+  if (withLibrary.isNotEmpty) {
+    withLibrary.sort((a, b) {
+      final byScore = score(b).compareTo(score(a));
+      if (byScore != 0) return byScore;
+      final aExact = a.url == exact ? 0 : 1;
+      final bExact = b.url == exact ? 0 : 1;
+      return aExact.compareTo(bExact);
+    });
+    return withLibrary.first;
+  }
+  return successes.first;
 }
 
 Future<WebDavResolvedTarget> _probeCandidate(
@@ -533,7 +551,11 @@ Future<WebDavResolvedTarget> _probeCandidate(
     final remoteEmpty = manifest == null && !hasScriptaFiles && !unknown;
     return WebDavResolvedTarget(
       url: candidate,
-      folder: _lastSegment(candidate),
+      // Root DAV senza segmenti: etichetta = host (la cartella nel
+      // bundle è identità/display, il percorso è già nell'URL).
+      folder: _lastSegment(candidate).isEmpty
+          ? Uri.parse(candidate).host
+          : _lastSegment(candidate),
       folderExists: folderExists,
       manifest: manifest,
       manifestEtag: manifestEtag,

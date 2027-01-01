@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:scripta/features/sync/webdav/webdav_client.dart';
+import 'package:scripta/features/sync/webdav/webdav_connect.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
 import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 
@@ -1102,6 +1103,58 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('root candidate', () {
+    WebDavManifest emptyManifest() => const WebDavManifest(
+      vaultId: '11111111-1111-4111-8111-111111111111',
+      generation: 1,
+      prevManifestSha256: null,
+      generatedAt: 1000,
+      folders: [],
+      notes: [],
+      attachments: [],
+      ordering: null,
+    );
+
+    test(
+      'cartella precisa con manifest vince su URL+Scripta da creare',
+      () async {
+        final server = FakeWebDavServer();
+        server.seedCollection(['dav']);
+        server.seedFile(['dav', 'manifest.json'], emptyManifest().encode());
+        final target = await resolveWebDavTarget(
+          url: 'https://dav.example.com/dav',
+          username: 'user',
+          password: 'app-password',
+          httpClientFactory: () => server.client,
+        );
+        expect(target.url, 'https://dav.example.com/dav');
+        expect(target.folder, 'dav');
+        expect(target.manifest, isNotNull);
+      },
+    );
+
+    test('root senza segmenti: folder = host', () async {
+      final server = FakeWebDavServer();
+      server.seedFile(['manifest.json'], emptyManifest().encode());
+      final target = await resolveWebDavTarget(
+        url: 'https://dav.example.com',
+        username: 'user',
+        password: 'app-password',
+        httpClientFactory: () => server.client,
+      );
+      expect(target.folder, 'dav.example.com');
+      expect(target.manifest, isNotNull);
+    });
+
+    test('URL che termina con la cartella non la annida', () {
+      final candidates = webDavUrlCandidates(
+        'https://dav.example.com/dav/Scripta',
+        'user',
+      );
+      expect(candidates.any((c) => c.endsWith('/Scripta/Scripta')), isFalse);
     });
   });
 }

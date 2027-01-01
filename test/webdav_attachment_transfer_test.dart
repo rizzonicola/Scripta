@@ -10,6 +10,11 @@ import 'package:scripta/features/attachments/models/attachment_auto_download.dar
 import 'package:scripta/features/attachments/services/attachment_store.dart';
 import 'package:scripta/features/attachments/services/attachment_transfer_service.dart';
 import 'package:scripta/features/attachments/services/blob_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_attachment_adapter.dart';
+import 'package:scripta/features/sync/webdav/webdav_client.dart';
+import 'package:scripta/features/sync/webdav/webdav_errors.dart';
+
+import 'support/fake_webdav_server.dart';
 
 Uint8List pdf() => Uint8List.fromList([
   ...'%PDF-1.4\n'.codeUnits,
@@ -82,9 +87,7 @@ void main() {
       fileName: 'doc.pdf',
       maxBytes: 10000,
     );
-    await dao.insert(
-      row('00000000-0000-4000-8000-000000000007', bytes, 1),
-    );
+    await dao.insert(row('00000000-0000-4000-8000-000000000007', bytes, 1));
     var uploaded = 0;
     var notified = 0;
     final svc = service(
@@ -104,11 +107,7 @@ void main() {
 
   test('download manuale WebDAV anche con policy never', () async {
     final bytes = pdf();
-    final placeholder = row(
-      '00000000-0000-4000-8000-000000000008',
-      bytes,
-      0,
-    );
+    final placeholder = row('00000000-0000-4000-8000-000000000008', bytes, 0);
     await dao.insert(placeholder);
     expect(await store.exists(placeholder.sha256), isFalse);
     final svc = service(
@@ -135,20 +134,73 @@ void main() {
       fileName: 'doc.pdf',
       maxBytes: 10000,
     );
-    await dao.insert(
-      row('00000000-0000-4000-8000-000000000009', bytes, 1),
-    );
+    await dao.insert(row('00000000-0000-4000-8000-000000000009', bytes, 1));
     var quota = 0;
     final svc = service(
-      upload: (r, onProgress) async => throw const WebDavTransferFailure(
-        TransferError.quota,
-        quota: true,
-      ),
+      upload: (r, onProgress) async =>
+          throw const WebDavTransferFailure(TransferError.quota, quota: true),
       download: (r, onProgress) async {},
       onQuota: () => quota++,
     );
     await svc.pump();
     expect(quota, 1);
     expect((await dao.getAllActive()).single.uploadState, 1);
+  });
+
+  test('adapter: blob locale corrotto stessa dimensione, nessun PUT', () async {
+    final bytes = pdf();
+    final ingested = await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    final file = await store.fileFor(ingested.sha256);
+    final corrupted = List<int>.of(bytes)..[20] = 0x21;
+    await file.writeAsBytes(corrupted, flush: true);
+    final server = FakeWebDavServer();
+    server.seedCollection(['dav', 'Scripta', 'attachments']);
+    final adapter = WebDavAttachmentAdapter(
+      client: WebDavClient(
+        baseUrl: 'https://dav.example.com/dav/Scripta',
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+      ),
+      store: store,
+    );
+    await expectLater(
+      adapter.upload(row('00000000-0000-4000-8000-000000000010', bytes, 1)),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.localError,
+        ),
+      ),
+    );
+    expect(server.requests.where((r) => r.method == 'PUT'), isEmpty);
+  });
+
+  test('adapter: upload concorrente stesso blob, un solo PUT', () async {
+    final bytes = pdf();
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    final server = FakeWebDavServer();
+    server.seedCollection(['dav', 'Scripta', 'attachments']);
+    WebDavAttachmentAdapter make() => WebDavAttachmentAdapter(
+      client: WebDavClient(
+        baseUrl: 'https://dav.example.com/dav/Scripta',
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+      ),
+      store: store,
+    );
+    final r = row('00000000-0000-4000-8000-000000000011', bytes, 1);
+    await Future.wait([make().upload(r), make().upload(r)]);
+    expect(server.requests.where((req) => req.method == 'PUT'), hasLength(1));
   });
 }
