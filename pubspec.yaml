@@ -85,6 +85,9 @@ dependencies:
   # SHA-256 dei file allegati (identità del contenuto, verifica dei
   # download, dedupe nello store locale). Calcolato in un isolate.
   crypto: ^3.0.8
+  # Parsing 207 WebDAV (Dart puro, MIT). Già nel lock come transitiva:
+  # promossa a diretta pinnata, nessuna nuova dipendenza nativa.
+  xml: 7.0.1
 
 dev_dependencies:
   flutter_test:

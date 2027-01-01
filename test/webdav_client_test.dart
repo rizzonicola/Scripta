@@ -1,0 +1,573 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:scripta/features/sync/webdav/webdav_client.dart';
+import 'package:scripta/features/sync/webdav/webdav_errors.dart';
+import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
+
+import 'support/fake_webdav_server.dart';
+
+const baseSegments = ['remote.php', 'dav', 'files', 'user', 'Scripta'];
+const baseUrl = 'https://cloud.example.com/remote.php/dav/files/user/Scripta';
+
+WebDavClient clientFor(
+  FakeWebDavServer server, {
+  String url = baseUrl,
+  String username = 'user',
+  String password = 'app-password',
+}) => WebDavClient(
+  baseUrl: url,
+  username: username,
+  password: password,
+  httpClient: server.client,
+);
+
+FakeWebDavServer seeded({bool weakETags = false, bool honor = true}) {
+  final server = FakeWebDavServer(
+    weakETags: weakETags,
+    honorPreconditions: honor,
+  );
+  server.seedCollection(baseSegments);
+  return server;
+}
+
+void main() {
+  group('configurazione e sicurezza URL', () {
+    test('HTTP pubblico rifiutato, HTTPS e HTTP LAN ammessi', () {
+      final server = seeded();
+      expect(
+        () => clientFor(server, url: 'http://cloud.example.com/dav'),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidConfig,
+          ),
+        ),
+      );
+      expect(
+        clientFor(server, url: 'http://192.168.1.10:8080/dav').isLanHttp,
+        isTrue,
+      );
+      expect(clientFor(server).isHttps, isTrue);
+      expect(
+        () => clientFor(server, url: 'https://user:pass@cloud.example.com/'),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test('segmenti traversal rifiutati prima della rete', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      for (final bad in [
+        ['..', 'etc'],
+        ['notes', '../manifest.json'],
+        ['a/b'],
+        [r'a\b'],
+        [''],
+        ['.'],
+      ]) {
+        await expectLater(
+          client.getBytes(bad, maxBytes: 10),
+          throwsA(isA<WebDavException>()),
+        );
+      }
+      expect(server.requests, isEmpty);
+    });
+
+    test('Basic preemptive presente, mai in errori', () async {
+      final server = seeded();
+      server.intercept = (_) => http.Response('no', 401);
+      final client = clientFor(server, password: 'segretissima');
+      try {
+        await client.options();
+        fail('doveva lanciare');
+      } on WebDavException catch (e) {
+        expect(e.kind, WebDavErrorKind.authentication);
+        expect(e.retryable, isFalse);
+        expect(e.toString(), isNot(contains('segretissima')));
+        expect(e.toString(), isNot(contains('cloud.example.com')));
+      }
+      expect(
+        server.requests.single.headers['authorization'],
+        startsWith('Basic '),
+      );
+    });
+
+    test('redirect mai seguito: errore dedicato, una sola richiesta', () async {
+      final server = seeded();
+      server.intercept = (_) => http.Response(
+        '',
+        301,
+        headers: {'location': 'https://evil.example.com/dav'},
+      );
+      final client = clientFor(server);
+      await expectLater(
+        client.propfind(const []),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.redirect,
+          ),
+        ),
+      );
+      expect(server.requests, hasLength(1));
+    });
+  });
+
+  group('discovery e app password (funzioni pure)', () {
+    test('Nextcloud da base, con sottopath, già DAV, cartella precisa', () {
+      expect(
+        discoverNextcloudWebDavUrl('https://cloud.example.com', 'user'),
+        baseUrl,
+      );
+      expect(
+        discoverNextcloudWebDavUrl('https://example.com/nextcloud/', 'user'),
+        'https://example.com/nextcloud/remote.php/dav/files/user/Scripta',
+      );
+      expect(
+        discoverNextcloudWebDavUrl(
+          'https://cloud.example.com/remote.php/dav/files/user',
+          'user',
+        ),
+        baseUrl,
+      );
+      expect(
+        discoverNextcloudWebDavUrl(
+          'https://cloud.example.com/remote.php/dav/files/user/Altra',
+          'user',
+        ),
+        'https://cloud.example.com/remote.php/dav/files/user/Altra',
+      );
+      expect(
+        discoverNextcloudWebDavUrl(
+          'https://cloud.example.com',
+          'mario@example.com',
+          folder: 'Le mie note',
+        ),
+        'https://cloud.example.com/remote.php/dav/files/'
+        'mario%40example.com/Le%20mie%20note',
+      );
+      expect(
+        () => discoverNextcloudWebDavUrl('http://cloud.example.com', 'user'),
+        throwsA(isA<WebDavException>()),
+      );
+      expect(
+        () => discoverNextcloudWebDavUrl(
+          'https://cloud.example.com',
+          'user',
+          folder: '../evil',
+        ),
+        throwsA(isA<WebDavException>()),
+      );
+    });
+
+    test('spazi di raggruppamento normalizzati, password vera intatta', () {
+      expect(
+        normalizeWebDavAppPassword('abcd efgh ijkl mnop'),
+        'abcdefghijklmnop',
+      );
+      expect(normalizeWebDavAppPassword('  abcdefgh  '), 'abcdefgh');
+      expect(
+        normalizeWebDavAppPassword('correct horse battery!'),
+        'correct horse battery!',
+      );
+    });
+  });
+
+  group('operazioni stateful', () {
+    test('ensureCollection, put atomico, propfind, get, delete', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      await client.ensureCollection(const ['notes']);
+      await client.ensureCollection(const ['notes']); // idempotente
+      await client.putBytesAtomically(
+        const ['notes', 'abc.md'],
+        utf8.encode('# Ciao'),
+        contentType: 'text/markdown; charset=utf-8',
+      );
+      // Nessun temp residuo, MOVE con Destination same-origin.
+      expect(server.allPaths.where((p) => p.contains('scripta-tmp')), isEmpty);
+      final move = server.requests.lastWhere((r) => r.method == 'MOVE');
+      expect(move.headers['destination'], '$baseUrl/notes/abc.md');
+      expect(move.headers['overwrite'], 'T');
+      expect(
+        server.fileBytes([...baseSegments, 'notes', 'abc.md']),
+        utf8.encode('# Ciao'),
+      );
+
+      final entries = await client.propfind(const ['notes']);
+      final note = entries.firstWhere((e) => e.name == 'abc.md');
+      expect(note.segments, ['notes', 'abc.md']);
+      expect(note.size, 6);
+      expect(note.hasStrongETag, isTrue);
+      expect(note.lastModified, isNotNull);
+
+      final download = await client.getBytes(
+        const ['notes', 'abc.md'],
+        maxBytes: 1024,
+        ifNoneMatch: note.etag,
+      );
+      expect(download.notModified, isTrue);
+      expect(download.bytes, isEmpty);
+
+      expect(await client.deleteIfExists(const ['notes', 'abc.md']), isTrue);
+      expect(await client.deleteIfExists(const ['notes', 'abc.md']), isFalse);
+      expect(await client.stat(const ['notes', 'abc.md']), isNull);
+    });
+
+    test(
+      'putStream con Content-Length, download streaming con tetto',
+      () async {
+        final server = seeded();
+        final client = clientFor(server);
+        await client.ensureCollection(const ['attachments']);
+        final data = List.generate(10000, (i) => i % 251);
+        await client.putStreamAtomically(
+          const ['attachments', 'a.jpg'],
+          Stream.fromIterable([data.sublist(0, 4000), data.sublist(4000)]),
+          contentLength: data.length,
+          contentType: 'image/jpeg',
+        );
+        final put = server.requests.firstWhere((r) => r.method == 'PUT');
+        expect(put.contentLength, data.length);
+        expect(put.headers.containsKey('transfer-encoding'), isFalse);
+
+        final download = await client.download(const [
+          'attachments',
+          'a.jpg',
+        ], maxBytes: data.length);
+        final received = await download.stream.fold<List<int>>(
+          [],
+          (acc, chunk) => acc..addAll(chunk),
+        );
+        expect(received, data);
+
+        // Content-Length dichiarato oltre tetto: rifiuto sugli header.
+        await expectLater(
+          client.download(const ['attachments', 'a.jpg'], maxBytes: 10),
+          throwsA(
+            isA<WebDavException>().having(
+              (e) => e.kind,
+              'kind',
+              WebDavErrorKind.invalidResponse,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('getBytes oltre tetto = invalidResponse', () async {
+      final server = seeded();
+      server.seedFile([...baseSegments, 'big.md'], List.filled(100, 65));
+      final client = clientFor(server);
+      await expectLater(
+        client.getBytes(const ['big.md'], maxBytes: 10),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidResponse,
+          ),
+        ),
+      );
+    });
+
+    test('manifest roundtrip via client', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      const manifest = WebDavManifest(
+        vaultId: '11111111-1111-4111-8111-111111111111',
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 1000,
+      );
+      await client.putBytesAtomically(
+        WebDavClient.manifestSegments,
+        manifest.encode(),
+        contentType: 'application/json',
+      );
+      final result = await client.getManifest();
+      expect(result.manifest!.generation, 1);
+      expect(result.etag, isNotNull);
+      final cached = await client.getManifest(ifNoneMatch: result.etag);
+      expect(cached.notModified, isTrue);
+    });
+
+    test('getManifest assente = null, non errore; stat su file', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      final result = await client.getManifest();
+      expect(result.manifest, isNull);
+      expect(result.notModified, isFalse);
+      await client.putBytes(const ['a.md'], utf8.encode('x'));
+      final entry = await client.stat(const ['a.md']);
+      expect(entry!.isCollection, isFalse);
+      expect(entry.size, 1);
+    });
+
+    test('atomico con If-Match destinazione: match ok, mismatch 412', () async {
+      final server = seeded();
+      final client = clientFor(server);
+      await client.putBytesAtomically(
+        const ['manifest.json'],
+        utf8.encode('v1'),
+        ifNoneMatchStar: true,
+      );
+      final entry = await client.stat(const ['manifest.json']);
+      await client.putBytesAtomically(
+        const ['manifest.json'],
+        utf8.encode('v2'),
+        ifMatch: entry!.etag,
+      );
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        utf8.encode('v2'),
+      );
+      await expectLater(
+        client.putBytesAtomically(
+          const ['manifest.json'],
+          utf8.encode('v3'),
+          ifMatch: entry.etag, // ETag vecchio
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.preconditionFailed,
+          ),
+        ),
+      );
+      await expectLater(
+        client.putBytesAtomically(
+          const ['manifest.json'],
+          utf8.encode('v3'),
+          ifNoneMatchStar: true,
+        ),
+        throwsA(isA<WebDavException>()),
+      );
+      // Contenuto intatto e nessun temp residuo dopo i fallimenti.
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        utf8.encode('v2'),
+      );
+      expect(server.allPaths.where((p) => p.contains('scripta-tmp')), isEmpty);
+    });
+  });
+
+  group('precondizioni ed ETag deboli', () {
+    test(
+      'If-Match sbagliato = 412 retryable; If-None-Match * su esistente',
+      () async {
+        final server = seeded();
+        final client = clientFor(server);
+        await client.putBytes(const ['manifest.json'], utf8.encode('{}'));
+        await expectLater(
+          client.putBytes(
+            const ['manifest.json'],
+            utf8.encode('{}'),
+            ifMatch: '"sbagliato"',
+          ),
+          throwsA(
+            isA<WebDavException>()
+                .having(
+                  (e) => e.kind,
+                  'kind',
+                  WebDavErrorKind.preconditionFailed,
+                )
+                .having((e) => e.retryable, 'retryable', isTrue),
+          ),
+        );
+        await expectLater(
+          client.putBytes(
+            const ['manifest.json'],
+            utf8.encode('{}'),
+            ifNoneMatchStar: true,
+          ),
+          throwsA(isA<WebDavException>()),
+        );
+      },
+    );
+
+    test('ETag debole: If-Match mai inviato', () async {
+      final server = seeded(weakETags: true);
+      final client = clientFor(server);
+      final etag = await client.putBytes(const ['a.md'], utf8.encode('x'));
+      expect(etag, startsWith('W/'));
+      expect(strongETagOrNull(etag), isNull);
+      await client.putBytes(const ['a.md'], utf8.encode('y'), ifMatch: etag);
+      final puts = server.requests.where((r) => r.method == 'PUT').toList();
+      expect(puts.last.headers.containsKey('if-match'), isFalse);
+    });
+
+    test('verifyPreconditions: supportate e ignorate', () async {
+      final honoring = seeded();
+      expect(await clientFor(honoring).verifyPreconditions(), isTrue);
+      expect(
+        honoring.allPaths.where((p) => p.contains('scripta-probe')),
+        isEmpty,
+      );
+      final ignoring = seeded(honor: false);
+      expect(await clientFor(ignoring).verifyPreconditions(), isFalse);
+      expect(
+        ignoring.allPaths.where((p) => p.contains('scripta-probe')),
+        isEmpty,
+      );
+    });
+  });
+
+  group('capacità, quota, errori', () {
+    test('OPTIONS + quota RFC4331', () async {
+      final server = FakeWebDavServer(
+        quotaUsedBytes: 1234,
+        quotaAvailableBytes: 9999,
+      );
+      server.seedCollection(baseSegments);
+      final client = clientFor(server);
+      final caps = await client.options();
+      expect(caps.supportsPropfind, isTrue);
+      expect(caps.supportsMove, isTrue);
+      final quota = await client.quota();
+      expect(quota.usedBytes, 1234);
+      expect(quota.availableBytes, 9999);
+    });
+
+    test('mappa errori: 403/404/409/413/423/429/503/507', () async {
+      final cases = <int, (WebDavErrorKind, bool)>{
+        403: (WebDavErrorKind.forbidden, false),
+        404: (WebDavErrorKind.notFound, false),
+        409: (WebDavErrorKind.parentMissing, false),
+        413: (WebDavErrorKind.tooLarge, false),
+        423: (WebDavErrorKind.locked, true),
+        429: (WebDavErrorKind.rateLimited, true),
+        503: (WebDavErrorKind.serverError, true),
+        507: (WebDavErrorKind.quotaExceeded, false),
+      };
+      for (final entry in cases.entries) {
+        final server = seeded();
+        server.intercept = (_) =>
+            http.Response('', entry.key, headers: {'retry-after': '120'});
+        final client = clientFor(server);
+        try {
+          await client.options();
+          fail('HTTP ${entry.key} doveva lanciare');
+        } on WebDavException catch (e) {
+          expect(e.kind, entry.value.$1, reason: 'HTTP ${entry.key}');
+          expect(e.retryable, entry.value.$2, reason: 'HTTP ${entry.key}');
+          expect(e.statusCode, entry.key);
+          if (entry.value.$2) {
+            expect(e.retryAfter, const Duration(seconds: 120));
+          }
+        }
+      }
+    });
+
+    test('Retry-After data HTTP e tetto 1h', () {
+      expect(parseRetryAfter('999999'), const Duration(hours: 1));
+      expect(parseRetryAfter('-5'), isNull);
+      expect(parseRetryAfter('garbage'), isNull);
+      final now = DateTime.utc(2027, 1, 1);
+      expect(
+        parseRetryAfter('Fri, 01 Jan 2027 00:02:00 GMT', now: now),
+        const Duration(minutes: 2),
+      );
+    });
+
+    test('PROPFIND 200 HTML = notWebDav', () async {
+      final server = seeded();
+      server.intercept = (_) => http.Response('<html>ciao</html>', 200);
+      await expectLater(
+        clientFor(server).propfind(const []),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.notWebDav,
+          ),
+        ),
+      );
+    });
+  });
+
+  group('parsing 207 ostile', () {
+    Future<List<WebDavEntry>> propfindWithBody(String body) {
+      final server = seeded();
+      server.intercept = (request) => request.method == 'PROPFIND'
+          ? http.Response(
+              body,
+              207,
+              headers: {'content-type': 'application/xml'},
+            )
+          : null;
+      return clientFor(server).propfind(const ['notes']);
+    }
+
+    String multistatus(String responses) =>
+        '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">'
+        '$responses</d:multistatus>';
+
+    String response(String href) =>
+        '<d:response><d:href>$href</d:href><d:propstat><d:prop>'
+        '<d:resourcetype/><d:getetag>"e1"</d:getetag>'
+        '<d:getcontentlength>3</d:getcontentlength>'
+        '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>'
+        '</d:response>';
+
+    test('href fuori base/origine/traversal scartati, validi tenuti', () async {
+      final entries = await propfindWithBody(
+        multistatus(
+          response('/remote.php/dav/files/user/Scripta/notes/ok.md') +
+              response('/remote.php/dav/files/user/Altro/evil.md') +
+              response(
+                'https://evil.example.com/remote.php/dav/files/user/Scripta/x.md',
+              ) +
+              response('/remote.php/dav/files/user/Scripta/%2e%2e/evil.md') +
+              response('/remote.php/dav/files/user/Scripta/notes/a%2Fb.md') +
+              response(
+                '//evil.example.com/remote.php/dav/files/user/Scripta/x.md',
+              ),
+        ),
+      );
+      expect(entries.map((e) => e.segments), [
+        ['notes', 'ok.md'],
+      ]);
+    });
+
+    test('percent-decode una volta sola', () async {
+      final entries = await propfindWithBody(
+        multistatus(
+          response('/remote.php/dav/files/user/Scripta/notes/a%2520b.md'),
+        ),
+      );
+      expect(entries.single.segments, ['notes', 'a%20b.md']);
+    });
+
+    test('XXE/DOCTYPE rifiutati, XML rotto rifiutato', () async {
+      for (final body in [
+        '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            '${multistatus(response('/x'))}',
+        '<d:multistatus><d:response>',
+        '<html></html>',
+      ]) {
+        await expectLater(
+          propfindWithBody(body),
+          throwsA(isA<WebDavException>()),
+        );
+      }
+    });
+
+    test('namespace diversi (sabre/apache style) parsati per local name', () async {
+      final entries = await propfindWithBody(
+        '<?xml version="1.0"?>'
+        '<multistatus xmlns="DAV:"><response>'
+        '<href>/remote.php/dav/files/user/Scripta/notes/</href>'
+        '<propstat><prop><resourcetype><collection/></resourcetype></prop>'
+        '<status>HTTP/1.1 200 OK</status></propstat></response></multistatus>',
+      );
+      expect(entries.single.isCollection, isTrue);
+      expect(entries.single.segments, ['notes']);
+    });
+  });
+}
