@@ -953,9 +953,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final savedUsername =
         savedSession?.username ?? await _secureStorage.getUsername();
     final savedWebDav = await _secureStorage.getWebDavCredentials();
-    final persistedTransport = await _syncMetaDao.getMetaValue(
-      _transportMetaKey,
-    );
+    // Best effort: se il DB non è ancora disponibile si ricade sulla
+    // regola storica (backend, o WebDAV se è l'unico bundle presente).
+    String? persistedTransport;
+    try {
+      persistedTransport = await _syncMetaDao.getMetaValue(_transportMetaKey);
+    } catch (_) {
+      persistedTransport = null;
+    }
 
     if (!mounted) return;
 
