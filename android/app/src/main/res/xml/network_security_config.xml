@@ -4,17 +4,20 @@
 
   Regola: HTTP in chiaro vietato ovunque, con la sola eccezione del
   loopback (localhost / 127.0.0.1). La validazione Dart in
-  lib/core/utils/server_url.dart è più permissiva in un punto preciso:
-  ammette http anche verso la rete privata locale (10/8, 172.16/12,
-  192.168/16, 169.254/16, 100.64/10, ULA/link-local IPv6, hostname
-  .local/.home.arpa/.ts.net), con avviso UI, per un server di sync
-  casalingo senza TLS.
+  lib/core/utils/server_url.dart è più permissiva in punti precisi:
+  di default ammette http anche verso l'allowlist locale (10/8,
+  172.16/12, 192.168/16, 169.254/16, 100.64/10, ULA/link-local IPv6,
+  hostname .local/.home.arpa/.ts.net), con avviso UI, per un server
+  di sync casalingo senza TLS; solo se l'utente disattiva la
+  restrizione alla rete locale dopo avvisi ammette http anche fuori
+  dall'allowlist, pubblico incluso, senza controllo di privatezza.
 
   Nota di perimetro: questa config NON può esprimere range di rete
   privata (i domain sono nomi o singoli indirizzi, niente CIDR) e il
   traffico dart:io NON passa dalla network security config Android:
-  la protezione reale della sync è quindi la validazione Dart, che
-  rifiuta http verso qualsiasi host fuori da loopback e rete privata.
+  la protezione reale della sync è quindi la validazione Dart con
+  il gate del provider, che di default rifiuta http verso qualsiasi
+  host fuori da loopback e allowlist locale.
   Questa config vincola il traffico nativo (plugin, WebView eventuali,
   librerie Java/Kotlin) e resta volutamente più stretta: nessun
   componente nativo ha motivo di parlare in chiaro con la LAN.

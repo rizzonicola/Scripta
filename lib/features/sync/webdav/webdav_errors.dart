@@ -248,13 +248,10 @@ enum WebDavConnectError {
   /// in timeout ogni connessione verso un server WebDAV in LAN.
   localNetworkPermissionDenied,
 
-  /// Http verso un nome di server con il blocco attivo: collegamento
-  /// rifiutato prima di qualsiasi richiesta; la UI nomina lo switch.
-  httpNameBlockedBySetting,
-
-  /// Http verso un nome che non risolve solo a indirizzi
-  /// privati/locali: rifiutato sempre, anche col blocco spento.
-  httpNameNotPrivate,
+  /// Http fuori dall'allowlist locale con la restrizione attiva:
+  /// collegamento rifiutato prima di qualsiasi richiesta; la UI
+  /// nomina lo switch.
+  httpBlockedBySetting,
 
   /// Stato base locale illeggibile o scritto da una versione futura
   /// (`v` superiore): sync bloccata, nessuna adozione/cancellazione

@@ -45,7 +45,7 @@ class WebDavConnectPreview {
   const WebDavConnectPreview({
     required this.host,
     required this.folder,
-    required this.isLanHttp,
+    required this.isUnencryptedHttp,
     required this.memoryOnlyCredentials,
     required this.localNoteCount,
     required this.remoteNoteCount,
@@ -70,10 +70,10 @@ class WebDavConnectPreview {
   /// Cartella dedicata effettiva sul server.
   final String folder;
 
-  /// HTTP su rete privata: in chiaro viaggia una credenziale
-  /// riutilizzabile con accesso a tutti i file, non un token (§8).
-  /// La UI chiede una conferma separata.
-  final bool isLanHttp;
+  /// HTTP non cifrato (non loopback): in chiaro viaggia una
+  /// credenziale riutilizzabile con accesso a tutti i file, non un
+  /// token (§8). La UI chiede una conferma separata.
+  final bool isUnencryptedHttp;
 
   /// Le credenziali correnti (se già collegate con questa identità)
   /// vivono solo in memoria: alla chiusura andranno reinserite.
@@ -134,7 +134,7 @@ class WebDavConnectPreview {
   /// nessun avviso aggirabile da un chiamante senza callback.
   bool get requiresConfirmation =>
       vaultMismatch ||
-      isLanHttp ||
+      isUnencryptedHttp ||
       remoteHasUnknownFiles ||
       memoryOnlyCredentials ||
       manifestRecoveredFromPrev ||
@@ -188,18 +188,19 @@ class WebDavResolvedTarget {
 
 typedef WebDavHttpClientFactory = http.Client Function();
 
-/// [allowHttpServerName] è un callback riletto dal client a ogni
-/// richiesta (come backend/blob): riattivare il blocco a metà
-/// giro/probe/trasferimento ferma le nuove richieste in chiaro.
+/// [allowHttpOutsideLocalAllowlist] è un callback riletto dal client a
+/// ogni richiesta (come backend/blob): riattivare la restrizione a
+/// metà giro/probe/trasferimento ferma le nuove richieste in chiaro
+/// fuori allowlist.
 WebDavClient makeWebDavClient({
   required String url,
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
-  bool Function()? allowHttpServerName,
+  bool Function()? allowHttpOutsideLocalAllowlist,
 }) => WebDavClient(
   baseUrl: url,
-  allowHttpServerName: allowHttpServerName,
+  allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
   username: username,
   password: password,
   httpClient: httpClientFactory?.call(),
@@ -213,9 +214,12 @@ List<String> webDavUrlCandidates(
   String url,
   String username, {
   String folder = 'Scripta',
-  bool allowHttpServerName = false,
+  bool allowHttpOutsideLocalAllowlist = false,
 }) {
-  final cleaned = _clean(url, allowHttpServerName: allowHttpServerName);
+  final cleaned = _clean(
+    url,
+    allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+  );
   final segments = Uri.parse(cleaned).pathSegments
       .where((s) => s.isNotEmpty)
       .toList();
@@ -228,7 +232,7 @@ List<String> webDavUrlCandidates(
         cleaned,
         username,
         folder: folder,
-        allowHttpServerName: allowHttpServerName,
+        allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
       ),
     ];
   }
@@ -240,7 +244,7 @@ List<String> webDavUrlCandidates(
       cleaned,
       username,
       folder: folder,
-      allowHttpServerName: allowHttpServerName,
+      allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
     ),
     // URL già terminante con la cartella dedicata: non annidarla
     // (…/Scripta/Scripta) come candidato generico.
@@ -261,9 +265,12 @@ bool _containsSequence(List<String> haystack, List<String> needle) {
   return false;
 }
 
-String _clean(String url, {bool allowHttpServerName = false}) {
+String _clean(String url, {bool allowHttpOutsideLocalAllowlist = false}) {
   try {
-    return cleanServerUrl(url, allowHttpServerName: allowHttpServerName);
+    return cleanServerUrl(
+      url,
+      allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+    );
   } on ServerUrlException {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
@@ -321,18 +328,18 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
   required String password,
   String folder = 'Scripta',
   WebDavHttpClientFactory? httpClientFactory,
-  bool Function()? allowHttpServerName,
+  bool Function()? allowHttpOutsideLocalAllowlist,
 }) async {
   // Candidati/forma: valore corrente; la rete del probe resta
   // guardata per-richiesta dal callback passato ai client.
-  final allowNow = allowHttpServerName?.call() ?? false;
+  final allowNow = allowHttpOutsideLocalAllowlist?.call() ?? false;
   final candidates = webDavUrlCandidates(
     url,
     username,
     folder: folder,
-    allowHttpServerName: allowNow,
+    allowHttpOutsideLocalAllowlist: allowNow,
   );
-  final exact = _clean(url, allowHttpServerName: allowNow);
+  final exact = _clean(url, allowHttpOutsideLocalAllowlist: allowNow);
   final successes = <WebDavResolvedTarget>[];
   WebDavException? exactError;
   WebDavException? lastError;
@@ -341,7 +348,7 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
       successes.add(
         await _probeCandidate(
           candidate,
-          allowHttpServerName: allowHttpServerName,
+          allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
           username: username,
           password: password,
           httpClientFactory: httpClientFactory,
@@ -415,11 +422,11 @@ Future<WebDavResolvedTarget> _probeCandidate(
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
-  bool Function()? allowHttpServerName,
+  bool Function()? allowHttpOutsideLocalAllowlist,
 }) async {
   final client = makeWebDavClient(
     url: candidate,
-    allowHttpServerName: allowHttpServerName,
+    allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
     username: username,
     password: password,
     httpClientFactory: httpClientFactory,
@@ -437,7 +444,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
       if (parent == null) rethrow;
       final parentClient = makeWebDavClient(
         url: parent,
-        allowHttpServerName: allowHttpServerName,
+        allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
         username: username,
         password: password,
         httpClientFactory: httpClientFactory,
@@ -465,7 +472,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
     } else {
       final parentClient = makeWebDavClient(
         url: _parentUrl(candidate)!,
-        allowHttpServerName: allowHttpServerName,
+        allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
         username: username,
         password: password,
         httpClientFactory: httpClientFactory,

@@ -164,11 +164,12 @@ class StoredWebDavCredentials {
   /// Forma canonica dell'URL per l'identità. Lancia [ServerUrlException]
   /// se l'URL non è un URL server valido.
   static String canonicalIdentityUrl(String raw) {
-    // Canonicalizzazione, non autorizzazione: un nome http è ammesso
-    // qui incondizionatamente, così l'identità è stabile quando
-    // l'utente riattiva il blocco (sessione conservata, rete fermata
-    // dal gate). Chi autorizza la rete è solo il gate del provider.
-    final clean = cleanServerUrl(raw, allowHttpServerName: true);
+    // Canonicalizzazione, non autorizzazione: http fuori allowlist è
+    // ammesso qui incondizionatamente, così l'identità è stabile
+    // quando l'utente riattiva la restrizione (sessione conservata,
+    // rete fermata dal gate). Chi autorizza la rete è solo il gate
+    // del provider.
+    final clean = cleanServerUrl(raw, allowHttpOutsideLocalAllowlist: true);
     final uri = Uri.parse(clean);
     if (!uri.host.contains(':')) return clean;
     final canonicalHost = _canonicalIpv6(uri.host);
@@ -269,7 +270,7 @@ class StoredWebDavCredentials {
     return StoredWebDavCredentials(
       // Come canonicalIdentityUrl: forma, non autorizzazione (il
       // salvataggio avviene solo dopo gate+anteprima del provider).
-      url: cleanServerUrl(url, allowHttpServerName: true),
+      url: cleanServerUrl(url, allowHttpOutsideLocalAllowlist: true),
       username: username.trim(),
       appPassword: appPassword.trim(),
       folder: cleanFolder.isEmpty ? defaultFolder : cleanFolder,

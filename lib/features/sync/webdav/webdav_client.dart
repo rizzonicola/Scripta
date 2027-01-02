@@ -21,8 +21,9 @@ export 'webdav_etag.dart' show normalizeETag, sameETag, strongETagOrNull;
 /// - redirect mai seguiti ([guardedSend] + controllo esplicito sullo
 ///   streaming): un 3xx è [WebDavErrorKind.redirect], nessuna seconda
 ///   richiesta con credenziali parte mai;
-/// - Basic preemptive solo su HTTPS o HTTP LAN già validato da
-///   [cleanServerUrl]: il costruttore rifiuta HTTP pubblico;
+/// - Basic preemptive solo su HTTPS o HTTP già validato da
+///   [cleanServerUrl] (fuori allowlist locale solo con l'opt-in
+///   esplicito, riletto a ogni richiesta);
 /// - URL costruiti solo da segmenti validati e confinati sotto la base;
 ///   `Destination` del MOVE same-origin per costruzione;
 /// - upload streaming con `Content-Length` obbligatorio, mai chunked;
@@ -138,11 +139,11 @@ String discoverNextcloudWebDavUrl(
   String baseUrl,
   String username, {
   String folder = 'Scripta',
-  bool allowHttpServerName = false,
+  bool allowHttpOutsideLocalAllowlist = false,
 }) {
   final cleaned = _cleanOrThrow(
     baseUrl,
-    allowHttpServerName: allowHttpServerName,
+    allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
   );
   final user = username.trim();
   if (user.isEmpty ||
@@ -209,9 +210,15 @@ Uri _buildUri(Uri base, List<String> segments, {bool collection = false}) {
   return Uri.parse('${base.scheme}://$host$port/$path${collection ? '/' : ''}');
 }
 
-String _cleanOrThrow(String url, {bool allowHttpServerName = false}) {
+String _cleanOrThrow(
+  String url, {
+  bool allowHttpOutsideLocalAllowlist = false,
+}) {
   try {
-    return cleanServerUrl(url, allowHttpServerName: allowHttpServerName);
+    return cleanServerUrl(
+      url,
+      allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+    );
   } on ServerUrlException {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
@@ -308,14 +315,16 @@ class WebDavClient {
     http.Client? httpClient,
     this.timeout = kWebDavDefaultTimeout,
     bool normalizeAppPassword = false,
-    bool Function()? allowHttpServerName,
+    bool Function()? allowHttpOutsideLocalAllowlist,
   }) : _base = Uri.parse(
          _cleanOrThrow(
            baseUrl,
-           allowHttpServerName: allowHttpServerName?.call() ?? false,
+           allowHttpOutsideLocalAllowlist:
+               allowHttpOutsideLocalAllowlist?.call() ?? false,
          ),
        ),
-       _allowHttpServerName = allowHttpServerName ?? (() => false),
+       _allowHttpOutsideLocalAllowlist =
+           allowHttpOutsideLocalAllowlist ?? (() => false),
        _username = username.trim(),
        _password = normalizeAppPassword
            ? normalizeWebDavAppPassword(password)
@@ -332,21 +341,23 @@ class WebDavClient {
 
   final Uri _base;
 
-  /// Opt-in http verso nomi di server, riletto a ogni richiesta
-  /// dallo stato corrente (default: blocco attivo), come backend e
-  /// blob: riattivare il blocco a metà giro/trasferimento ferma le
-  /// NUOVE richieste in chiaro con errore tipizzato, senza dover
-  /// ricostruire il client. Non è l'autorizzazione di rete: il gate
-  /// unico del provider risolve il nome fail-closed prima di ogni
-  /// giro; un client costruito col blocco attivo rifiuta il nome
-  /// già in costruzione. Una richiesta già in volo non viene
-  /// interrotta: il controllo è prima di ogni invio.
-  final bool Function() _allowHttpServerName;
+  /// Opt-in http fuori dall'allowlist locale, riletto a ogni
+  /// richiesta dallo stato corrente (default: restrizione attiva),
+  /// come backend e blob: riattivare la restrizione a metà
+  /// giro/trasferimento ferma le NUOVE richieste in chiaro con
+  /// errore tipizzato, senza dover ricostruire il client.
+  /// L'autorizzazione di rete resta il gate unico del provider prima
+  /// di ogni giro; un client costruito con la restrizione attiva
+  /// rifiuta la base fuori allowlist già in costruzione. Una
+  /// richiesta già in volo non viene interrotta: il controllo è
+  /// prima di ogni invio.
+  final bool Function() _allowHttpOutsideLocalAllowlist;
 
-  /// La base è http verso un nome di server (perimetro dell'opt-in):
-  /// calcolato una volta, la base non cambia mai.
-  late final bool _isHttpServerName =
-      httpServerNameHost(_base.toString()) != null;
+  /// La base è http fuori dall'allowlist locale (perimetro
+  /// dell'opt-in): calcolato una volta, la base non cambia mai.
+  late final bool _isHttpOutsideLocalAllowlist = isHttpOutsideLocalAllowlist(
+    _base.toString(),
+  );
   final String _username;
   final String _password;
   final http.Client _client;
@@ -371,10 +382,13 @@ class WebDavClient {
   bool get isHttps => _base.scheme == 'https';
 
   /// Classificazione per l'avviso non cifrato, non autorizzazione:
-  /// una base http-nome esiste solo se ammessa in costruzione, e
-  /// l'avviso resta anche a blocco riattivato (come nella card).
-  bool get isLanHttp =>
-      isLanHttpServerUrl(_base.toString(), allowHttpServerName: true);
+  /// una base http fuori allowlist esiste solo se ammessa in
+  /// costruzione, e l'avviso resta anche a restrizione riattivata
+  /// (come nella card).
+  bool get isUnencryptedHttp => isUnencryptedHttpServerUrl(
+    _base.toString(),
+    allowHttpOutsideLocalAllowlist: true,
+  );
 
   void close() {
     if (_ownsClient) _client.close();
@@ -408,15 +422,16 @@ class WebDavClient {
 
   // --- Trasporto -----------------------------------------------------------
 
-  /// Riverifica per-richiesta dell'opt-in http-nome: se l'utente ha
-  /// riattivato il blocco dopo la costruzione, nessuna nuova
-  /// richiesta in chiaro parte (nemmeno cleanup temp o MOVE di un
-  /// trasferimento già iniziato) e l'errore è quello tipizzato del
-  /// gate, così card e motivo restano quelli dello switch.
-  void _requireHttpNameStillAllowed() {
-    if (_isHttpServerName && !_allowHttpServerName()) {
+  /// Riverifica per-richiesta dell'opt-in: se l'utente ha
+  /// riattivato la restrizione dopo la costruzione, nessuna nuova
+  /// richiesta in chiaro fuori allowlist parte (nemmeno cleanup temp
+  /// o MOVE di un trasferimento già iniziato) e l'errore è quello
+  /// tipizzato del gate, così card e motivo restano quelli dello
+  /// switch.
+  void _requireHttpOutsideStillAllowed() {
+    if (_isHttpOutsideLocalAllowlist && !_allowHttpOutsideLocalAllowlist()) {
       throw const WebDavConnectException(
-        WebDavConnectError.httpNameBlockedBySetting,
+        WebDavConnectError.httpBlockedBySetting,
       );
     }
   }
@@ -430,7 +445,7 @@ class WebDavClient {
     int maxBodyBytes = kHttpSmallBodyMaxBytes,
     bool discardBody = false,
   }) async {
-    _requireHttpNameStillAllowed();
+    _requireHttpOutsideStillAllowed();
     final request = http.Request(
       method,
       _uriFor(segments, collection: collection),
@@ -1068,7 +1083,7 @@ class WebDavClient {
     Duration totalTimeout = const Duration(hours: 2),
   }) async {
     _requireSegments(segments);
-    _requireHttpNameStillAllowed();
+    _requireHttpOutsideStillAllowed();
     final strong = strongETagOrNull(ifNoneMatch);
     final request = http.Request('GET', _uriFor(segments))
       ..followRedirects = false
@@ -1198,9 +1213,9 @@ class WebDavClient {
     if (contentLength < 0) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
     }
-    // Prima di ascoltare la sorgente: a blocco riattivato lo stream
+    // Prima di ascoltare la sorgente: a restrizione riattivata lo stream
     // locale non viene nemmeno consumato.
-    _requireHttpNameStillAllowed();
+    _requireHttpOutsideStillAllowed();
     final request = http.StreamedRequest('PUT', _uriFor(segments))
       ..followRedirects = false
       ..maxRedirects = 0

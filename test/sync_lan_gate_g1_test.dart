@@ -56,7 +56,7 @@ class FakeLan extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
-    bool blockHttpServerNames = true,
+    bool restrictHttpToLocalNetwork = true,
   }) async {
     if (!isLocalNetworkServerUrl(url)) {
       return LocalNetworkPermissionResult.notNeeded;
@@ -478,9 +478,8 @@ void main() {
     expect(resolvedHosts.sublist(2), everyElement('notes.example.com'));
   });
 
-  test(
-    'login http pubblico: messaggio URL invalido, non errore server',
-    () async {
+  test('login http pubblico, restrizione attiva: motivo tipizzato, '
+      'non URL invalido né errore server', () async {
       final container = makeContainer();
       final notifier = container.read(syncProvider.notifier);
       await notifier.initialized;
@@ -496,10 +495,8 @@ void main() {
       expect(api.requests, isEmpty, reason: 'URL rifiutato prima della rete');
       expect(lan.interactiveCalls, isEmpty);
       final state = container.read(syncProvider);
-      expect(state.lastSyncMessageReason, SyncMessageReason.invalidUrl);
-      expect(state.lastError, contains('https'));
-    },
-  );
+    expect(state.lastSyncMessageReason, SyncMessageReason.httpBlockedBySetting);
+  });
 
   test('login 400 vero del server: resta errore server, non URL', () async {
     api.loginStatus = 400;

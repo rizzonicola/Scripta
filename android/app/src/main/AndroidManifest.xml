@@ -39,10 +39,13 @@
             network_security_config.xml. Il traffico dart:io non passa
             da questa config, e la config non può esprimere range di
             rete privata: la protezione reale della sync è la
-            validazione Dart in server_url.dart (https ovunque, http
-            solo verso loopback o rete privata locale, con avviso UI).
-            Un server http://192.168.x.x o http://nas.local funziona
-            quindi via dart:io pur restando vietato al traffico nativo.
+            validazione Dart in server_url.dart (https ovunque; http
+            di default solo verso loopback o allowlist locale, fuori
+            allowlist — pubblico incluso — solo se l'utente disattiva
+            la restrizione alla rete locale dopo avvisi, sempre con
+            avviso UI). Un server http://192.168.x.x o
+            http://nas.local funziona quindi via dart:io pur restando
+            vietato al traffico nativo.
           - requestLegacyExternalStorage=false: scoped storage dichiarato,
             nessun accesso legacy allo storage condiviso.
           - debuggable NON dichiarato di proposito: lo imposta AGP per

@@ -44,7 +44,7 @@ import '../../../core/utils/server_url.dart'
         ServerUrlException,
         ServerUrlProblem,
         cleanServerUrl,
-        isLanHttpServerUrl;
+        isUnencryptedHttpServerUrl;
 import '../webdav/webdav_client.dart';
 import '../webdav/webdav_connect.dart';
 import '../webdav/webdav_errors.dart';
@@ -61,7 +61,8 @@ final Provider<SyncApiService> syncApiServiceProvider =
       final service = SyncApiService.withLocalizations(
         // Letto a richiesta in corso, mai in costruzione: nessun ciclo
         // col provider che costruisce il notifier.
-        allowHttpServerName: () => !ref.read(syncProvider).blockHttpServerNames,
+        allowHttpOutsideLocalAllowlist: () =>
+            !ref.read(syncProvider).restrictHttpToLocalNetwork,
         localizations: () {
           final locale =
               ref.read(settingsProvider).locale ??
@@ -211,8 +212,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   static const _prefLastSyncTime = AppConstants.prefLastSyncTime;
   static const _prefLastOnline = AppConstants.prefLastOnline;
   static const _prefSyncOrdering = AppConstants.prefSyncOrdering;
-  static const _prefBlockHttpServerNames =
-      AppConstants.prefBlockHttpServerNames;
+  static const _prefRestrictHttpToLocalNetwork =
+      AppConstants.prefRestrictHttpToLocalNetwork;
   static const _prefOrderingSnapshot = AppConstants.prefOrderingSnapshot;
   static const _prefOrderingVersion = AppConstants.prefOrderingVersion;
   static const _prefQuotaExceeded = AppConstants.prefQuotaExceeded;
@@ -693,7 +694,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       }
       return allowed;
     };
-    bridge.allowHttpServerName = () => !state.blockHttpServerNames;
+    bridge.allowHttpOutsideLocalAllowlist = () =>
+        !state.restrictHttpToLocalNetwork;
     bridge.canTransfer = () =>
         state.isAuthenticated &&
         !_inTransition &&
@@ -1175,10 +1177,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         prefOr((p) => p.getInt(_prefInactivitySeconds), null) ?? 30;
     final orderingSync =
         prefOr((p) => p.getBool(_prefSyncOrdering), null) ?? true;
-    // Default blocco attivo: assenza o valore illeggibile = attivo,
-    // mai un opt-in ereditato da dati corrotti.
-    final blockHttpServerNames =
-        prefOr((p) => p.getBool(_prefBlockHttpServerNames), null) ?? true;
+    // Default restrizione attiva: assenza o valore illeggibile =
+    // attiva, mai un opt-in ereditato da dati corrotti. La vecchia
+    // pref del blocco nomi NON viene letta (vedi AppConstants): il
+    // consenso al solo http verso nomi privati non eredita il
+    // pubblico, va ridato sullo switch nuovo.
+    final restrictHttpToLocalNetwork =
+        prefOr((p) => p.getBool(_prefRestrictHttpToLocalNetwork), null) ?? true;
     final persistedQuotaExceeded =
         prefOr((p) => p.getBool(_prefQuotaExceeded), null) ?? false;
     _orderingVersion = prefOr((p) => p.getInt(_prefOrderingVersion), null) ?? 0;
@@ -1395,7 +1400,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       syncOnInactivity: inactivitySync,
       inactivitySeconds: inactivitySeconds.clamp(10, 300),
       syncOrdering: orderingSync,
-      blockHttpServerNames: blockHttpServerNames,
+      restrictHttpToLocalNetwork: restrictHttpToLocalNetwork,
       quotaExceeded: quotaExceeded,
       transport: transport,
       // serverUrl è solo backend: sul WebDAV un URL backend residuo
@@ -1407,13 +1412,17 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           ? Uri.tryParse(savedWebDav.url)?.host
           : null,
       // Connessione esistente: l'avviso non cifrato vale sempre,
-      // anche se il blocco è stato riattivato dopo il collegamento
-      // (allowHttpServerName qui classifica solo l'avviso; la rete
-      // resta fermata dal gate finché il blocco è attivo).
-      webdavIsLanHttp:
+      // anche se la restrizione è stata riattivata dopo il
+      // collegamento (allowHttpOutsideLocalAllowlist qui classifica
+      // solo l'avviso; la rete resta fermata dal gate finché la
+      // restrizione è attiva).
+      webdavIsUnencryptedHttp:
           isWebDav &&
           savedWebDav != null &&
-          isLanHttpServerUrl(savedWebDav.url, allowHttpServerName: true),
+          isUnencryptedHttpServerUrl(
+            savedWebDav.url,
+            allowHttpOutsideLocalAllowlist: true,
+          ),
       webdavErrorKind: () => null,
       webdavConnectError: () => identityMismatch && isWebDav
           ? WebDavConnectError.accountSwitchConfirmationRequired
@@ -1547,10 +1556,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       await _endSession(generation);
       return true;
     }
-    // Errori locali tipizzati (URL invalido, gate LAN): motivo in
-    // card, mai mascherati da errore server/irraggiungibile.
+    // Errori locali tipizzati (URL invalido, restrizione http, gate
+    // LAN): motivo in card, mai mascherati da errore
+    // server/irraggiungibile. Il rifiuto insecure a metà giro
+    // (restrizione riattivata) è httpBlockedBySetting, non URL
+    // invalido.
     final localReason = error is LocalNetworkPermissionDeniedException
         ? SyncMessageReason.localNetworkPermission
+        : error is SyncApiException &&
+              error.code == SyncApiException.httpBlockedBySettingCode
+        ? SyncMessageReason.httpBlockedBySetting
         : error is SyncApiException &&
               error.code == SyncApiException.invalidServerUrlCode
         ? SyncMessageReason.invalidUrl
@@ -1598,11 +1613,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
   /// Vero se il server ha prodotto una risposta HTTP, anche se di errore.
   /// Serve a distinguere "server irraggiungibile" da "server raggiunto ma in
-  /// errore": il 400 locale di `_cleanUrl` (URL non valido, code
-  /// dedicato) non è una risposta; un vero 400 del server sì.
+  /// errore": il 400 locale di `_cleanUrl` (URL non valido o
+  /// restrizione http attiva, code dedicati) non è una risposta; un
+  /// vero 400 del server sì.
   bool _serverRespondedTo(Object error) {
     if (error is SyncApiException) {
-      if (error.code == SyncApiException.invalidServerUrlCode) return false;
+      if (error.code == SyncApiException.invalidServerUrlCode ||
+          error.code == SyncApiException.httpBlockedBySettingCode) {
+        return false;
+      }
       return error.statusCode != null;
     }
     return error is FormatException;
@@ -1752,10 +1771,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   WebDavClient _makeWebDavClient(StoredWebDavCredentials credentials) =>
       makeWebDavClient(
         url: credentials.url,
-        // Callback live, non bool catturato: riattivare il blocco a
+        // Callback live, non bool catturato: riattivare la restrizione a
         // metà giro/trasferimento/watchdog ferma le nuove richieste
         // in chiaro del client già costruito (come backend/blob).
-        allowHttpServerName: () => !state.blockHttpServerNames,
+        allowHttpOutsideLocalAllowlist: () => !state.restrictHttpToLocalNetwork,
         username: credentials.username,
         password: credentials.appPassword,
         httpClientFactory: _webDavHttpClientFactory,
@@ -1895,7 +1914,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       }
       throw _mapWebDavTransferFailure(e);
     } on WebDavConnectException {
-      // Blocco http-nome riattivato a metà trasferimento: nessuna
+      // Restrizione riattivata a metà trasferimento: nessuna
       // nuova richiesta in chiaro (guardia per-richiesta del
       // client); failure di rete non permanente, la pump riprova
       // solo col gate di nuovo superato.
@@ -2166,14 +2185,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// (login, collegamento, preview, sync/download/retry manuale,
   /// check manuale, reset ordering): è l'unico caso in cui il
   /// prompt Android può comparire. Automatici (pump, watchdog,
-  /// settings, logout) controllano senza prompt. URL pubblici
-  /// HTTPS e VPN/CGNAT/.ts.net non sono gated (vedi
-  /// `isLocalNetworkServerUrl`): passano sempre.
+  /// settings, logout) controllano senza prompt. URL pubblici e
+  /// VPN/CGNAT/.ts.net non sono gated dal permesso (vedi
+  /// `isLocalNetworkServerUrl`); http fuori allowlist con
+  /// restrizione attiva è invece rifiutato sempre, prima di DNS e
+  /// rete, e con restrizione spenta procede senza controllo di
+  /// privatezza (prompt solo se un nome risolve anche in LAN
+  /// fisica e il permesso è negato).
   ///
-  /// Ritorna l'esito tipizzato: su [denied],
-  /// [httpNameBlockedBySetting] o [httpNameNotPrivate] il chiamante
-  /// NON deve partire con nessuna richiesta di rete e riporta il
-  /// motivo specifico (mai un generico irraggiungibile).
+  /// Ritorna l'esito tipizzato: su [denied] o
+  /// [httpBlockedBySetting] il chiamante NON deve partire con
+  /// nessuna richiesta di rete e riporta il motivo specifico (mai
+  /// un generico irraggiungibile).
   Future<LocalNetworkPermissionResult> _localNetworkGate({
     required bool interactive,
     String? url,
@@ -2188,14 +2211,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       return await _localNetworkPermission.ensureForUrl(
         target,
         interactive: interactive,
-        blockHttpServerNames: state.blockHttpServerNames,
+        restrictHttpToLocalNetwork: state.restrictHttpToLocalNetwork,
       );
     } catch (_) {
       // Canale permesso in errore imprevisto: come nel servizio,
       // non blocca il tentativo (l'OS applica comunque la Local
-      // Network Protection) e non deve mai rompere un logout.
-      // Http verso un nome non passa di qui: il suo controllo è
-      // interno al servizio e non lancia per costruzione.
+      // Network Protection) e non deve mai rompere un logout. La
+      // restrizione http non passa di qui: il suo controllo è
+      // interno al servizio, prima del canale, e i client la
+      // riverificano a ogni richiesta.
       return LocalNetworkPermissionResult.notNeeded;
     }
   }
@@ -2207,28 +2231,22 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   static WebDavConnectError _webDavGateError(
     LocalNetworkPermissionResult result,
   ) => switch (result) {
-    LocalNetworkPermissionResult.httpNameBlockedBySetting =>
-      WebDavConnectError.httpNameBlockedBySetting,
-    LocalNetworkPermissionResult.httpNameNotPrivate =>
-      WebDavConnectError.httpNameNotPrivate,
+    LocalNetworkPermissionResult.httpBlockedBySetting =>
+      WebDavConnectError.httpBlockedBySetting,
     _ => WebDavConnectError.localNetworkPermissionDenied,
   };
 
   /// Messaggio card per gate bloccato: motivo tipizzato dedicato
-  /// (permesso LAN negato, blocco http-nome attivo, nome non
-  /// privato), mai mascherato da "irraggiungibile". Sessione e dati
+  /// (permesso LAN negato o restrizione http attiva), mai
+  /// mascherato da "irraggiungibile". Sessione e dati
   /// locali restano intatti in tutti i casi. Non tocca `isSyncing`:
   /// chi possiede il giro lo chiude.
   void _reportGateBlocked(LocalNetworkPermissionResult result) {
     if (!mounted) return;
     final (message, reason) = switch (result) {
-      LocalNetworkPermissionResult.httpNameBlockedBySetting => (
-        _apiService.httpNameBlockedBySettingMessage,
-        SyncMessageReason.httpNameBlockedBySetting,
-      ),
-      LocalNetworkPermissionResult.httpNameNotPrivate => (
-        _apiService.httpNameNotPrivateMessage,
-        SyncMessageReason.httpNameNotPrivate,
+      LocalNetworkPermissionResult.httpBlockedBySetting => (
+        _apiService.httpBlockedBySettingMessage,
+        SyncMessageReason.httpBlockedBySetting,
       ),
       _ => (
         _apiService.localNetworkPermissionMessage,
@@ -2254,10 +2272,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// destinazione che non partirà mai.
   ServerUrlProblem? _savedUrlProblem(String url) {
     try {
-      // Forma soltanto: un nome http salvato non è "URL invalido",
-      // è il gate a rifiutarlo col motivo giusto (blocco attivo o
-      // risoluzione non privata) conservando la sessione.
-      cleanServerUrl(url, allowHttpServerName: true);
+      // Forma soltanto: un http fuori allowlist salvato non è "URL
+      // invalido", è il gate a rifiutarlo col motivo giusto
+      // (restrizione attiva) conservando la sessione.
+      cleanServerUrl(url, allowHttpOutsideLocalAllowlist: true);
       return null;
     } on ServerUrlException catch (e) {
       return e.problem;
@@ -2286,11 +2304,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (error is LocalNetworkPermissionDeniedException) {
       return _apiService.localNetworkPermissionMessage;
     }
-    if (error is HttpServerNameBlockedException) {
-      return error.result ==
-              LocalNetworkPermissionResult.httpNameBlockedBySetting
-          ? _apiService.httpNameBlockedBySettingMessage
-          : _apiService.httpNameNotPrivateMessage;
+    if (error is HttpBlockedBySettingException) {
+      return _apiService.httpBlockedBySettingMessage;
     }
     if (error is SyncApiException) return error.message;
     if (error is TimeoutException) {
@@ -2374,7 +2389,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // per una destinazione che non partirà mai, messaggio URL
       // tipizzato invece di un errore server.
       try {
-        cleanServerUrl(normalizedUrl, allowHttpServerName: true);
+        cleanServerUrl(normalizedUrl, allowHttpOutsideLocalAllowlist: true);
       } on ServerUrlException catch (e) {
         throw SyncApiException(
           _apiService.invalidServerUrlMessage(e.problem),
@@ -2393,7 +2408,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       if (!_gateAllowed(gate)) {
         throw gate == LocalNetworkPermissionResult.denied
             ? const LocalNetworkPermissionDeniedException()
-            : HttpServerNameBlockedException(gate);
+            : HttpBlockedBySettingException(gate);
       }
       if (!_isCurrentSession(generation)) return false;
       // Login interattivo: budget complessivo di 10 s. Gli errori transitori
@@ -2531,7 +2546,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           username: () => response.username,
           webdavFolder: () => null,
           webdavHost: () => null,
-          webdavIsLanHttp: false,
+          webdavIsUnencryptedHttp: false,
           webdavErrorKind: () => null,
           webdavConnectError: () => null,
           quotaKnown: true,
@@ -2637,13 +2652,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (e is LocalNetworkPermissionDeniedException) {
       return SyncMessageReason.localNetworkPermission;
     }
-    if (e is HttpServerNameBlockedException) {
-      return e.result == LocalNetworkPermissionResult.httpNameBlockedBySetting
-          ? SyncMessageReason.httpNameBlockedBySetting
-          : SyncMessageReason.httpNameNotPrivate;
+    if (e is HttpBlockedBySettingException) {
+      return SyncMessageReason.httpBlockedBySetting;
     }
     if (_isAccountBlocked(e)) return SyncMessageReason.accountBlocked;
     if (e is SyncApiException) {
+      if (e.code == SyncApiException.httpBlockedBySettingCode) {
+        return SyncMessageReason.httpBlockedBySetting;
+      }
       if (e.code == SyncApiException.invalidServerUrlCode) {
         return SyncMessageReason.invalidUrl;
       }
@@ -2808,7 +2824,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       username: () => null,
       webdavFolder: () => null,
       webdavHost: () => null,
-      webdavIsLanHttp: false,
+      webdavIsUnencryptedHttp: false,
       webdavErrorKind: () => null,
       webdavConnectError: () => null,
       lastSyncMessage: () => null,
@@ -2881,9 +2897,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     return WebDavConnectPreview(
       host: Uri.parse(target.url).host,
       folder: target.folder,
-      isLanHttp: isLanHttpServerUrl(
+      isUnencryptedHttp: isUnencryptedHttpServerUrl(
         target.url,
-        allowHttpServerName: !state.blockHttpServerNames,
+        allowHttpOutsideLocalAllowlist: !state.restrictHttpToLocalNetwork,
       ),
       memoryOnlyCredentials: memoryOnly,
       localNoteCount: (await _notesDao.getActive()).length,
@@ -2957,7 +2973,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   }) {
     final String cleaned;
     try {
-      cleaned = cleanServerUrl(url, allowHttpServerName: true);
+      cleaned = cleanServerUrl(url, allowHttpOutsideLocalAllowlist: true);
     } on ServerUrlException {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
     }
@@ -3048,9 +3064,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       url,
       username,
       folder: folder,
-      // Forma soltanto: sul nome http decide il gate subito dopo,
-      // col motivo specifico (blocco o risoluzione non privata).
-      allowHttpServerName: true,
+      // Forma soltanto: su http fuori allowlist decide il gate
+      // subito dopo, col motivo specifico della restrizione.
+      allowHttpOutsideLocalAllowlist: true,
     )) {
       final credentials = StoredWebDavCredentials(
         url: candidate,
@@ -3116,7 +3132,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       password: password,
       folder: folder,
       httpClientFactory: _webDavHttpClientFactory,
-      allowHttpServerName: () => !state.blockHttpServerNames,
+      allowHttpOutsideLocalAllowlist: () => !state.restrictHttpToLocalNetwork,
     );
     final credentials = StoredWebDavCredentials(
       url: target.url,
@@ -3224,7 +3240,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         password: password,
         folder: folder,
         httpClientFactory: _webDavHttpClientFactory,
-        allowHttpServerName: () => !state.blockHttpServerNames,
+        allowHttpOutsideLocalAllowlist: () => !state.restrictHttpToLocalNetwork,
       );
       if (!_isCurrentSession(generation)) return false;
       final credentials = StoredWebDavCredentials(
@@ -3342,7 +3358,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           username: () => credentials.username,
           webdavFolder: () => credentials.folder,
           webdavHost: () => preview.host,
-          webdavIsLanHttp: preview.isLanHttp,
+          webdavIsUnencryptedHttp: preview.isUnencryptedHttp,
           webdavErrorKind: () => null,
           webdavConnectError: () => null,
           isAuthenticated: true,
@@ -3428,11 +3444,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
                     e.error == WebDavConnectError.localNetworkPermissionDenied
               ? SyncMessageReason.localNetworkPermission
               : e is WebDavConnectException &&
-                    e.error == WebDavConnectError.httpNameBlockedBySetting
-              ? SyncMessageReason.httpNameBlockedBySetting
-              : e is WebDavConnectException &&
-                    e.error == WebDavConnectError.httpNameNotPrivate
-              ? SyncMessageReason.httpNameNotPrivate
+                    e.error == WebDavConnectError.httpBlockedBySetting
+              ? SyncMessageReason.httpBlockedBySetting
               : e is WebDavException && e.kind == WebDavErrorKind.quotaExceeded
               ? SyncMessageReason.quota
               : null,
@@ -3536,7 +3549,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         username: () => null,
         webdavFolder: () => null,
         webdavHost: () => null,
-        webdavIsLanHttp: false,
+        webdavIsUnencryptedHttp: false,
         webdavErrorKind: () => null,
         webdavConnectError: () => null,
         lastSyncMessage: () => null,
@@ -3712,13 +3725,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
-  /// Attiva/disattiva il blocco http verso nomi di server. La
+  /// Attiva/disattiva la restrizione http alla rete locale. La
   /// conferma con avvisi rossi è della UI: qui si persiste e basta,
-  /// in entrambe le direzioni. Riattivarlo con una sessione
-  /// http-nome attiva NON la cancella: il gate ferma ogni rete verso
-  /// quel server con errore esplicito finché resta attivo. Lo stato
-  /// cambia subito (sincrono): è ciò che ferma anche un giro già in
-  /// corso, via callback per-richiesta dei client.
+  /// in entrambe le direzioni. Riattivarla con una sessione http
+  /// fuori allowlist attiva NON la cancella: il gate ferma ogni rete
+  /// verso quel server con errore esplicito finché resta attiva. Lo
+  /// stato cambia subito (sincrono): è ciò che ferma anche un giro
+  /// già in corso, via callback per-richiesta dei client.
   ///
   /// Persistenza fallita (setBool false o eccezione): fail-closed.
   /// Una disattivazione non persistita viene annullata in sessione
@@ -3727,24 +3740,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// resta attiva in sessione — mai riaprire il chiaro per un
   /// errore di scrittura — anche se al riavvio varrebbe il valore
   /// su disco.
-  Future<void> setBlockHttpServerNames(bool value) async {
-    state = state.copyWith(blockHttpServerNames: value);
+  Future<void> setRestrictHttpToLocalNetwork(bool value) async {
+    state = state.copyWith(restrictHttpToLocalNetwork: value);
     var persisted = false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      persisted = await prefs.setBool(_prefBlockHttpServerNames, value);
+      persisted = await prefs.setBool(_prefRestrictHttpToLocalNetwork, value);
     } catch (_) {
       persisted = false;
     }
-    if (!persisted && !value && mounted && !state.blockHttpServerNames) {
-      state = state.copyWith(blockHttpServerNames: true);
+    if (!persisted && !value && mounted && !state.restrictHttpToLocalNetwork) {
+      state = state.copyWith(restrictHttpToLocalNetwork: true);
     }
     // Ricalcolo avviso non cifrato della connessione WebDAV esistente:
-    // vale sempre, in entrambe le direzioni del toggle (a blocco
-    // riattivato la rete si ferma, ma l'avviso sulla connessione
-    // configurata resta; a blocco spento deve comparire anche se il
-    // flag era stato calcolato a blocco attivo). Solo se la
-    // connessione attiva è ancora quella letta dalle credenziali.
+    // vale sempre, in entrambe le direzioni del toggle (a restrizione
+    // riattivata la rete si ferma, ma l'avviso sulla connessione
+    // configurata resta; a restrizione spenta deve comparire anche
+    // se il flag era stato calcolato a restrizione attiva). Solo se
+    // la connessione attiva è ancora quella letta dalle credenziali.
     if (!mounted || !state.isWebDav || !state.isAuthenticated) return;
     try {
       final credentials = await _secureStorage.getWebDavCredentials();
@@ -3756,9 +3769,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         return;
       }
       state = state.copyWith(
-        webdavIsLanHttp: isLanHttpServerUrl(
+        webdavIsUnencryptedHttp: isUnencryptedHttpServerUrl(
           credentials.url,
-          allowHttpServerName: true,
+          allowHttpOutsideLocalAllowlist: true,
         ),
       );
     } catch (_) {
@@ -4984,10 +4997,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           isOnline: true,
           isSyncing: false,
           // Avviso sempre per la connessione esistente, anche a
-          // blocco riattivato (classificazione, non autorizzazione).
-          webdavIsLanHttp: isLanHttpServerUrl(
+          // restrizione riattivata (classificazione, non
+          // autorizzazione).
+          webdavIsUnencryptedHttp: isUnencryptedHttpServerUrl(
             credentials.url,
-            allowHttpServerName: true,
+            allowHttpOutsideLocalAllowlist: true,
           ),
           webdavErrorKind: () => null,
           webdavConnectError: () => null,
@@ -5074,14 +5088,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         }
         final quotaError =
             e is WebDavException && e.kind == WebDavErrorKind.quotaExceeded;
-        // Blocco riattivato a metà giro (guardia per-richiesta del
-        // client): stesso esito del gate a inizio giro — offline,
-        // motivo tipizzato, sessione conservata, nessun retry.
-        final httpNameBlocked =
+        // Restrizione riattivata a metà giro (guardia per-richiesta
+        // del client): stesso esito del gate a inizio giro —
+        // offline, motivo tipizzato, sessione conservata, nessun
+        // retry.
+        final httpBlocked =
             e is WebDavConnectException &&
-            e.error == WebDavConnectError.httpNameBlockedBySetting;
+            e.error == WebDavConnectError.httpBlockedBySetting;
         final responded =
-            !httpNameBlocked &&
+            !httpBlocked &&
             (e is WebDavConnectException ||
                 (e is WebDavException &&
                     e.kind != WebDavErrorKind.network &&
@@ -5104,8 +5119,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastSyncMessageKind: () => SyncMessageKind.error,
           lastSyncMessageReason: () => authError
               ? SyncMessageReason.auth
-              : httpNameBlocked
-              ? SyncMessageReason.httpNameBlockedBySetting
+              : httpBlocked
+              ? SyncMessageReason.httpBlockedBySetting
               : quotaError
               ? SyncMessageReason.quota
               : null,
@@ -5499,6 +5514,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       final isInvalidUrl =
           e is SyncApiException &&
           e.code == SyncApiException.invalidServerUrlCode;
+      // Restrizione riattivata a metà giro: il rifiuto insecure del
+      // client è il motivo dello switch, non URL invalido né
+      // irraggiungibile; sessione conservata.
+      final isHttpBlocked =
+          e is SyncApiException &&
+          e.code == SyncApiException.httpBlockedBySettingCode;
       final isLocalNetworkDenied = e is LocalNetworkPermissionDeniedException;
       if (isLocalDbError) {
         debugPrint('SyncNotifier: errore del database locale: $e');
@@ -5559,6 +5580,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             ? SyncMessageReason.invalidResponse
             : isLocalNetworkDenied
             ? SyncMessageReason.localNetworkPermission
+            : isHttpBlocked
+            ? SyncMessageReason.httpBlockedBySetting
             : isInvalidUrl
             ? SyncMessageReason.invalidUrl
             : isLocalDbError
@@ -5795,10 +5818,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       if (!_isCurrentSession(generation) || serverUrl != state.serverUrl) {
         return SyncSettingsPushOutcome.unsupported;
       }
-      // URL invalido: nessun timer, payload pending finché l'utente
-      // non ricollega una destinazione valida (trigger naturale).
+      // URL invalido o restrizione riattivata a metà push: nessun
+      // timer, payload pending finché l'utente non ricollega una
+      // destinazione valida o disattiva la restrizione (trigger
+      // naturale).
       if (e is SyncApiException &&
-          e.code == SyncApiException.invalidServerUrlCode) {
+          (e.code == SyncApiException.invalidServerUrlCode ||
+              e.code == SyncApiException.httpBlockedBySettingCode)) {
         return SyncSettingsPushOutcome.deferred;
       }
       return SyncSettingsPushOutcome.retryLater;

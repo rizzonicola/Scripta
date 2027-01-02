@@ -106,7 +106,7 @@ class DenyingLocalNetwork extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
-    bool blockHttpServerNames = true,
+    bool restrictHttpToLocalNetwork = true,
   }) async {
     interactiveCalls.add(interactive);
     return deny
@@ -126,7 +126,7 @@ class GatedLocalNetwork extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
-    bool blockHttpServerNames = true,
+    bool restrictHttpToLocalNetwork = true,
   }) async {
     if (armed) {
       if (!entered.isCompleted) entered.complete();
@@ -241,7 +241,7 @@ void main() {
     );
     expect(preview.host, 'cloud.example.com');
     expect(preview.folder, 'Scripta');
-    expect(preview.isLanHttp, isFalse);
+    expect(preview.isUnencryptedHttp, isFalse);
     expect(preview.localNoteCount, 1);
     expect(preview.remoteNoteCount, 0);
     expect(preview.remoteEmpty, isTrue);
@@ -530,7 +530,7 @@ void main() {
       username: 'user',
       password: 'app-password',
     );
-    expect(preview.isLanHttp, isTrue);
+    expect(preview.isUnencryptedHttp, isTrue);
     expect(preview.host, '192.168.1.10');
   });
 

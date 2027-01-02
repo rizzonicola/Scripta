@@ -269,16 +269,161 @@ void main() {
       },
     );
 
-    test('http://nas.casa col blocco attivo (default): rifiuto '
-        'tipizzato, canale e resolver intatti', () async {
+    test(
+      'http fuori allowlist con restrizione attiva (default): '
+      'rifiuto tipizzato, canale e resolver intatti, ogni piattaforma',
+      () async {
+        mockPermission(check: false, request: false);
+        for (final url in [
+          'http://nas.casa:8080',
+          'http://notes.example.com',
+          'http://8.8.8.8:8080',
+          'http://[2001:db8::1]:8080',
+        ]) {
+          for (final isAndroid in [true, false]) {
+            expect(
+              await service(
+                isAndroid: isAndroid,
+                resolver: resolving(['192.168.1.10']),
+              ).ensureForUrl(url, interactive: true),
+              LocalNetworkPermissionResult.httpBlockedBySetting,
+              reason: '$url android=$isAndroid',
+            );
+          }
+        }
+        expect(calls, isEmpty);
+        expect(resolvedHosts, isEmpty);
+      },
+    );
+
+    test('http fuori allowlist, restrizione spenta: pubblico, misto, '
+        'fallito, vuoto, lento procedono (fail-open)', () async {
       mockPermission(check: false, request: false);
-      final result = await service(resolver: resolving(['192.168.1.10']))
-          .ensureForUrl('http://nas.casa:8080', interactive: true);
+      final cases = <LocalNetworkPermissionService>[
+        service(resolver: resolving(['8.8.8.8'])),
+        service(resolver: resolving(const [])),
+        service(
+          resolver: (host) async {
+            resolvedHosts.add(host);
+            throw const SocketException('no dns');
+          },
+        ),
+        service(
+          resolutionTimeout: const Duration(milliseconds: 20),
+          resolver: (host) async {
+            resolvedHosts.add(host);
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            return [InternetAddress('192.168.1.10')];
+          },
+        ),
+      ];
+      for (final svc in cases) {
+        expect(
+          await svc.ensureForUrl(
+            'http://notes.example.com',
+            interactive: true,
+            restrictHttpToLocalNetwork: false,
+          ),
+          LocalNetworkPermissionResult.notNeeded,
+        );
+      }
       expect(
-        result,
-        LocalNetworkPermissionResult.httpNameBlockedBySetting,
+        calls,
+        everyElement('checkPermission'),
+        reason: 'mai prompt senza indirizzo locale fisico',
+      );
+      // IP pubblico numerico: nessuna risoluzione, nessun canale.
+      calls.clear();
+      resolvedHosts.clear();
+      expect(
+        await service().ensureForUrl(
+          'http://8.8.8.8:8080',
+          interactive: true,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.notNeeded,
       );
       expect(calls, isEmpty);
+      expect(resolvedHosts, isEmpty);
+      // Non-Android, restrizione spenta: procede senza DNS/canale.
+      expect(
+        await service(isAndroid: false).ensureForUrl(
+          'http://notes.example.com',
+          interactive: true,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.notNeeded,
+      );
+      expect(calls, isEmpty);
+      expect(resolvedHosts, isEmpty);
+    });
+
+    test('http nome misto locale+pubblico, restrizione spenta, '
+        'permesso negato: interattivo prompt, automatico denied', () async {
+      mockPermission(check: false, request: true);
+      final svc = service(resolver: resolving(['8.8.8.8', '192.168.1.10']));
+      expect(
+        await svc.ensureForUrl(
+          'http://nas.casa:8080',
+          interactive: true,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.granted,
+      );
+      expect(calls, ['checkPermission', 'requestPermission']);
+
+      calls.clear();
+      expect(
+        await svc.ensureForUrl(
+          'http://nas.casa:8080',
+          interactive: false,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.denied,
+      );
+      expect(calls, ['checkPermission'], reason: 'automatico: mai prompt');
+    });
+
+    test('http nome solo locale, restrizione spenta: permesso come '
+        'https; CGNAT/loopback risolti: nessun prompt', () async {
+      mockPermission(check: false, request: true);
+      expect(
+        await service(resolver: resolving(['192.168.1.10'])).ensureForUrl(
+          'http://nas.casa',
+          interactive: true,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.granted,
+      );
+      expect(calls, ['checkPermission', 'requestPermission']);
+      for (final addresses in [
+        ['100.64.1.2'],
+        ['127.0.0.1'],
+        ['100.64.1.2', '::1'],
+      ]) {
+        calls.clear();
+        expect(
+          await service(resolver: resolving(addresses)).ensureForUrl(
+            'http://nas.casa',
+            interactive: true,
+            restrictHttpToLocalNetwork: false,
+          ),
+          LocalNetworkPermissionResult.notNeeded,
+          reason: '$addresses',
+        );
+        expect(calls, ['checkPermission']);
+      }
+      // Permesso già concesso: nessuna risoluzione.
+      mockPermission(check: true);
+      resolvedHosts.clear();
+      expect(
+        await service(resolver: resolving(['192.168.1.10'])).ensureForUrl(
+          'http://nas.casa',
+          interactive: false,
+          restrictHttpToLocalNetwork: false,
+        ),
+        LocalNetworkPermissionResult.notNeeded,
+      );
       expect(resolvedHosts, isEmpty);
     });
 

@@ -64,11 +64,16 @@ class AppConstants {
   static const String prefTokenExpiresAt = 'scripta_token_expires_at_ms';
   static const String prefSyncOrdering = 'scripta_sync_ordering';
 
-  /// Blocco http in chiaro verso nomi di server (default attivo).
-  /// Preferenza del dispositivo, non della sessione: sopravvive a
-  /// disconnect e vale per entrambi i trasporti.
-  static const String prefBlockHttpServerNames =
-      'scripta_block_http_server_names';
+  /// Restrizione http in chiaro alla rete locale (default attiva):
+  /// spenta, http è ammesso anche fuori dall'allowlist locale,
+  /// pubblico incluso. Preferenza del dispositivo, non della
+  /// sessione: sopravvive a disconnect e vale per entrambi i
+  /// trasporti. Chiave nuova di proposito: la vecchia
+  /// `scripta_block_http_server_names` (consenso al solo http verso
+  /// nomi che risolvono privati) NON viene letta, così quel consenso
+  /// più stretto non eredita il pubblico.
+  static const String prefRestrictHttpToLocalNetwork =
+      'scripta_restrict_http_to_local_network';
   // Ultimo blob di posizionamento confermato dal server (JSON canonico) e
   // versione su cui costruire il prossimo push. Servono a riconoscere le
   // modifiche locali e a evitare di sovrascrivere un reset fatto altrove.

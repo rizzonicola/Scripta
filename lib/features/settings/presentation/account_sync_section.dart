@@ -734,15 +734,15 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     ThemeData theme,
     AppLocalizations l10n, {
     required String text,
-    required bool blockHttpServerNames,
+    required bool restrictHttpToLocalNetwork,
     bool webDav = false,
   }) {
     final Widget? warning;
-    if (httpServerNameHost(text) != null && blockHttpServerNames) {
+    if (isHttpOutsideLocalAllowlist(text) && restrictHttpToLocalNetwork) {
       warning = _buildHttpNameBlockedHint(theme, l10n);
-    } else if (isLanHttpServerUrl(
+    } else if (isUnencryptedHttpServerUrl(
       text,
-      allowHttpServerName: !blockHttpServerNames,
+      allowHttpOutsideLocalAllowlist: !restrictHttpToLocalNetwork,
     )) {
       warning = _buildLanHttpWarning(theme, l10n, webDav: webDav);
     } else {
@@ -793,7 +793,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     SyncConfig syncConfig,
     AppLocalizations l10n,
   ) {
-    final blocked = syncConfig.blockHttpServerNames;
+    final blocked = syncConfig.restrictHttpToLocalNetwork;
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -839,7 +839,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   ) async {
     final notifier = ref.read(syncProvider.notifier);
     if (value) {
-      await notifier.setBlockHttpServerNames(true);
+      await notifier.setRestrictHttpToLocalNetwork(true);
       return;
     }
     if (_blockHttpDialogOpen) return;
@@ -847,7 +847,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     try {
       final confirmed = await _confirmDisableBlockHttpServerNames(l10n);
       if (confirmed && mounted) {
-        await notifier.setBlockHttpServerNames(false);
+        await notifier.setRestrictHttpToLocalNetwork(false);
       }
     } finally {
       _blockHttpDialogOpen = false;
@@ -1058,10 +1058,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               : l10n.syncErrorUrlScheme,
         SyncMessageReason.internalError => l10n.webdav_error_internal,
         SyncMessageReason.disconnectFailed => l10n.webdavDisconnectFailed,
-        SyncMessageReason.httpNameBlockedBySetting =>
+        SyncMessageReason.httpBlockedBySetting =>
           l10n.syncErrorHttpNameBlockedBySetting,
-        SyncMessageReason.httpNameNotPrivate =>
-          l10n.syncErrorHttpNameNotPrivate,
       };
       return (text: text, kind: kind);
     }
@@ -1495,10 +1493,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               // WebDAV: dal flag tipizzato, mai da serverUrl (solo
               // backend, vuoto sul WebDAV).
               if (syncConfig.isWebDav
-                  ? syncConfig.webdavIsLanHttp
-                  : isLanHttpServerUrl(
+                  ? syncConfig.webdavIsUnencryptedHttp
+                  : isUnencryptedHttpServerUrl(
                       syncConfig.serverUrl,
-                      allowHttpServerName: true,
+                      allowHttpOutsideLocalAllowlist: true,
                     )) ...[
                 const SizedBox(height: 12),
                 _buildLanHttpWarning(theme, l10n, webDav: syncConfig.isWebDav),
@@ -1798,7 +1796,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             theme,
             l10n,
             text: value.text,
-            blockHttpServerNames: syncConfig.blockHttpServerNames,
+            restrictHttpToLocalNetwork: syncConfig.restrictHttpToLocalNetwork,
             webDav: true,
           ),
         ),
@@ -1994,10 +1992,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       l10n.webdav_connect_error_localStateInconsistent,
     WebDavConnectError.remoteStateRegressed =>
       l10n.webdav_connect_error_remoteStateRegressed,
-    WebDavConnectError.httpNameBlockedBySetting =>
+    WebDavConnectError.httpBlockedBySetting =>
       l10n.webdav_connect_error_httpNameBlockedBySetting,
-    WebDavConnectError.httpNameNotPrivate =>
-      l10n.webdav_connect_error_httpNameNotPrivate,
   };
 
   String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {
@@ -2210,7 +2206,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 warningLine(l10n.webdavPreviewAccountSwitch),
               if (preview.memoryOnlyCredentials)
                 warningLine(l10n.webdavPreviewMemoryOnly),
-              if (preview.isLanHttp) ...[
+              if (preview.isUnencryptedHttp) ...[
                 const SizedBox(height: 12),
                 _buildLanHttpWarning(theme, l10n, webDav: true),
               ],
@@ -2254,7 +2250,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       try {
         cleanedUrl = cleanServerUrl(
           rawUrl,
-          allowHttpServerName: !ref.read(syncProvider).blockHttpServerNames,
+          allowHttpOutsideLocalAllowlist: !ref
+              .read(syncProvider)
+              .restrictHttpToLocalNetwork,
         );
       } on ServerUrlException catch (e) {
         urlError = switch (e.problem) {
@@ -2372,9 +2370,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       // cartella effettiva (dal path DAV preciso, se presente).
       host: _originForDisplay(url),
       folder: _effectiveFolderForDisplay(url, folder),
-      lanHttp: isLanHttpServerUrl(
+      lanHttp: isUnencryptedHttpServerUrl(
         url,
-        allowHttpServerName: !ref.read(syncProvider).blockHttpServerNames,
+        allowHttpOutsideLocalAllowlist: !ref
+            .read(syncProvider)
+            .restrictHttpToLocalNetwork,
       ),
     );
     if (!confirmedSend || !context.mounted) return;
@@ -2612,11 +2612,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     // credenziali in chiaro. Solo se l'URL è altrimenti valido,
     // così un URL sbagliato mostra subito il suo errore.
     var lanHttp = false;
-    final allowHttpServerName = !ref.read(syncProvider).blockHttpServerNames;
+    final allowHttpOutsideLocalAllowlist = !ref
+        .read(syncProvider)
+        .restrictHttpToLocalNetwork;
     try {
-      lanHttp = isLanHttpServerUrl(
-        cleanServerUrl(serverUrl, allowHttpServerName: allowHttpServerName),
-        allowHttpServerName: allowHttpServerName,
+      lanHttp = isUnencryptedHttpServerUrl(
+        cleanServerUrl(
+          serverUrl,
+          allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+        ),
+        allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
       );
     } on ServerUrlException {
       lanHttp = false;
@@ -2721,7 +2726,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             theme,
             l10n,
             text: value.text,
-            blockHttpServerNames: syncConfig.blockHttpServerNames,
+            restrictHttpToLocalNetwork: syncConfig.restrictHttpToLocalNetwork,
           ),
         ),
         const SizedBox(height: 12),

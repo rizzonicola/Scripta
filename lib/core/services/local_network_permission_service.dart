@@ -18,15 +18,11 @@ enum LocalNetworkPermissionResult {
   /// lasciata in timeout dal sistema, meglio dirlo subito.
   denied,
 
-  /// Http verso un nome di server con il blocco attivo (default):
-  /// nessuna risoluzione, nessuna richiesta. L'utente può
-  /// disattivare il blocco nelle impostazioni sync, con avvisi.
-  httpNameBlockedBySetting,
-
-  /// Http verso un nome di server che non risolve SOLO a indirizzi
-  /// privati/locali (pubblico, misto, risoluzione fallita/vuota/
-  /// lenta): rifiutato sempre, anche col blocco disattivato.
-  httpNameNotPrivate,
+  /// Http fuori dall'allowlist locale con la restrizione attiva
+  /// (default): nessuna risoluzione, nessuna richiesta, su ogni
+  /// piattaforma. L'utente può disattivare la restrizione nelle
+  /// impostazioni sync, con avvisi.
+  httpBlockedBySetting,
 }
 
 /// Risoluzione DNS di un hostname, iniettabile nei test così nessuna
@@ -48,7 +44,7 @@ typedef LocalNetworkAddressResolver = Future<List<InternetAddress>> Function(
 /// stesso server raggiungibile via Cloudflare e via VPN NetBird
 /// (100.64/10, interfaccia tunnel non gated), timeout in LAN.
 ///
-/// Un hostname https arbitrario (`nas.casa`, split-DNS) non è
+/// Un hostname arbitrario (`nas.casa`, split-DNS) non è
 /// classificabile dalla sola stringa: se risolve verso un indirizzo
 /// privato è gated allo stesso modo, quindi [ensureForUrl] lo risolve
 /// via DNS — ma solo se il permesso non è già concesso, così il caso
@@ -60,14 +56,16 @@ typedef LocalNetworkAddressResolver = Future<List<InternetAddress>> Function(
 /// un fail-closed romperebbe i server pubblici (Cloudflare incluso)
 /// per un errore DNS transitorio.
 ///
-/// Diverso è `http://nas.casa` con il blocco disattivato dall'utente
-/// (opt-in con avvisi rossi): lì la risoluzione È il confine di
-/// sicurezza che separa LAN da pubblico, quindi è fail-closed su
-/// ogni piattaforma — pubblico, misto pubblico+privato, fallimento,
-/// vuoto o timeout rifiutano tutto, prima di qualsiasi richiesta e
-/// prima del prompt permesso. Resta il TOCTOU dichiarato all'utente:
-/// tra controllo e connessione il DNS può rispondere diversamente e
-/// il client HTTP ri-risolve da sé; nessun pinning.
+/// La restrizione http alla rete locale (default attiva) è l'unico
+/// confine qui: http fuori dall'allowlist locale
+/// ([isHttpOutsideLocalAllowlist]) con restrizione attiva è rifiutato
+/// prima di DNS, canale nativo e rete, su ogni piattaforma. Con la
+/// restrizione disattivata dall'utente (opt-in con avvisi rossi) non
+/// c'è nessun controllo di privatezza: pubblico, misto, risoluzione
+/// fallita/vuota/lenta procedono tutti, e la risoluzione di un nome
+/// http serve solo al gate UX del permesso — prompt solo se il nome
+/// risolve anche a un indirizzo locale fisico e il permesso è negato
+/// (automatico: rifiuto riportato, mai prompt).
 ///
 /// Il permesso si chiede solo su azione esplicita dell'utente (login,
 /// collegamento WebDAV, sync manuale): i trigger automatici fanno solo
@@ -108,14 +106,16 @@ class LocalNetworkPermissionService {
   ///
   /// URL già classificati locali ([isLocalNetworkServerUrl]) seguono il
   /// percorso storico: prompt se [interactive], solo controllo
-  /// altrimenti. Hostname https non classificati
-  /// ([localNetworkResolutionHost]) vengono risolti via DNS solo se il
+  /// altrimenti. Hostname non classificati
+  /// ([localNetworkResolutionHost]: https sempre, http solo con la
+  /// restrizione disattivata) vengono risolti via DNS solo se il
   /// permesso risulta negato al controllo: concesso o canale in errore
   /// significa nessuna risoluzione. Se la risoluzione trova almeno un
-  /// indirizzo locale, [interactive] chiede il permesso e
-  /// l'automatico riporta il rifiuto; in ogni altro caso (risoluzione
-  /// fallita, vuota, in timeout, solo indirizzi non locali) è
-  /// [LocalNetworkPermissionResult.notNeeded].
+  /// indirizzo locale fisico (anche misto a pubblici), [interactive]
+  /// chiede il permesso e l'automatico riporta il rifiuto; in ogni
+  /// altro caso (risoluzione fallita, vuota, in timeout, solo
+  /// indirizzi non locali) è
+  /// [LocalNetworkPermissionResult.notNeeded] e si procede.
   ///
   /// Un canale assente o in errore non blocca il tentativo: si procede
   /// come prima di questa correzione e l'eventuale timeout resta il
@@ -123,50 +123,31 @@ class LocalNetworkPermissionService {
   /// [LocalNetworkPermissionResult.denied]. Hostname e indirizzi
   /// risolti non vengono mai registrati in log.
   ///
-  /// Http verso un nome di server ([httpServerNameHost]) è gestito
-  /// prima di tutto il resto e su ogni piattaforma: blocco attivo
-  /// ([blockHttpServerNames], default) =
-  /// [LocalNetworkPermissionResult.httpNameBlockedBySetting] senza
-  /// toccare il DNS; blocco spento = risoluzione fail-closed, solo
-  /// indirizzi privati/locali ammessi, poi permesso come IP numerico
-  /// (prompt solo se [interactive]).
+  /// Http fuori dall'allowlist locale con restrizione attiva
+  /// ([restrictHttpToLocalNetwork], default) è gestito prima di tutto
+  /// il resto e su ogni piattaforma:
+  /// [LocalNetworkPermissionResult.httpBlockedBySetting] senza
+  /// toccare DNS né canale nativo. Restrizione spenta: nessun
+  /// controllo di privatezza, solo il percorso permesso qui sopra.
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
-    bool blockHttpServerNames = true,
+    bool restrictHttpToLocalNetwork = true,
   }) async {
-    // Http verso un nome: prima il blocco/risoluzione (tutte le
-    // piattaforme, fail-closed), poi il permesso come per un IP
-    // numerico locale. Mai prompt prima che la destinazione sia
-    // ammessa.
-    final httpName = httpServerNameHost(url);
-    if (httpName != null) {
-      if (blockHttpServerNames) {
-        return LocalNetworkPermissionResult.httpNameBlockedBySetting;
-      }
-      final addresses = await _resolve(httpName);
-      if (addresses == null ||
-          addresses.isEmpty ||
-          !addresses.every(
-            (address) => isPrivateResolvedAddress(address.rawAddress),
-          )) {
-        return LocalNetworkPermissionResult.httpNameNotPrivate;
-      }
-      // Solo CGNAT/loopback: come gli IP numerici equivalenti,
-      // nessun permesso da chiedere (rotta VPN o macchina stessa).
-      final needsPermission = addresses.any(
-        (address) => isLocalNetworkResolvedAddress(address.rawAddress),
-      );
-      if (!needsPermission || !_supported) {
-        return LocalNetworkPermissionResult.notNeeded;
-      }
-      return _requestOrCheck(interactive: interactive);
+    // Restrizione attiva e http fuori allowlist: rifiuto prima di
+    // DNS, canale nativo e piattaforma. Mai prompt per una
+    // destinazione che la restrizione vieta.
+    if (restrictHttpToLocalNetwork && isHttpOutsideLocalAllowlist(url)) {
+      return LocalNetworkPermissionResult.httpBlockedBySetting;
     }
     if (!_supported) return LocalNetworkPermissionResult.notNeeded;
     if (isLocalNetworkServerUrl(url)) {
       return _requestOrCheck(interactive: interactive);
     }
-    final host = localNetworkResolutionHost(url);
+    final host = localNetworkResolutionHost(
+      url,
+      allowHttpOutsideLocalAllowlist: !restrictHttpToLocalNetwork,
+    );
     if (host == null) return LocalNetworkPermissionResult.notNeeded;
     // Controllo prima della risoluzione: permesso già concesso (o
     // Android < 17, dove il lato nativo lo riporta concesso) e canale
@@ -216,9 +197,8 @@ class LocalNetworkPermissionService {
     );
   }
 
-  /// Risoluzione con tetto temporale; null su errore/timeout. Chi
-  /// chiama decide fail-open (https, gate UX) o fail-closed (http
-  /// verso un nome, confine di sicurezza).
+  /// Risoluzione con tetto temporale; null su errore/timeout. Sempre
+  /// fail-open: è un gate UX del permesso, non un confine.
   Future<List<InternetAddress>?> _resolve(String host) async {
     try {
       final resolver = _resolver ?? _lookup;
@@ -271,16 +251,15 @@ class LocalNetworkPermissionDeniedException implements Exception {
   String toString() => 'LocalNetworkPermissionDeniedException';
 }
 
-/// Http verso un nome di server rifiutato dal gate: [result] è
-/// [LocalNetworkPermissionResult.httpNameBlockedBySetting] (blocco
-/// attivo) o [LocalNetworkPermissionResult.httpNameNotPrivate]
-/// (risolve a pubblico/misto o non risolve). Distinto da un errore
-/// di rete: la UI deve nominare lo switch o la risoluzione, mai un
-/// generico "server irraggiungibile". Nessun hostname nel messaggio.
-class HttpServerNameBlockedException implements Exception {
-  const HttpServerNameBlockedException(this.result);
+/// Http fuori dall'allowlist locale rifiutato dal gate con la
+/// restrizione attiva: [result] è
+/// [LocalNetworkPermissionResult.httpBlockedBySetting]. Distinto da
+/// un errore di rete: la UI deve nominare lo switch, mai un generico
+/// "server irraggiungibile". Nessun hostname nel messaggio.
+class HttpBlockedBySettingException implements Exception {
+  const HttpBlockedBySettingException(this.result);
   final LocalNetworkPermissionResult result;
 
   @override
-  String toString() => 'HttpServerNameBlockedException(${result.name})';
+  String toString() => 'HttpBlockedBySettingException(${result.name})';
 }

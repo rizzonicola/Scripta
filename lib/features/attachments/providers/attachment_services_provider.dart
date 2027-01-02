@@ -34,10 +34,11 @@ class AttachmentSyncBridge {
   /// il prompt Android può comparire.
   Future<bool> Function(bool interactive)? localNetworkGate;
 
-  /// Opt-in http verso nomi di server (blocco disattivato): letto dal
-  /// client blob a ogni richiesta. Default (hook assente): blocco
-  /// attivo. L'autorizzazione resta [localNetworkGate].
-  bool Function()? allowHttpServerName;
+  /// Opt-in http fuori dall'allowlist locale (restrizione
+  /// disattivata): letto dal client blob a ogni richiesta. Default
+  /// (hook assente): restrizione attiva. L'autorizzazione resta
+  /// [localNetworkGate].
+  bool Function()? allowHttpOutsideLocalAllowlist;
 
   /// Un upload è finito: serve una sync per pubblicare la riga.
   void Function()? onUploaded;
@@ -102,7 +103,7 @@ final blobApiServiceProvider = Provider<BlobApiService>((ref) {
   final bridge = ref.read(attachmentSyncBridgeProvider);
   final service = BlobApiService(
     null,
-    () => bridge.allowHttpServerName?.call() ?? false,
+    () => bridge.allowHttpOutsideLocalAllowlist?.call() ?? false,
   );
   ref.onDispose(service.close);
   return service;

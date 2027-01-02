@@ -20,6 +20,13 @@ class SyncApiException implements Exception {
   /// mostra il messaggio URL e non un errore server.
   static const String invalidServerUrlCode = 'invalid_server_url';
 
+  /// Codice locale per http fuori dall'allowlist locale rifiutato
+  /// perché la restrizione è attiva (anche riattivata a metà giro):
+  /// distinto da [invalidServerUrlCode], così il provider riporta il
+  /// motivo dello switch e non "URL non valido". Nessuna richiesta è
+  /// partita.
+  static const String httpBlockedBySettingCode = 'http_blocked_by_setting';
+
   final int? statusCode;
   final String message;
 
@@ -129,35 +136,37 @@ class SyncApiService {
   bool _isClosed = false;
   final AppLocalizations Function() _localizations;
 
-  /// Opt-in http verso nomi di server, letto a ogni richiesta dallo
-  /// stato corrente (default: blocco attivo). Non è l'autorizzazione
-  /// di rete: la risoluzione fail-closed avviene nel gate unico del
-  /// provider prima di ogni giro; qui si evita solo che la
-  /// validazione sincrona rifiuti un nome già ammesso dal gate.
-  final bool Function() _allowHttpServerName;
+  /// Opt-in http fuori dall'allowlist locale (restrizione
+  /// disattivata), letto a ogni richiesta dallo stato corrente
+  /// (default: restrizione attiva). Riattivare la restrizione a
+  /// metà giro ferma le nuove richieste con
+  /// [SyncApiException.httpBlockedBySettingCode]; l'autorizzazione
+  /// di rete resta il gate unico del provider prima di ogni giro.
+  final bool Function() _allowHttpOutsideLocalAllowlist;
 
   SyncApiService([
     http.Client? client,
     SyncTimeouts timeouts = const SyncTimeouts(),
-    bool Function()? allowHttpServerName,
-  ]) : this._(client, timeouts, null, allowHttpServerName);
+    bool Function()? allowHttpOutsideLocalAllowlist,
+  ]) : this._(client, timeouts, null, allowHttpOutsideLocalAllowlist);
 
   SyncApiService.withLocalizations({
     http.Client? client,
     SyncTimeouts timeouts = const SyncTimeouts(),
     required AppLocalizations Function() localizations,
-    bool Function()? allowHttpServerName,
-  }) : this._(client, timeouts, localizations, allowHttpServerName);
+    bool Function()? allowHttpOutsideLocalAllowlist,
+  }) : this._(client, timeouts, localizations, allowHttpOutsideLocalAllowlist);
 
   SyncApiService._(
     http.Client? client,
     SyncTimeouts timeouts,
     AppLocalizations Function()? localizations,
-    bool Function()? allowHttpServerName,
+    bool Function()? allowHttpOutsideLocalAllowlist,
   ) : _ownsClient = client == null,
       _client = client ?? http.Client(),
       _timeouts = timeouts,
-      _allowHttpServerName = allowHttpServerName ?? (() => false),
+      _allowHttpOutsideLocalAllowlist =
+          allowHttpOutsideLocalAllowlist ?? (() => false),
       _localizations =
           localizations ?? (() => lookupAppLocalizations(const Locale('it')));
 
@@ -194,9 +203,8 @@ class SyncApiService {
   String get connectionErrorHintMessage => _l10n.syncErrorConnectionHint;
   String get localNetworkPermissionMessage =>
       _l10n.syncErrorLocalNetworkPermission;
-  String get httpNameBlockedBySettingMessage =>
+  String get httpBlockedBySettingMessage =>
       _l10n.syncErrorHttpNameBlockedBySetting;
-  String get httpNameNotPrivateMessage => _l10n.syncErrorHttpNameNotPrivate;
 
   /// Messaggio localizzato per un URL rifiutato da [cleanServerUrl].
   String invalidServerUrlMessage(ServerUrlProblem problem) => switch (problem) {
@@ -339,14 +347,25 @@ class SyncApiService {
     try {
       return cleanServerUrl(
         baseUrl,
-        allowHttpServerName: _allowHttpServerName(),
+        allowHttpOutsideLocalAllowlist: _allowHttpOutsideLocalAllowlist(),
       );
     } on ServerUrlException catch (e) {
+      // Rifiuto solo per restrizione attiva (forma valida fuori
+      // allowlist): motivo tipizzato dello switch, non URL invalido.
+      // Ambiguo/invalido resta invalidServerUrl anche a restrizione
+      // spenta.
+      final blockedBySetting =
+          e.problem == ServerUrlProblem.insecure &&
+          isValidHttpOutsideLocalAllowlistUrl(baseUrl);
       throw SyncApiException(
-        invalidServerUrlMessage(e.problem),
+        blockedBySetting
+            ? httpBlockedBySettingMessage
+            : invalidServerUrlMessage(e.problem),
         400,
         const [],
-        SyncApiException.invalidServerUrlCode,
+        blockedBySetting
+            ? SyncApiException.httpBlockedBySettingCode
+            : SyncApiException.invalidServerUrlCode,
       );
     }
   }

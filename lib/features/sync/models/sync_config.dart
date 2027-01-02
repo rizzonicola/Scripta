@@ -43,13 +43,10 @@ enum SyncMessageReason {
   /// connessione (se attiva) resta tale, l'utente deve riprovare.
   disconnectFailed,
 
-  /// Http verso un nome di server con il blocco attivo: sync fermata
-  /// senza rete, sessione conservata. La UI nomina lo switch.
-  httpNameBlockedBySetting,
-
-  /// Http verso un nome che non risolve solo a indirizzi
-  /// privati/locali: rifiutato sempre, anche col blocco spento.
-  httpNameNotPrivate,
+  /// Http fuori dall'allowlist locale con la restrizione attiva:
+  /// sync fermata senza rete, sessione conservata. La UI nomina lo
+  /// switch.
+  httpBlockedBySetting,
 }
 
 /// Trasporto di sync attivo: uno solo alla volta. `backend` è il server
@@ -78,10 +75,12 @@ class SyncConfig {
   /// [serverUrl].
   final String? webdavHost;
 
-  /// Solo WebDAV connesso: l'URL DAV è HTTP su LAN/VPN. La UI mostra
+  /// Solo WebDAV connesso: l'URL DAV è HTTP non cifrato (non
+  /// loopback: LAN/VPN o, a restrizione spenta, anche pubblico). La
+  /// UI mostra
   /// l'avviso credenziale-in-chiaro da questo flag, mai derivandolo da
   /// [serverUrl] (che sul WebDAV non contiene l'URL DAV).
-  final bool webdavIsLanHttp;
+  final bool webdavIsUnencryptedHttp;
 
   /// Ultimo errore WebDAV tipizzato: la UI lo localizza
   /// (`webdav_error_<kind>`), nessun testo italiano duplicato in
@@ -96,12 +95,13 @@ class SyncConfig {
   final bool isSyncing;
   final bool syncOrdering;
 
-  /// Blocco http in chiaro verso nomi di server (`nas.casa`), default
-  /// attivo. Spento solo dopo avvisi rossi e conferma esplicita; http
-  /// verso indirizzi pubblici resta vietato in ogni caso. Preferenza
-  /// del dispositivo: azionabile anche da disconnessi, sopravvive a
-  /// disconnect/riavvio.
-  final bool blockHttpServerNames;
+  /// Restrizione http in chiaro alla rete locale, default attiva:
+  /// http solo verso loopback/allowlist locale. Spenta solo dopo
+  /// avvisi rossi e conferma esplicita, ammette http anche fuori
+  /// dall'allowlist, pubblico incluso, senza controllo di privatezza.
+  /// Preferenza del dispositivo: azionabile anche da disconnessi,
+  /// sopravvive a disconnect/riavvio.
+  final bool restrictHttpToLocalNetwork;
   final bool quotaExceeded;
 
   /// Falso quando il trasporto non dichiara una quota (WebDAV senza
@@ -141,14 +141,14 @@ class SyncConfig {
     this.username,
     this.webdavFolder,
     this.webdavHost,
-    this.webdavIsLanHttp = false,
+    this.webdavIsUnencryptedHttp = false,
     this.webdavErrorKind,
     this.webdavConnectError,
     this.isAuthenticated = false,
     this.isOnline = false,
     this.isSyncing = false,
     this.syncOrdering = true,
-    this.blockHttpServerNames = true,
+    this.restrictHttpToLocalNetwork = true,
     this.quotaExceeded = false,
     this.quotaKnown = true,
     this.storageUsageBytes = 0,
@@ -182,14 +182,14 @@ class SyncConfig {
     String? Function()? username,
     String? Function()? webdavFolder,
     String? Function()? webdavHost,
-    bool? webdavIsLanHttp,
+    bool? webdavIsUnencryptedHttp,
     WebDavErrorKind? Function()? webdavErrorKind,
     WebDavConnectError? Function()? webdavConnectError,
     bool? isAuthenticated,
     bool? isOnline,
     bool? isSyncing,
     bool? syncOrdering,
-    bool? blockHttpServerNames,
+    bool? restrictHttpToLocalNetwork,
     bool? quotaExceeded,
     bool? quotaKnown,
     int? storageUsageBytes,
@@ -215,7 +215,8 @@ class SyncConfig {
       username: username != null ? username() : this.username,
       webdavFolder: webdavFolder != null ? webdavFolder() : this.webdavFolder,
       webdavHost: webdavHost != null ? webdavHost() : this.webdavHost,
-      webdavIsLanHttp: webdavIsLanHttp ?? this.webdavIsLanHttp,
+      webdavIsUnencryptedHttp:
+          webdavIsUnencryptedHttp ?? this.webdavIsUnencryptedHttp,
       webdavErrorKind: webdavErrorKind != null
           ? webdavErrorKind()
           : this.webdavErrorKind,
@@ -226,7 +227,8 @@ class SyncConfig {
       isOnline: isOnline ?? this.isOnline,
       isSyncing: isSyncing ?? this.isSyncing,
       syncOrdering: syncOrdering ?? this.syncOrdering,
-      blockHttpServerNames: blockHttpServerNames ?? this.blockHttpServerNames,
+      restrictHttpToLocalNetwork:
+          restrictHttpToLocalNetwork ?? this.restrictHttpToLocalNetwork,
       quotaExceeded: quotaExceeded ?? this.quotaExceeded,
       quotaKnown: quotaKnown ?? this.quotaKnown,
       storageUsageBytes: storageUsageBytes ?? this.storageUsageBytes,
@@ -272,14 +274,14 @@ class SyncConfig {
         other.username == username &&
         other.webdavFolder == webdavFolder &&
         other.webdavHost == webdavHost &&
-        other.webdavIsLanHttp == webdavIsLanHttp &&
+        other.webdavIsUnencryptedHttp == webdavIsUnencryptedHttp &&
         other.webdavErrorKind == webdavErrorKind &&
         other.webdavConnectError == webdavConnectError &&
         other.isAuthenticated == isAuthenticated &&
         other.isOnline == isOnline &&
         other.isSyncing == isSyncing &&
         other.syncOrdering == syncOrdering &&
-        other.blockHttpServerNames == blockHttpServerNames &&
+        other.restrictHttpToLocalNetwork == restrictHttpToLocalNetwork &&
         other.quotaExceeded == quotaExceeded &&
         other.quotaKnown == quotaKnown &&
         other.storageUsageBytes == storageUsageBytes &&
@@ -307,14 +309,14 @@ class SyncConfig {
     username,
     webdavFolder,
     webdavHost,
-    webdavIsLanHttp,
+    webdavIsUnencryptedHttp,
     webdavErrorKind,
     webdavConnectError,
     isAuthenticated,
     isOnline,
     isSyncing,
     syncOrdering,
-    blockHttpServerNames,
+    restrictHttpToLocalNetwork,
     quotaExceeded,
     quotaKnown,
     storageUsageBytes,

@@ -253,7 +253,7 @@ void main() {
     expect(tiles.first.value, isTrue);
     expect(tiles.first.onChanged, isNotNull);
     expect(tiles.skip(1).every((tile) => tile.onChanged == null), isTrue);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(container.read(syncProvider).isAuthenticated, isFalse);
 
     await _tapSecuritySwitch(tester);
@@ -276,7 +276,7 @@ void main() {
     expect(find.textContaining('Only private/local addresses'), findsOneWidget);
     expect(find.textContaining('TOCTOU'), findsOneWidget);
     expect(find.textContaining('stays off until'), findsOneWidget);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
 
     // Annulla = FilledButton autofocus, conferma = TextButton danger.
     final cancel = tester.widget<FilledButton>(
@@ -299,10 +299,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('Allow unencrypted HTTP to server names?'), findsNothing);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(find.text(_offWarningTitleEn), findsNothing);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getBool('scripta_block_http_server_names'), isNull);
+    expect(prefs.getBool('scripta_restrict_http_to_local_network'), isNull);
   });
 
   testWidgets('conferma disattiva e persiste, riattivazione immediata senza '
@@ -314,9 +314,9 @@ void main() {
     await _tapSecuritySwitch(tester);
     await _confirmDisable(tester, 'Turn off the protection');
 
-    expect(container.read(syncProvider).blockHttpServerNames, isFalse);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getBool('scripta_block_http_server_names'), isFalse);
+    expect(prefs.getBool('scripta_restrict_http_to_local_network'), isFalse);
     expect(find.textContaining('is allowed only if'), findsOneWidget);
     expect(find.byIcon(Icons.gpp_bad_outlined), findsWidgets);
     expect(find.text(_offWarningTitleEn), findsOneWidget);
@@ -328,8 +328,8 @@ void main() {
     await _tapSecuritySwitch(tester);
     expect(find.text('Allow unencrypted HTTP to server names?'), findsNothing);
     expect(find.byType(SnackBar), findsNothing);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
-    expect(prefs.getBool('scripta_block_http_server_names'), isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    expect(prefs.getBool('scripta_restrict_http_to_local_network'), isTrue);
     expect(find.text(_offWarningTitleEn), findsNothing);
     expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
 
@@ -339,9 +339,9 @@ void main() {
       find.text('Allow unencrypted HTTP to server names?'),
       findsOneWidget,
     );
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     await _confirmDisable(tester, 'Turn off the protection');
-    expect(container.read(syncProvider).blockHttpServerNames, isFalse);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     expect(find.text(_offWarningTitleEn), findsOneWidget);
   });
 
@@ -456,7 +456,7 @@ void main() {
       ),
     );
     expect(container.read(syncProvider).isAuthenticated, isTrue);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(find.text('mario.rossi'), findsOneWidget);
     expect(find.text(_lanWarningTitleEn), findsOneWidget);
     container.dispose();
@@ -481,31 +481,33 @@ void main() {
         username: 'mario.rossi',
         webdavHost: 'nas.home',
         webdavFolder: 'Scripta',
-        webdavIsLanHttp: true,
+        webdavIsUnencryptedHttp: true,
         isAuthenticated: true,
         isOnline: true,
         quotaKnown: false,
       ),
     );
     await tester.pump();
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(find.text(_lanWarningTitleEn), findsOneWidget);
 
     // Flag calcolato male/a blocco attivo: il setter lo ricalcola
     // dalla connessione esistente quando il toggle cambia.
-    notifier.debugSetState(notifier.state.copyWith(webdavIsLanHttp: false));
+    notifier.debugSetState(
+      notifier.state.copyWith(webdavIsUnencryptedHttp: false),
+    );
     await tester.pump();
     expect(find.text(_lanWarningTitleEn), findsNothing);
 
     await _tapSecuritySwitch(tester);
     await _confirmDisable(tester, 'Turn off the protection');
-    expect(container.read(syncProvider).webdavIsLanHttp, isTrue);
+    expect(container.read(syncProvider).webdavIsUnencryptedHttp, isTrue);
     expect(find.text(_lanWarningTitleEn), findsOneWidget);
 
     // Riattivando il blocco l'avviso sulla connessione resta.
     await _tapSecuritySwitch(tester);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
-    expect(container.read(syncProvider).webdavIsLanHttp, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    expect(container.read(syncProvider).webdavIsUnencryptedHttp, isTrue);
     expect(find.text(_lanWarningTitleEn), findsOneWidget);
   });
 
@@ -533,7 +535,7 @@ void main() {
       'accessibili senza overflow, target 48dp', (tester) async {
     SharedPreferences.setMockInitialValues({
       'scripta_sync_on_launch': false,
-      'scripta_block_http_server_names': false,
+      'scripta_restrict_http_to_local_network': false,
     });
     final semantics = tester.ensureSemantics();
     final container = await _pumpSection(
@@ -542,7 +544,7 @@ void main() {
       surfaceSize: const Size(320, 640),
       textScale: 1.3,
     );
-    expect(container.read(syncProvider).blockHttpServerNames, isFalse);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     expect(find.text('SÉCURITÉ'), findsOneWidget);
     expect(
       find.text('Bloquer HTTP non chiffré vers les noms de serveur'),
@@ -580,7 +582,7 @@ void main() {
     // Riattiva, poi riapri il dialog a 320dp/1.3: scorrevole,
     // azioni 48dp, nessun overflow.
     await _tapSecuritySwitch(tester);
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     await _tapSecuritySwitch(tester);
     expect(
       find.text('Autoriser HTTP non chiffré vers les noms de serveur ?'),
@@ -612,7 +614,7 @@ void main() {
     await tester.tap(find.text('Annuler'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(container.read(syncProvider).blockHttpServerNames, isTrue);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     semantics.dispose();
   });
 }

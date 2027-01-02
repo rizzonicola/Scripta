@@ -156,7 +156,7 @@ class _FakeSyncNotifier extends SyncNotifier {
     return WebDavConnectPreview(
       host: 'cloud.example.com',
       folder: folder,
-      isLanHttp: false,
+      isUnencryptedHttp: false,
       memoryOnlyCredentials: false,
       localNoteCount: 2,
       remoteNoteCount: 3,
@@ -603,9 +603,9 @@ void main() {
     expect(find.text('Connect and sync'), findsOneWidget);
   });
 
-  testWidgets(
-    'disconnect WebDAV fallita: snackbar retry, busy rilasciato',
-    (tester) async {
+  testWidgets('disconnect WebDAV fallita: snackbar retry, busy rilasciato', (
+    tester,
+  ) async {
       final notifier = await _pumpSection(
         tester,
         config: const SyncConfig(
@@ -633,10 +633,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(notifier.disconnectCalls, 1);
       // Snackbar con retry e sessione ancora attiva.
-      expect(
-        find.textContaining('Disconnect failed'),
-        findsOneWidget,
-      );
+    expect(find.textContaining('Disconnect failed'), findsOneWidget);
       expect(find.textContaining('Try again'), findsOneWidget);
       // Busy rilasciato: il pulsante è di nuovo premibile.
       final button = tester.widget<TextButton>(
@@ -647,8 +644,7 @@ void main() {
       );
       expect(button.onPressed, isNotNull);
       await tester.pump(const Duration(seconds: 5));
-    },
-  );
+  });
 
   testWidgets('connesso backend: chip, logout-all, niente selettore', (
     tester,
@@ -960,7 +956,7 @@ void main() {
     notifier.previewOverride = const WebDavConnectPreview(
       host: 'cloud.example.com',
       folder: 'Note',
-      isLanHttp: false,
+      isUnencryptedHttp: false,
       memoryOnlyCredentials: true,
       localNoteCount: 1,
       remoteNoteCount: 1,
@@ -1195,9 +1191,9 @@ void main() {
     expect(find.text('Backend Server URL'), findsNothing);
   });
 
-  testWidgets('avviso LAN connesso da webdavIsLanHttp, non da serverUrl', (
-    tester,
-  ) async {
+  testWidgets(
+    'avviso LAN connesso da webdavIsUnencryptedHttp, non da serverUrl',
+    (tester) async {
     final notifier = await _pumpSection(
       tester,
       config: const SyncConfig(
@@ -1206,7 +1202,7 @@ void main() {
         username: 'mario.rossi',
         webdavHost: '192.168.1.10',
         webdavFolder: 'Note',
-        webdavIsLanHttp: false,
+          webdavIsUnencryptedHttp: false,
         isAuthenticated: true,
         isOnline: true,
         quotaKnown: false,
@@ -1217,14 +1213,15 @@ void main() {
       findsNothing,
     );
     notifier.debugSetState(
-      notifier.state.copyWith(serverUrl: '', webdavIsLanHttp: true),
+        notifier.state.copyWith(serverUrl: '', webdavIsUnencryptedHttp: true),
     );
     await tester.pump();
     expect(
       find.text('Unencrypted connection on the local network or VPN'),
       findsOneWidget,
     );
-  });
+    },
+  );
 
   testWidgets('card connect-error tipizzato localizzato senza grezzo', (
     tester,
@@ -1642,8 +1639,10 @@ void main() {
     (tester) async {
       final notifier = await _pumpSection(tester, config: recoveryConfig());
 
-      expect(find.textContaining('Sync suspended to protect your data'),
-          findsOneWidget);
+      expect(
+        find.textContaining('Sync suspended to protect your data'),
+        findsOneWidget,
+      );
       expect(find.text('Recover sync state'), findsOneWidget);
       final action = find.text('Reset sync state and retry');
       expect(action, findsOneWidget);
@@ -1659,10 +1658,14 @@ void main() {
         find.textContaining('Only the sync state stored on this device'),
         findsOneWidget,
       );
-      expect(find.textContaining('conflict copies may be created'),
-          findsOneWidget);
-      expect(find.textContaining('deleted elsewhere may reappear'),
-          findsOneWidget);
+      expect(
+        find.textContaining('conflict copies may be created'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('deleted elsewhere may reappear'),
+        findsOneWidget,
+      );
 
       await tester.tap(find.text('Cancel'));
       await tester.pump(const Duration(milliseconds: 300));
@@ -1679,9 +1682,9 @@ void main() {
     },
   );
 
-  testWidgets(
-    'recupero confermato: busy blocca doppi tap, poi successo',
-    (tester) async {
+  testWidgets('recupero confermato: busy blocca doppi tap, poi successo', (
+    tester,
+  ) async {
       final notifier = await _pumpSection(tester, config: recoveryConfig());
       notifier.resetStateGate = Completer<void>();
 
@@ -1714,16 +1717,13 @@ void main() {
       expect(notifier.resetStateCalls, 1);
       // Box sparito (errore azzerato dal fake), snackbar successo.
       expect(find.text('Recover sync state'), findsNothing);
-      expect(
-        find.textContaining('Synchronization completed'),
-        findsWidgets,
-      );
+    expect(find.textContaining('Synchronization completed'), findsWidgets);
       await tester.pump(const Duration(seconds: 5));
-    },
-  );
+  });
 
-  testWidgets('recupero con eccezione: busy rilasciato, riprovabile',
-      (tester) async {
+  testWidgets('recupero con eccezione: busy rilasciato, riprovabile', (
+    tester,
+  ) async {
     final notifier = await _pumpSection(tester, config: recoveryConfig());
     notifier.resetStateThrows = true;
 
@@ -1788,8 +1788,9 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('connect con eccezione: busy rilasciato, campi conservati',
-      (tester) async {
+  testWidgets('connect con eccezione: busy rilasciato, campi conservati', (
+    tester,
+  ) async {
     final notifier = await _pumpSection(tester);
     notifier.connectThrows = true;
     await tester.tap(find.text('WebDAV'));
@@ -1826,10 +1827,8 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets(
-    'busy incrociati: reset blocca full-resync e Sync Now, '
-    'accept blocca recupero e Sync Now',
-    (tester) async {
+  testWidgets('busy incrociati: reset blocca full-resync e Sync Now, '
+      'accept blocca recupero e Sync Now', (tester) async {
       final notifier = await _pumpSection(tester, config: recoveryConfig());
       notifier.fakePendingFullResync = const FullResyncConfirmation(
         notesToDelete: 1,
@@ -1895,8 +1894,7 @@ void main() {
       expect(enabled('Sync Now', FilledButton), isTrue);
       expect(notifier.dismissFullResyncCalls, 0);
       expect(notifier.triggerSyncCalls, 0);
-    },
-  );
+  });
 
   // --- Busy backend + semantica + l10n + reduce-motion (batch finale) ---
 
@@ -2237,8 +2235,9 @@ void main() {
   // non è governata dall'override MediaQuery di questo harness né da
   // codice dell'app: non viene asserita. Qui si provano solo le
   // animazioni che l'app controlla davvero.
-  testWidgets('senza reduce-motion lo switch form anima (200ms)',
-      (tester) async {
+  testWidgets('senza reduce-motion lo switch form anima (200ms)', (
+    tester,
+  ) async {
     await _pumpSection(tester);
     expect(
       tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)).duration,
@@ -2269,5 +2268,4 @@ void main() {
     await tester.pump();
     expect(find.text('Folder name'), findsOneWidget);
   });
-
 }

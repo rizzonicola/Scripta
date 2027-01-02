@@ -56,7 +56,10 @@ void main() {
         ),
       );
       expect(
-        clientFor(server, url: 'http://192.168.1.10:8080/dav').isLanHttp,
+        clientFor(
+          server,
+          url: 'http://192.168.1.10:8080/dav',
+        ).isUnencryptedHttp,
         isTrue,
       );
       expect(clientFor(server).isHttps, isTrue);
@@ -1660,7 +1663,7 @@ void main() {
     }) => WebDavConnectPreview(
       host: 'cloud.example.com',
       folder: 'Scripta',
-      isLanHttp: false,
+      isUnencryptedHttp: false,
       memoryOnlyCredentials: memoryOnly,
       localNoteCount: 0,
       remoteNoteCount: 1,
@@ -1682,13 +1685,9 @@ void main() {
 
     test('soglia totale >256MiB, somme saturate', () {
       const threshold = kWebDavPreviewConfirmationBytesThreshold;
+      expect(preview(noteBytes: threshold).requiresConfirmation, isFalse);
       expect(
-        preview(noteBytes: threshold).requiresConfirmation,
-        isFalse,
-      );
-      expect(
-        preview(noteBytes: threshold, attachmentBytes: 1)
-            .requiresConfirmation,
+        preview(noteBytes: threshold, attachmentBytes: 1).requiresConfirmation,
         isTrue,
       );
       final huge = preview(

@@ -112,10 +112,33 @@ void main() {
       expectHttpInsecure('[fec0::1]'); // site-local deprecato, fuori
       expectHttpInsecure('[2001:db8::1]'); // globale
       expectHttpInsecure('[::]'); // non specificato
-      // IPv4-mapped: anche se l'IPv4 incorporato è privato o loopback,
-      // non è un indirizzo ULA/link-local.
-      expectHttpInsecure('[::ffff:192.168.0.1]');
-      expectHttpInsecure('[::ffff:127.0.0.1]');
+      // IPv4-mapped pubblico: fuori allowlist come l'IPv4 incorporato.
+      expectHttpInsecure('[::ffff:8.8.8.8]');
+      expectHttpInsecure('[::ffff:172.32.0.1]');
+    });
+
+    test('IPv4-mapped privato/loopback: locale come l\'IPv4 incorporato', () {
+      expectHttpAccepted('[::ffff:192.168.0.1]');
+      expectHttpAccepted('[::ffff:c0a8:0001]');
+      expectHttpAccepted('[::ffff:10.0.0.1]');
+      expectHttpAccepted('[::ffff:100.64.0.1]'); // CGNAT
+      expectHttpAccepted('[::ffff:127.0.0.1]'); // loopback
+      expect(
+        isUnencryptedHttpServerUrl('http://[::ffff:192.168.0.1]:8080'),
+        isTrue,
+      );
+      expect(
+        isUnencryptedHttpServerUrl('http://[::ffff:127.0.0.1]:8080'),
+        isFalse,
+        reason: 'loopback: nessun avviso',
+      );
+      expect(isLocalNetworkServerUrl('http://[::ffff:192.168.0.1]'), isTrue);
+      expect(
+        isLocalNetworkServerUrl('http://[::ffff:100.64.0.1]'),
+        isFalse,
+        reason: 'CGNAT mapped: rotta VPN, nessun permesso',
+      );
+      expect(isLocalNetworkServerUrl('http://[::ffff:127.0.0.1]'), isFalse);
     });
 
     test('zone id rifiutato, mai accettato in silenzio', () {
@@ -207,28 +230,152 @@ void main() {
     expect(cleanServerUrl('https://[2001:db8::1]'), 'https://[2001:db8::1]');
   });
 
-  group('isLanHttpServerUrl (avviso UI)', () {
-    test('true solo per http non-loopback ammesso in LAN', () {
-      expect(isLanHttpServerUrl('http://192.168.1.10:8080'), isTrue);
-      expect(isLanHttpServerUrl('http://nas.local'), isTrue);
-      expect(isLanHttpServerUrl('http://server.home.arpa:8080'), isTrue);
-      expect(isLanHttpServerUrl('http://macchina.tailnet.ts.net:8080'), isTrue);
-      expect(isLanHttpServerUrl('http://[fd00::1]:8080'), isTrue);
-      expect(isLanHttpServerUrl('http://100.100.1.2:8080'), isTrue);
+  group('isUnencryptedHttpServerUrl (avviso UI)', () {
+    test('true per http non-loopback in allowlist locale', () {
+      expect(isUnencryptedHttpServerUrl('http://192.168.1.10:8080'), isTrue);
+      expect(isUnencryptedHttpServerUrl('http://nas.local'), isTrue);
+      expect(
+        isUnencryptedHttpServerUrl('http://server.home.arpa:8080'),
+        isTrue,
+      );
+      expect(
+        isUnencryptedHttpServerUrl('http://macchina.tailnet.ts.net:8080'),
+        isTrue,
+      );
+      expect(isUnencryptedHttpServerUrl('http://[fd00::1]:8080'), isTrue);
+      expect(isUnencryptedHttpServerUrl('http://100.100.1.2:8080'), isTrue);
     });
 
     test('false per https, loopback, pubblici e forme ambigue', () {
-      expect(isLanHttpServerUrl('https://192.168.1.10:8443'), isFalse);
-      expect(isLanHttpServerUrl('http://localhost:8080'), isFalse);
-      expect(isLanHttpServerUrl('http://127.0.0.1:8080'), isFalse);
-      expect(isLanHttpServerUrl('http://[::1]:8080'), isFalse);
-      expect(isLanHttpServerUrl('http://notes.example.com'), isFalse);
-      expect(isLanHttpServerUrl('http://8.8.8.8'), isFalse);
-      expect(isLanHttpServerUrl('http://192.168.001.1'), isFalse);
-      expect(isLanHttpServerUrl('http://macchina.netbird.cloud'), isFalse);
-      expect(isLanHttpServerUrl('http://[fe80::1%eth0]'), isFalse);
-      expect(isLanHttpServerUrl(''), isFalse);
-      expect(isLanHttpServerUrl('non un url'), isFalse);
+      expect(isUnencryptedHttpServerUrl('https://192.168.1.10:8443'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://localhost:8080'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://127.0.0.1:8080'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://[::1]:8080'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://notes.example.com'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://8.8.8.8'), isFalse);
+      expect(isUnencryptedHttpServerUrl('http://192.168.001.1'), isFalse);
+      expect(
+        isUnencryptedHttpServerUrl('http://macchina.netbird.cloud'),
+        isFalse,
+      );
+      expect(isUnencryptedHttpServerUrl('http://[fe80::1%eth0]'), isFalse);
+      expect(isUnencryptedHttpServerUrl(''), isFalse);
+      expect(isUnencryptedHttpServerUrl('non un url'), isFalse);
+    });
+
+    test('fuori allowlist: avviso solo con opt-in e forma valida', () {
+      for (final url in [
+        'http://notes.example.com',
+        'http://8.8.8.8:8080',
+        'http://[2001:db8::1]:8080',
+        'http://[::ffff:8.8.8.8]:8080',
+        'http://nas.casa:8080',
+      ]) {
+        expect(isUnencryptedHttpServerUrl(url), isFalse, reason: url);
+        expect(
+          isUnencryptedHttpServerUrl(url, allowHttpOutsideLocalAllowlist: true),
+          isTrue,
+          reason: url,
+        );
+      }
+      // Ambigui: nessun avviso nemmeno con opt-in (rifiutati sempre).
+      for (final url in [
+        'http://192.168.001.1',
+        'http://3232235521',
+        'http://[fe80::1%eth0]',
+      ]) {
+        expect(
+          isUnencryptedHttpServerUrl(url, allowHttpOutsideLocalAllowlist: true),
+          isFalse,
+          reason: url,
+        );
+      }
+      // Loopback resta senza avviso in ogni caso.
+      expect(
+        isUnencryptedHttpServerUrl(
+          'http://127.0.0.1:8080',
+          allowHttpOutsideLocalAllowlist: true,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('opt-in fuori allowlist (restrizione disattivata)', () {
+    test('pubblico numerico e hostname ammessi solo con opt-in', () {
+      for (final host in [
+        'notes.example.com',
+        '8.8.8.8',
+        '127.0.0.2',
+        '0.0.0.0',
+        '[2001:db8::1]',
+        '[::ffff:8.8.8.8]',
+        'nas.casa',
+        'macchina.netbird.cloud',
+      ]) {
+        expectHttpInsecure(host);
+        expect(
+          cleanServerUrl(
+            'http://$host:8080',
+            allowHttpOutsideLocalAllowlist: true,
+          ),
+          'http://$host:8080',
+          reason: host,
+        );
+        expect(isHttpOutsideLocalAllowlist('http://$host:8080'), isTrue);
+        expect(
+          isValidHttpOutsideLocalAllowlistUrl('http://$host:8080'),
+          isTrue,
+          reason: host,
+        );
+      }
+    });
+
+    test('ambigui e componenti invalide rifiutati anche con opt-in', () {
+      for (final url in [
+        'http://3232235521:8080',
+        'http://0x7f000001:8080',
+        'http://192.168.001.1:8080',
+        'http://192.168.1:8080',
+        'http://0177.0.0.1:8080',
+        'http://nas.123:8080',
+        'http://999.999.999.999:8080',
+        'http://[fe80::1%eth0]:8080',
+        'http://[2001:db8::1%eth0]:8080',
+        'http://user:pass@notes.example.com:8080',
+        'http://notes.example.com:8080?x=1',
+        'http://notes.example.com:8080#frag',
+        'http://notes.example.com:0',
+        'http://notes.example.com:99999',
+        r'http://notes.example.com\admin',
+        'http://notes .example.com',
+      ]) {
+        expect(
+          () => cleanServerUrl(url, allowHttpOutsideLocalAllowlist: true),
+          throwsA(isA<ServerUrlException>()),
+          reason: url,
+        );
+        expect(isValidHttpOutsideLocalAllowlistUrl(url), isFalse, reason: url);
+      }
+    });
+
+    test('isHttpOutsideLocalAllowlist: solo http fuori allowlist', () {
+      for (final url in [
+        'https://notes.example.com',
+        'http://localhost:8080',
+        'http://127.0.0.1:8080',
+        'http://[::1]:8080',
+        'http://192.168.1.10:8080',
+        'http://nas.local',
+        'http://macchina.ts.net',
+        'http://100.64.1.2',
+        'http://[fd00::1]',
+        'http://[::ffff:192.168.0.1]',
+        '',
+        'non un url',
+      ]) {
+        expect(isHttpOutsideLocalAllowlist(url), isFalse, reason: url);
+      }
     });
   });
 
@@ -384,7 +531,7 @@ void main() {
     });
   });
 
-  group('localNetworkResolutionHost (hostname https da risolvere)', () {
+  group('localNetworkResolutionHost (hostname da risolvere)', () {
     test('hostname non classificato: normalizzato e da risolvere', () {
       expect(
         localNetworkResolutionHost('https://nas.casa:8443/dav'),
@@ -443,11 +590,51 @@ void main() {
       }
     });
 
-    test('http e schemi errati: null, http in chiaro non si allarga', () {
-      // http://nas.casa resta rifiutato da cleanServerUrl: la
-      // risoluzione serve solo al gate https, mai ad ammettere http.
+    test('http: null con restrizione attiva, nome valido con opt-in', () {
+      // Restrizione attiva (default): il gate rifiuta prima del DNS.
       expect(localNetworkResolutionHost('http://nas.casa:8080'), isNull);
       expect(localNetworkResolutionHost('http://notes.example.com'), isNull);
+      // Restrizione spenta: il nome http si risolve solo per il gate
+      // UX del permesso (prompt se risolve anche in LAN fisica).
+      expect(
+        localNetworkResolutionHost(
+          'http://nas.casa:8080',
+          allowHttpOutsideLocalAllowlist: true,
+        ),
+        'nas.casa',
+      );
+      expect(
+        localNetworkResolutionHost(
+          'http://notes.example.com',
+          allowHttpOutsideLocalAllowlist: true,
+        ),
+        'notes.example.com',
+      );
+      expect(
+        localNetworkResolutionHost(
+          'http://nas',
+          allowHttpOutsideLocalAllowlist: true,
+        ),
+        'nas',
+      );
+      // Mai risoluzione per IP, locali classificati o ambigui http:
+      // gli ambigui restano rifiutati da cleanServerUrl.
+      for (final url in [
+        'http://8.8.8.8:8080',
+        'http://192.168.1.10:8080',
+        'http://nas.local',
+        'http://macchina.ts.net',
+        'http://localhost:8080',
+        'http://3232235521',
+        'http://192.168.001.1',
+        'http://nas.123',
+      ]) {
+        expect(
+          localNetworkResolutionHost(url, allowHttpOutsideLocalAllowlist: true),
+          isNull,
+          reason: url,
+        );
+      }
       expect(localNetworkResolutionHost('ftp://nas.casa'), isNull);
       expect(localNetworkResolutionHost(''), isNull);
       expect(localNetworkResolutionHost('non un url'), isNull);

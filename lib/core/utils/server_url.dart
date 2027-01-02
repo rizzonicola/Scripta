@@ -1,11 +1,12 @@
 /// Validazione condivisa dell'URL di un server (sync e trasferimento blob).
 ///
 /// PERCHÉ esiste: la regola è di sicurezza — il token viaggia in un header
-/// `Authorization`, quindi http in chiaro è ammesso solo verso il loopback
-/// o verso la rete privata locale (issue #11), mai verso host pubblici o
-/// nomi arbitrari. Una sola implementazione evita che sync e blob
-/// divergano, e la stessa classificazione alimenta l'avviso UI
-/// ([isLanHttpServerUrl]).
+/// `Authorization`, quindi di default http in chiaro è ammesso solo verso
+/// il loopback o verso l'allowlist locale (issue #11). Solo l'opt-in
+/// esplicito dell'utente (restrizione alla rete locale disattivata dopo
+/// avvisi) lo ammette anche fuori dall'allowlist, pubblico incluso. Una
+/// sola implementazione evita che sync e blob divergano, e la stessa
+/// classificazione alimenta l'avviso UI ([isUnencryptedHttpServerUrl]).
 enum ServerUrlProblem { scheme, components, insecure }
 
 class ServerUrlException implements Exception {
@@ -22,7 +23,8 @@ enum _HostKind {
   /// token e note viaggiano non cifrati sulla LAN — la UI deve avvisare.
   lan,
 
-  /// Tutto il resto: http rifiutato.
+  /// Fuori dall'allowlist locale: http solo con l'opt-in esplicito e
+  /// solo in forma non ambigua (vedi [_isAllowedOutsideHost]).
   other,
 }
 
@@ -34,22 +36,26 @@ enum _HostKind {
 /// Lancia [ServerUrlException] con il motivo specifico, così ogni
 /// chiamante mantiene le proprie eccezioni e i propri messaggi.
 ///
-/// Regola http: ammesso solo verso loopback o rete privata locale
-/// (IPv4 10/8, 172.16/12, 192.168/16, 169.254/16, CGNAT 100.64/10;
-/// IPv6 ULA fc00::/7 e link-local fe80::/10; hostname `.local`,
-/// `.home.arpa` e MagicDNS Tailscale `.ts.net`). https è ammesso verso
-/// qualsiasi host valido.
+/// Regola http di default: ammesso solo verso loopback o allowlist
+/// locale (IPv4 10/8, 172.16/12, 192.168/16, 169.254/16, CGNAT
+/// 100.64/10; IPv6 ULA fc00::/7, link-local fe80::/10 e IPv4-mapped
+/// `::ffff:` di quegli IPv4; hostname `.local`, `.home.arpa` e
+/// MagicDNS Tailscale `.ts.net`). https è ammesso verso qualsiasi host
+/// valido.
 ///
-/// [allowHttpServerName] è l'opt-in esplicito dell'utente (switch
-/// "Blocca HTTP non cifrato verso nomi di server" disattivato dopo
-/// avvisi rossi): ammette anche un nome di server arbitrario
-/// (`nas.casa`) in http. NON è un'autorizzazione di rete: chi chiama
-/// deve prima verificare via DNS che il nome risolva SOLO a indirizzi
-/// privati/locali (gate unico in `LocalNetworkPermissionService`,
-/// fail-closed). Qui si garantisce solo la forma: mai un IP numerico
-/// pubblico, mai una forma numerica ambigua che un resolver potrebbe
-/// interpretare come indirizzo — quelli restano rifiutati sempre.
-String cleanServerUrl(String baseUrl, {bool allowHttpServerName = false}) {
+/// [allowHttpOutsideLocalAllowlist] è l'opt-in esplicito dell'utente
+/// (restrizione http alla rete locale disattivata dopo avvisi rossi):
+/// ammette http anche fuori dall'allowlist, verso un nome di server
+/// arbitrario (`nas.example.com`) o un IP pubblico canonico, senza
+/// alcun controllo di privatezza sulla risoluzione. Resta una regola
+/// di FORMA: forme numeriche ambigue che un resolver potrebbe
+/// interpretare come indirizzi, zone IPv6, userinfo, query, fragment,
+/// controlli, backslash e porte fuori range sono rifiutati sempre,
+/// con o senza opt-in.
+String cleanServerUrl(
+  String baseUrl, {
+  bool allowHttpOutsideLocalAllowlist = false,
+}) {
   final url = baseUrl.trim();
   // Spazi interni, controlli e backslash non hanno un significato
   // univoco tra parser e proxy: rifiutati invece di "interpretati".
@@ -85,7 +91,7 @@ String cleanServerUrl(String baseUrl, {bool allowHttpServerName = false}) {
     }
     if (uri.scheme == 'http' &&
         _classifyHost(host) == _HostKind.other &&
-        !(allowHttpServerName && _isServerName(host))) {
+        !(allowHttpOutsideLocalAllowlist && _isAllowedOutsideHost(host))) {
       throw const ServerUrlException(ServerUrlProblem.insecure);
     }
     // Uri.parse ha già risolto i segmenti dot e canonizzato il
@@ -109,45 +115,84 @@ String cleanServerUrl(String baseUrl, {bool allowHttpServerName = false}) {
   }
 }
 
-/// True se [url] è un URL http verso la rete privata locale (non
-/// loopback): è il caso in cui la UI deve mostrare l'avviso di
-/// connessione non cifrata. Classifica solo schema e host, senza
-/// validare le altre componenti, così l'avviso può comparire mentre
-/// l'utente sta ancora digitando; la validazione completa resta
-/// [cleanServerUrl].
+/// True se [url] è http non cifrato verso una destinazione che non è
+/// il loopback: è il caso in cui la UI deve mostrare l'avviso di
+/// connessione non cifrata. Dentro l'allowlist locale vale sempre;
+/// fuori vale solo con [allowHttpOutsideLocalAllowlist] (restrizione
+/// disattivata) e solo per le forme che [cleanServerUrl] ammetterebbe
+/// (nome valido o IP canonico: mai una forma ambigua). Loopback e
+/// https: false. Classifica solo schema e host, senza validare le
+/// altre componenti, così l'avviso può comparire mentre l'utente sta
+/// ancora digitando; la validazione completa resta [cleanServerUrl].
 ///
 /// Divergenza voluta da [cleanServerUrl]: può restituire true anche per
 /// URL che [cleanServerUrl] rifiuta per altre componenti (userinfo,
 /// query, fragment, porta fuori range) — mostrare l'avviso su un URL
 /// ancora incompleto o invalido è innocuo. Mai il contrario: ogni URL
-/// http LAN accettato da [cleanServerUrl] restituisce true qui, quindi
-/// l'avviso non può mancare su una connessione davvero ammessa.
-bool isLanHttpServerUrl(String url, {bool allowHttpServerName = false}) {
+/// http non-loopback accettato da [cleanServerUrl] con lo stesso flag
+/// restituisce true qui, quindi l'avviso non può mancare su una
+/// connessione davvero ammessa.
+bool isUnencryptedHttpServerUrl(
+  String url, {
+  bool allowHttpOutsideLocalAllowlist = false,
+}) {
   final uri = Uri.tryParse(url.trim());
   if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return false;
   final host = _normalizeHost(uri.host);
   if (_classifyHost(host) == _HostKind.lan) return true;
-  // Nome di server ammesso dall'opt-in: stesso avviso non cifrato,
-  // anche se risolvesse a loopback (dalla stringa non si sa, e le
-  // credenziali partono comunque in chiaro verso quel nome).
-  return allowHttpServerName &&
+  // Fuori allowlist ammesso dall'opt-in: stesso avviso non cifrato,
+  // anche se un nome risolvesse a loopback (dalla stringa non si sa,
+  // e le credenziali partono comunque in chiaro verso quel nome).
+  return allowHttpOutsideLocalAllowlist &&
       _classifyHost(host) == _HostKind.other &&
-      _isServerName(host);
+      _isAllowedOutsideHost(host);
 }
 
-/// Hostname http da risolvere via DNS prima di qualsiasi richiesta,
-/// o null se la risoluzione non serve: è il perimetro dell'opt-in
-/// [cleanServerUrl] `allowHttpServerName`. Null per https, loopback,
-/// rete locale già classificata dalla stringa (IP privati, `.local`,
-/// `.home.arpa`, `.ts.net`) e per le forme che restano rifiutate
-/// sempre (IP pubblico, numeriche ambigue): quelle non devono mai
-/// arrivare alla risoluzione, che non può riabilitarle.
-String? httpServerNameHost(String url) {
+/// True se [url] è http verso un host fuori dall'allowlist locale
+/// (né loopback né rete privata locale classificata dalla stringa):
+/// è il perimetro della restrizione. Con la restrizione attiva il
+/// gate rifiuta queste destinazioni prima di DNS e rete; con la
+/// restrizione disattivata sono ammesse se la forma è valida
+/// ([cleanServerUrl] con l'opt-in). Include le forme ambigue: sono
+/// fuori dall'allowlist e restano rifiutate da [cleanServerUrl] in
+/// ogni caso, ma classificarle qui evita che un percorso le tratti
+/// come locali.
+bool isHttpOutsideLocalAllowlist(String url) {
   final uri = Uri.tryParse(url.trim());
-  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return null;
+  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return false;
   final host = _normalizeHost(uri.host);
-  if (host.isEmpty || _classifyHost(host) != _HostKind.other) return null;
-  return _isServerName(host) ? host : null;
+  return host.isNotEmpty && _classifyHost(host) == _HostKind.other;
+}
+
+/// True se [url] è http fuori dall'allowlist locale in forma valida:
+/// [cleanServerUrl] con l'opt-in lo accetta, senza lo rifiuta solo
+/// per la restrizione. Distingue il rifiuto "restrizione attiva"
+/// (motivo tipizzato dello switch) dall'URL davvero invalido o
+/// ambiguo, che resta rifiutato anche con la restrizione spenta.
+bool isValidHttpOutsideLocalAllowlistUrl(String url) {
+  if (!isHttpOutsideLocalAllowlist(url)) return false;
+  try {
+    cleanServerUrl(url, allowHttpOutsideLocalAllowlist: true);
+    return true;
+  } on ServerUrlException {
+    return false;
+  }
+}
+
+/// Forma ammessa fuori dall'allowlist con l'opt-in: nome di server
+/// valido ([_isServerName]) oppure IP canonico — IPv4 a 4 ottetti
+/// decimali senza zeri leading, IPv6 valido senza zone id né
+/// future-literal. Tutto il resto (forme numeriche ambigue, etichette
+/// invalide) resta rifiutato sempre.
+bool _isAllowedOutsideHost(String host) {
+  if (_isServerName(host)) return true;
+  if (host.contains(':')) {
+    return !host.contains('%') &&
+        !host.contains('[') &&
+        !host.contains(']') &&
+        _parseIpv6Groups(host) != null;
+  }
+  return _parseCanonicalIpv4(host) != null;
 }
 
 /// True se [host] (già normalizzato) è un nome di server risolvibile
@@ -222,14 +267,14 @@ bool isLocalNetworkServerUrl(String url) {
   }
   final host = _normalizeHost(uri.host);
   if (host.endsWith('.ts.net')) return false;
-  final ipv4 = _parseCanonicalIpv4(host);
+  final ipv4 = _parseCanonicalIpv4(host) ?? _mappedIpv4(host);
   if (ipv4 != null && ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) {
-    return false; // CGNAT: rotta VPN, vedi sopra.
+    return false; // CGNAT (anche ::ffff:100.64/10): rotta VPN, vedi sopra.
   }
   return _classifyHost(host) == _HostKind.lan;
 }
 
-/// Hostname https da risolvere via DNS per decidere se punta alla rete
+/// Hostname da risolvere via DNS per decidere se punta alla rete
 /// locale fisica, o null se la risoluzione non serve.
 ///
 /// PERCHÉ esiste: un hostname arbitrario (`nas.casa`, split-DNS) non è
@@ -239,28 +284,42 @@ bool isLocalNetworkServerUrl(String url) {
 /// connessione. Solo il gate del permesso risolve: è un controllo UX
 /// (prompt o messaggio esplicito invece del timeout silenzioso), non
 /// un confine di sicurezza, e la connessione vera resta applicata dal
-/// sistema operativo.
+/// sistema operativo. La risoluzione non autorizza né vieta nulla:
+/// con la restrizione http disattivata un nome pubblico o misto
+/// procede comunque, serve solo a sapere se chiedere il permesso.
 ///
-/// Solo https: per http verso un nome vale [httpServerNameHost], con
-/// regole opposte (fail-closed, opt-in esplicito) perché lì la
-/// risoluzione è un confine di sicurezza, non solo un gate UX.
+/// https: sempre, per gli hostname non classificati. http: solo con
+/// [allowHttpOutsideLocalAllowlist] (restrizione disattivata) e solo
+/// per un nome valido fuori dall'allowlist — con la restrizione
+/// attiva quelle destinazioni sono rifiutate dal gate prima del DNS,
+/// e le forme ambigue restano rifiutate da [cleanServerUrl] senza
+/// mai arrivare alla risoluzione.
 ///
 /// Null anche per host già classificati senza DNS: `localhost`,
 /// letterali IPv4 canonici e IPv6 (locali, pubblici, loopback o CGNAT
 /// che siano), hostname locali validi `.local`/`.home.arpa` (già
-/// [isLocalNetworkServerUrl]) e `.ts.net` (VPN, mai gated). Tutto il
-/// resto va risolto, incluse etichette singole (`nas`) e forme
-/// numeriche ambigue (`3232235521`, `192.168.001.1`) che il resolver
-/// di sistema potrebbe interpretare come indirizzi.
-String? localNetworkResolutionHost(String url) {
+/// [isLocalNetworkServerUrl]) e `.ts.net` (VPN, mai gated). Per https
+/// tutto il resto va risolto, incluse etichette singole (`nas`) e
+/// forme numeriche ambigue (`3232235521`, `192.168.001.1`) che il
+/// resolver di sistema potrebbe interpretare come indirizzi.
+String? localNetworkResolutionHost(
+  String url, {
+  bool allowHttpOutsideLocalAllowlist = false,
+}) {
   final uri = Uri.tryParse(url.trim());
-  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  if (uri == null || uri.host.isEmpty) return null;
+  if (uri.scheme == 'http' && !allowHttpOutsideLocalAllowlist) return null;
+  if (uri.scheme != 'https' && uri.scheme != 'http') return null;
   final host = _normalizeHost(uri.host);
   if (host.isEmpty || host == 'localhost') return null;
   if (host.contains(':')) return null; // Letterale IPv6.
   if (_parseCanonicalIpv4(host) != null) return null;
   if (host.endsWith('.ts.net')) return null;
   if (_isLocalHostname(host)) return null; // .local/.home.arpa validi.
+  if (uri.scheme == 'http' &&
+      (_classifyHost(host) != _HostKind.other || !_isServerName(host))) {
+    return null;
+  }
   return host;
 }
 
@@ -293,38 +352,6 @@ bool isLocalNetworkResolvedAddress(List<int> rawAddress) {
   return first == 0xfc || // fc00::/7 ULA (fc00–fdff)
       first == 0xfd ||
       (first == 0xfe && second >= 0x80 && second <= 0xbf); // fe80::/10
-}
-
-/// True se un indirizzo risolto via DNS è privato/locale ai fini
-/// dell'opt-in http verso nomi di server: come
-/// [isLocalNetworkResolvedAddress] più CGNAT 100.64/10 (rotta VPN,
-/// già ammessa in http per IP numerico) e loopback (127/8, ::1: il
-/// traffico non lascia la macchina). Pubblici, multicast, riservati,
-/// unspecified, documentazione e NAT64 restano fuori: un nome che
-/// risolve anche a uno solo di questi viene rifiutato per intero.
-bool isPrivateResolvedAddress(List<int> rawAddress) {
-  for (final byte in rawAddress) {
-    if (byte < 0 || byte > 255) return false;
-  }
-  if (rawAddress.length == 4) return _isPrivateResolvedIpv4(rawAddress);
-  if (rawAddress.length != 16) return false;
-  final isMapped =
-      rawAddress.sublist(0, 10).every((byte) => byte == 0) &&
-      rawAddress[10] == 0xff &&
-      rawAddress[11] == 0xff;
-  if (isMapped) return _isPrivateResolvedIpv4(rawAddress.sublist(12));
-  final isLoopback =
-      rawAddress.sublist(0, 15).every((byte) => byte == 0) &&
-      rawAddress[15] == 1;
-  return isLoopback || isLocalNetworkResolvedAddress(rawAddress);
-}
-
-bool _isPrivateResolvedIpv4(List<int> octets) {
-  final a = octets[0];
-  final b = octets[1];
-  return a == 127 || // 127/8 loopback
-      (a == 100 && b >= 64 && b <= 127) || // 100.64/10 CGNAT
-      _isLocalResolvedIpv4(octets);
 }
 
 /// Range IPv4 della rete locale fisica, senza CGNAT (vedi
@@ -412,6 +439,12 @@ _HostKind _classifyIpv6(String host) {
   }
   final groups = _parseIpv6Groups(host);
   if (groups == null) return _HostKind.other;
+  // IPv4-mapped ::ffff:a.b.c.d: stessa classificazione dell'IPv4
+  // incorporato (loopback, LAN/CGNAT o pubblico), come per gli
+  // indirizzi risolti. Senza, ::ffff:192.168.1.10 sarebbe "pubblico"
+  // pur puntando alla LAN.
+  final mapped = _mappedIpv4FromGroups(groups);
+  if (mapped != null) return _classifyIpv4(mapped);
   final isLoopback =
       groups.sublist(0, 7).every((group) => group == 0) && groups[7] == 1;
   if (isLoopback) return _HostKind.loopback;
@@ -420,6 +453,22 @@ _HostKind _classifyIpv6(String host) {
       (first >= 0xfc00 && first <= 0xfdff) || // fc00::/7 ULA
       (first >= 0xfe80 && first <= 0xfebf); // fe80::/10 link-local
   return isLan ? _HostKind.lan : _HostKind.other;
+}
+
+/// IPv4 incorporato in un host IPv4-mapped `::ffff:a.b.c.d` (anche in
+/// forma esadecimale `::ffff:c0a8:010a`), o null se [host] non è un
+/// mapped valido senza zone id.
+List<int>? _mappedIpv4(String host) {
+  if (!host.contains(':') || host.contains('%')) return null;
+  final groups = _parseIpv6Groups(host);
+  return groups == null ? null : _mappedIpv4FromGroups(groups);
+}
+
+List<int>? _mappedIpv4FromGroups(List<int> groups) {
+  final isMapped =
+      groups.sublist(0, 5).every((group) => group == 0) && groups[5] == 0xffff;
+  if (!isMapped) return null;
+  return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
 }
 
 /// Espande un IPv6 letterale nei suoi 8 gruppi da 16 bit, o null se la
