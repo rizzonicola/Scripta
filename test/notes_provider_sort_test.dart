@@ -26,6 +26,13 @@ class _FakeDao implements NotesDao {
   }
 
   @override
+  Future<void> updateMetadataOnly(NoteRow row) => upsert(row);
+
+  @override
+  Future<void> updateMetadataOnlyBatch(List<NoteRow> batch) =>
+      upsertBatch(batch);
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }
 

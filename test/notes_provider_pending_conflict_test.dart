@@ -77,6 +77,38 @@ class _FakeNotesDao implements NotesDao {
   }
 
   @override
+  Future<void> updateMetadataOnly(NoteRow row) async {
+    if (upsertDelay > Duration.zero) {
+      await Future<void>.delayed(upsertDelay);
+    }
+    if (failUpserts) throw StateError('disco pieno');
+    final existing = rows[row.id];
+    rows[row.id] = existing != null && existing.content == row.content
+        ? row.copyWith(
+            contentHash: existing.contentHash,
+            contentBytes: existing.contentBytes,
+          )
+        : row;
+  }
+
+  @override
+  Future<void> updateMetadataOnlyBatch(List<NoteRow> batch) async {
+    if (upsertBatchDelay > Duration.zero) {
+      await Future<void>.delayed(upsertBatchDelay);
+    }
+    if (failBatches) throw StateError('disco pieno');
+    for (final row in batch) {
+      final existing = rows[row.id];
+      rows[row.id] = existing != null && existing.content == row.content
+          ? row.copyWith(
+              contentHash: existing.contentHash,
+              contentBytes: existing.contentBytes,
+            )
+          : row;
+    }
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }
 
