@@ -36,8 +36,9 @@ class AttachmentSyncBridge {
   /// [WebDavTransferFailure] con la classificazione per la UI.
   Future<void> Function(
     AttachmentRow row,
-    void Function(int done, int total) onProgress,
-  )?
+    void Function(int done, int total) onProgress, {
+    Future<void> Function()? beforeMove,
+  })?
   webdavUpload;
 
   /// Download streaming di un blob dalla cartella WebDAV nello store,
@@ -114,12 +115,12 @@ final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
     onUploaded: () => bridge.onUploaded?.call(),
     onQuotaExceeded: () => bridge.onQuotaExceeded?.call(),
     isWebDavTransport: () => bridge.isWebDavTransport?.call() ?? false,
-    webdavUpload: (row, onProgress) {
+    webdavUpload: (row, onProgress, {beforeMove}) {
       final upload = bridge.webdavUpload;
       if (upload == null) {
         throw const WebDavTransferFailure(TransferError.network);
       }
-      return upload(row, onProgress);
+      return upload(row, onProgress, beforeMove: beforeMove);
     },
     webdavDownload: (row, onProgress) {
       final download = bridge.webdavDownload;

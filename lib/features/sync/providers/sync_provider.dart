@@ -1705,8 +1705,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
   Future<void> _webDavBlobUpload(
     AttachmentRow row,
-    void Function(int done, int total) onProgress,
-  ) => _webDavBlobTransfer(row, onProgress, upload: true);
+    void Function(int done, int total) onProgress, {
+    Future<void> Function()? beforeMove,
+  }) => _webDavBlobTransfer(
+    row,
+    onProgress,
+    upload: true,
+    beforeMove: beforeMove,
+  );
 
   Future<void> _webDavBlobDownload(
     AttachmentRow row,
@@ -1717,6 +1723,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     AttachmentRow row,
     void Function(int done, int total) onProgress, {
     required bool upload,
+    Future<void> Function()? beforeMove,
   }) async {
     final generation = _sessionGeneration;
     if (_inTransition || _webDavAuthBlocked) {
@@ -1745,7 +1752,32 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         store: _ref.read(attachmentStoreProvider),
       );
       if (upload) {
-        await adapter.upload(row, onProgress: onProgress);
+        await adapter.upload(
+          row,
+          onProgress: onProgress,
+          beforeMove: () async {
+            // Switch durante l'upload: il MOVE non deve atterrare
+            // sulla vecchia identità dopo il cambio sessione.
+            bool sessionGone() =>
+                !_isCurrentSession(generation) ||
+                _inTransition ||
+                _activeWebDavIdentity != _webDavIdentity(credentials) ||
+                !state.isWebDav;
+            if (sessionGone()) {
+              throw const WebDavTransferFailure(
+                TransferError.network,
+                authentication: true,
+              );
+            }
+            await beforeMove?.call();
+            if (sessionGone()) {
+              throw const WebDavTransferFailure(
+                TransferError.network,
+                authentication: true,
+              );
+            }
+          },
+        );
       } else {
         await adapter.download(row, onProgress: onProgress);
       }

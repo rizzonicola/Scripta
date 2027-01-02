@@ -97,10 +97,13 @@ class WebDavTransferFailure implements Exception {
   String toString() => 'WebDavTransferFailure(${error.name})';
 }
 
+/// Trasferimento blob WebDAV. [beforeMove] (solo upload) è l'ultima
+/// verifica prima del MOVE atomico: se lancia, il MOVE non atterra.
 typedef WebDavBlobTransfer = Future<void> Function(
   AttachmentRow row,
-  void Function(int done, int total) onProgress,
-);
+  void Function(int done, int total) onProgress, {
+  Future<void> Function()? beforeMove,
+});
 
 // Segnali interni di controllo del flusso di upload/download.
 abstract class _Signal implements Exception {
@@ -353,23 +356,55 @@ class AttachmentTransferService {
       );
       return;
     }
-    for (final row in pending) {
+    for (final snapshot in pending) {
       if (_disposed || gen != _generation) return;
       // Un solo trasferimento per allegato: se un download dello
       // stesso id è attivo, l'upload aspetta il prossimo pump.
-      if (_jobs.containsKey(row.id)) continue;
+      if (_jobs.containsKey(snapshot.id)) continue;
+      // Rilettura pre-upload: la coda è uno snapshot; se il runner
+      // ha già applicato/caricato una versione nuova (sha diverso o
+      // stato non più pending) questi byte non devono partire.
+      final row = await _dao.getById(snapshot.id);
+      if (row == null ||
+          row.deletedAt != null ||
+          row.sha256 != snapshot.sha256 ||
+          row.uploadState != 1) {
+        continue;
+      }
       final job = _Job(gen);
       _jobs[row.id] = job;
       try {
-        await upload(row, (done, total) {
-          _check(job);
-          _emit(row.id, done, total, TransferDirection.upload);
-        });
+        await upload(
+          row,
+          (done, total) {
+            _check(job);
+            _emit(row.id, done, total, TransferDirection.upload);
+          },
+          beforeMove: () async {
+            // Ultima verifica prima del MOVE: se durante l'upload
+            // il runner ha applicato una versione nuova della riga,
+            // abortire senza far atterrare i byte vecchi.
+            final current = await _dao.getById(row.id);
+            if (current == null ||
+                current.deletedAt != null ||
+                current.sha256 != row.sha256 ||
+                current.uploadState != 1) {
+              throw const _Cancelled();
+            }
+          },
+        );
         _check(job);
-        await _dao.markUploaded(row.id);
+        // Solo se la riga è ancora quella caricata; resta dirty per
+        // pubblicare i metadati (onUploaded -> sync).
+        final marked = await _dao.markUploadedIfCurrent(
+          row.id,
+          sha256: row.sha256,
+        );
         _clearProgress(row.id);
-        _onChanged?.call();
-        _onUploaded?.call();
+        if (marked) {
+          _onChanged?.call();
+          _onUploaded?.call();
+        }
       } on _Cancelled {
         _clearProgress(row.id);
       } on WebDavTransferFailure catch (e) {
@@ -382,8 +417,9 @@ class AttachmentTransferService {
         if (_disposed || gen != _generation) return;
         _emitError(row.id, row.sizeBytes, TransferDirection.upload, e.error);
         if (e.permanent) {
-          await _dao.markRejected(row.id);
-          _onChanged?.call();
+          if (await _dao.markRejectedIfCurrent(row.id, sha256: row.sha256)) {
+            _onChanged?.call();
+          }
         }
         if (e.quota) {
           // Auth/transizione: la sessione sta chiudendo o cambiando
@@ -568,7 +604,9 @@ class AttachmentTransferService {
       } on _GiveUp catch (e) {
         _emitError(row.id, row.sizeBytes, TransferDirection.upload, e.error);
       } on _PermanentFailure {
-        if (gen == _generation) await _dao.markRejected(row.id);
+        if (gen == _generation) {
+          await _dao.markRejectedIfCurrent(row.id, sha256: row.sha256);
+        }
         _emitError(
           row.id,
           row.sizeBytes,
@@ -709,10 +747,15 @@ class AttachmentTransferService {
       }
 
       _check(job);
-      await _dao.markUploaded(row.id);
+      final marked = await _dao.markUploadedIfCurrent(
+        row.id,
+        sha256: row.sha256,
+      );
       _clearProgress(row.id);
-      _onChanged?.call();
-      _onUploaded?.call();
+      if (marked) {
+        _onChanged?.call();
+        _onUploaded?.call();
+      }
     } finally {
       _jobs.remove(row.id);
     }

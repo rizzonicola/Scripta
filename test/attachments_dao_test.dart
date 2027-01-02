@@ -109,6 +109,26 @@ void main() {
     expect((await dao.getPendingUploads()).length, 1);
   });
 
+  test('markUploadedIfCurrent: solo sha+pending, variante pulita', () async {
+    final dao = AttachmentsDao();
+    await dao.insert(_att('a', uploadState: 1));
+    final sha = (await dao.getById('a'))!.sha256;
+    expect(await dao.markUploadedIfCurrent('a', sha256: 'f' * 64), isFalse);
+    expect((await dao.getById('a'))!.uploadState, 1);
+    await dao.markSynced([(await dao.getById('a'))!]);
+    expect(
+      await dao.markUploadedIfCurrent('a', sha256: sha, markDirty: false),
+      isTrue,
+    );
+    expect((await dao.getById('a'))!.uploadState, 0);
+    expect(await dao.dirtyIds(), isNot(contains('a')));
+    expect(await dao.markUploadedIfCurrent('a', sha256: sha), isFalse);
+    await dao.insert(_att('b', uploadState: 1));
+    final shaB = (await dao.getById('b'))!.sha256;
+    expect(await dao.markUploadedIfCurrent('b', sha256: shaB), isTrue);
+    expect(await dao.dirtyIds(), contains('b'));
+  });
+
   test('markSynced non azzera una riga modificata durante il round-trip', () async {
     final dao = AttachmentsDao();
     await dao.insert(_att('a', updatedAt: 1000));

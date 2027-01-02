@@ -109,12 +109,23 @@ class WebDavAttachmentAdapter {
   Future<String?> upload(
     AttachmentRow row, {
     void Function(int bytesDone, int bytesTotal)? onProgress,
+
+    /// Ultima verifica prima del MOVE (dopo l'hash tee): identità
+    /// ancora corrente, destinazione invariata dal piano, riga non
+    /// sostituita. Se lancia, il MOVE non atterra e il temp viene
+    /// rimosso dal client.
+    Future<void> Function()? beforeMove,
   }) {
     final segments = segmentsFor(row);
     return _singleFlight(
       _blobKey(row.id),
       'up|${row.sha256}',
-      () => _uploadVerified(row, segments, onProgress: onProgress),
+      () => _uploadVerified(
+        row,
+        segments,
+        onProgress: onProgress,
+        beforeMove: beforeMove,
+      ),
     );
   }
 
@@ -122,6 +133,7 @@ class WebDavAttachmentAdapter {
     AttachmentRow row,
     List<String> segments, {
     void Function(int bytesDone, int bytesTotal)? onProgress,
+    Future<void> Function()? beforeMove,
   }) async {
     final file = await store.fileFor(row.sha256);
     if (!await store.exists(row.sha256)) {
@@ -171,11 +183,12 @@ class WebDavAttachmentAdapter {
       stream,
       contentLength: length,
       contentType: row.mime,
-      beforeMove: () {
+      beforeMove: () async {
         hashInput.close();
         if (sent != length || digestSink.digest.toString() != row.sha256) {
           throw const WebDavException(WebDavErrorKind.localError);
         }
+        await beforeMove?.call();
       },
     );
   }

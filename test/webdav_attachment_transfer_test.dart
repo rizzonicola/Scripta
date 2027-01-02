@@ -39,6 +39,14 @@ AttachmentRow row(String id, List<int> bytes, int uploadState) => AttachmentRow(
   uploadState: uploadState,
 );
 
+class _StalePendingDao extends AttachmentsDao {
+  _StalePendingDao(this.stale);
+  final AttachmentRow stale;
+
+  @override
+  Future<List<AttachmentRow>> getPendingUploads() async => [stale];
+}
+
 class _ThrowingGetByIdDao extends AttachmentsDao {
   _ThrowingGetByIdDao(this.badId);
   final String badId;
@@ -105,11 +113,11 @@ void main() {
     var uploaded = 0;
     var notified = 0;
     final svc = service(
-      upload: (r, onProgress) async {
+      upload: (r, onProgress, {beforeMove}) async {
         uploaded++;
         onProgress(r.sizeBytes, r.sizeBytes);
       },
-      download: (r, onProgress) async => fail('nessun download atteso'),
+      download: (r, onProgress, {beforeMove}) async => fail('nessun download atteso'),
       onUploaded: () => notified++,
     );
     await svc.pump();
@@ -125,8 +133,8 @@ void main() {
     await dao.insert(placeholder);
     expect(await store.exists(placeholder.sha256), isFalse);
     final svc = service(
-      upload: (r, onProgress) async => fail('nessun upload atteso'),
-      download: (r, onProgress) async {
+      upload: (r, onProgress, {beforeMove}) async => fail('nessun upload atteso'),
+      download: (r, onProgress, {beforeMove}) async {
         await store.ingestStream(
           source: Stream.value(bytes),
           fileName: r.name,
@@ -151,9 +159,9 @@ void main() {
     await dao.insert(row('00000000-0000-4000-8000-000000000009', bytes, 1));
     var quota = 0;
     final svc = service(
-      upload: (r, onProgress) async =>
+      upload: (r, onProgress, {beforeMove}) async =>
           throw const WebDavTransferFailure(TransferError.quota, quota: true),
-      download: (r, onProgress) async {},
+      download: (r, onProgress, {beforeMove}) async {},
       onQuota: () => quota++,
     );
     await svc.pump();
@@ -176,14 +184,14 @@ void main() {
     final gate = Completer<void>();
     var gated = true;
     final svc = service(
-      upload: (r, onProgress) async {
+      upload: (r, onProgress, {beforeMove}) async {
         if (gated) {
           entered.complete();
           await gate.future;
         }
         throw const WebDavTransferFailure(TransferError.quota, quota: true);
       },
-      download: (r, onProgress) async {},
+      download: (r, onProgress, {beforeMove}) async {},
       onQuota: () => quota++,
     );
     final f = svc.pump();
@@ -376,8 +384,8 @@ void main() {
       final svc = service(
         daoOverride: _ThrowingGetByIdDao(rows.first.id),
         policy: AttachmentAutoDownload.always,
-        upload: (r, onProgress) async => fail('nessun upload atteso'),
-        download: (r, onProgress) async {
+        upload: (r, onProgress, {beforeMove}) async => fail('nessun upload atteso'),
+        download: (r, onProgress, {beforeMove}) async {
           downloaded.add(r.id);
           onProgress(r.sizeBytes, r.sizeBytes);
         },
@@ -390,4 +398,46 @@ void main() {
       );
     },
   );
+
+  test('pump: riga sostituita durante upload, beforeMove abortisce e '
+      'markUploaded non tocca la versione nuova', () async {
+    final bytes = pdf();
+    final other = pdf()..[20] = 0x21;
+    const id = '00000000-0000-4000-8000-000000000030';
+    await dao.insert(row(id, bytes, 1));
+    var notified = 0;
+    final svc = service(
+      upload: (r, onProgress, {beforeMove}) async {
+        // Il runner applica una versione nuova mentre la pump
+        // carica la vecchia: il MOVE non deve atterrare.
+        await dao.insert(row(id, other, 0));
+        await beforeMove?.call();
+        fail('beforeMove doveva abortire');
+      },
+      download: (r, onProgress, {beforeMove}) async {},
+      onUploaded: () => notified++,
+    );
+    await svc.pump();
+    expect(notified, 0);
+    final current = (await dao.getAllActive()).single;
+    expect(current.sha256, sha256.convert(other).toString());
+    expect(current.uploadState, 0);
+    expect(svc.progress.value.containsKey(id), isFalse);
+  });
+
+  test('pump: rilettura pre-upload salta righe già applicate', () async {
+    final bytes = pdf();
+    const id = '00000000-0000-4000-8000-000000000031';
+    // Riga già caricata/applicata dal runner (stato 0), ma la coda
+    // snapshot la vede ancora pending.
+    await dao.insert(row(id, bytes, 0));
+    var uploads = 0;
+    final svc = service(
+      daoOverride: _StalePendingDao(row(id, bytes, 1)),
+      upload: (r, onProgress, {beforeMove}) async => uploads++,
+      download: (r, onProgress, {beforeMove}) async {},
+    );
+    await svc.pump();
+    expect(uploads, 0);
+  });
 }

@@ -935,6 +935,318 @@ void main() {
     },
   );
 
+  test('race upload nota: destinazione mutata dopo il piano, MOVE abortito '
+      '412 e replan con copia external', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await a.on(
+      () => NotesDao().upsert(
+        note(2, content: 'locale nuovo', updatedAt: 1800000000000),
+      ),
+    );
+    var mutated = false;
+    server.intercept = (request) {
+      if (!mutated &&
+          request.method == 'PUT' &&
+          request.url.path.contains('/notes/') &&
+          request.url.path.contains('.scripta-tmp-')) {
+        mutated = true;
+        // Edit esterno arrivato DOPO il piano, prima del MOVE.
+        server.seedFile([
+          ...baseSegments,
+          'notes',
+          '${uuid(2)}.md',
+        ], utf8.encode('esterno dopo il piano'));
+      }
+      return null;
+    };
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    server.intercept = null;
+    // Nessuna sovrascrittura: sul server resta l'esterno.
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'esterno dopo il piano',
+    );
+    // Replan: verifica esterna, copia dell'esterno, locale vince.
+    final result = await a.sync(server);
+    expect(result.conflictCopyIds, hasLength(1));
+    await a.on(() async {
+      final contents = (await NotesDao().getActive())
+          .map((n) => n.content)
+          .toSet();
+      expect(contents, containsAll(['locale nuovo', 'esterno dopo il piano']));
+    });
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'locale nuovo',
+    );
+  });
+
+  test('race upload allegato: 412 abortisce il giro (non esclusione su '
+      'piano stantio), replan con copia external', () async {
+    final v1 = pdfBytes(100);
+    final v2 = pdfBytes(200);
+    final external = pdfBytes(300);
+    AttachmentRow att(List<int> bytes, int updatedAt) => AttachmentRow(
+      id: uuid(7),
+      name: 'doc.pdf',
+      folderId: null,
+      kind: 'pdf',
+      mime: 'application/pdf',
+      sizeBytes: bytes.length,
+      sha256: sha256.convert(bytes).toString(),
+      isFavorite: false,
+      isPinned: false,
+      createdAt: 1000,
+      updatedAt: updatedAt,
+      deletedAt: null,
+      uploadState: 1,
+    );
+    await a.on(() async {
+      await a.store.ingestStream(
+        source: Stream.value(v1),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(att(v1, 2000));
+    });
+    await a.sync(server);
+    await a.on(() async {
+      await a.store.ingestStream(
+        source: Stream.value(v2),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(att(v2, 1800000000000));
+    });
+    var mutated = false;
+    server.intercept = (request) {
+      if (!mutated &&
+          request.method == 'PUT' &&
+          request.url.path.contains('/attachments/') &&
+          request.url.path.contains('.scripta-tmp-')) {
+        mutated = true;
+        server.seedFile([
+          ...baseSegments,
+          'attachments',
+          '${uuid(7)}.pdf',
+        ], external);
+      }
+      return null;
+    };
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    server.intercept = null;
+    expect(
+      server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+      external,
+    );
+    final result = await a.sync(server);
+    expect(result.pendingAttachmentIds, isEmpty);
+    await a.on(() async {
+      final shas = (await AttachmentsDao().getAllActive())
+          .map((r) => r.sha256)
+          .toSet();
+      expect(
+        shas,
+        containsAll([
+          sha256.convert(v2).toString(),
+          sha256.convert(external).toString(),
+        ]),
+      );
+    });
+    expect(
+      server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+      v2,
+    );
+  });
+
+  test('switch durante upload nota/allegato: MOVE non atterra', () async {
+    final bytes = pdfBytes(100);
+    await a.on(() async {
+      await NotesDao().upsert(note(2, content: 'v1'));
+      await a.store.ingestStream(
+        source: Stream.value(bytes),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(
+        AttachmentRow(
+          id: uuid(7),
+          name: 'doc.pdf',
+          folderId: null,
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+          uploadState: 1,
+        ),
+      );
+    });
+    await a.sync(server);
+    final v2 = pdfBytes(200);
+    await a.on(() async {
+      await NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000));
+      await a.store.ingestStream(
+        source: Stream.value(v2),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(
+        AttachmentRow(
+          id: uuid(7),
+          name: 'doc.pdf',
+          folderId: null,
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: v2.length,
+          sha256: sha256.convert(v2).toString(),
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1000,
+          updatedAt: 5000,
+          deletedAt: null,
+          uploadState: 1,
+        ),
+      );
+    });
+    var current = true;
+    server.intercept = (request) {
+      // Switch appena parte un upload temporaneo (allegato o nota).
+      if (request.method == 'PUT' &&
+          request.url.path.contains('.scripta-tmp-')) {
+        current = false;
+      }
+      return null;
+    };
+    await expectLater(
+      a.sync(server, isCurrent: () => current),
+      throwsA(isA<WebDavRoundCancelled>()),
+    );
+    server.intercept = null;
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'v1',
+    );
+    expect(
+      server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+      bytes,
+    );
+    expect(
+      server.allPaths.where((path) => path.contains('.scripta-tmp-')),
+      isEmpty,
+    );
+  });
+
+  test('fingerprint da ETag MOVE: listing divergente a pari dimensione '
+      'non viene adottato, giro dopo verifica external', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1!!')));
+    await a.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2!!', updatedAt: 5000)),
+    );
+    var manifestMoved = false;
+    var mutated = false;
+    server.intercept = (request) {
+      if (request.method == 'MOVE' &&
+          (request.headers['destination'] ?? '').endsWith('/manifest.json')) {
+        manifestMoved = true;
+      }
+      if (manifestMoved &&
+          !mutated &&
+          request.method == 'PROPFIND' &&
+          request.url.path.contains('/notes') &&
+            request.headers['depth'] == '1') {
+        mutated = true;
+        // Sostituzione estranea tra MOVE nota e listing
+        // fingerprint: stessa dimensione, byte diversi.
+        server.seedFile([
+          ...baseSegments,
+          'notes',
+          '${uuid(2)}.md',
+        ], utf8.encode('evil'));
+      }
+      return null;
+    };
+    await a.sync(server);
+    server.intercept = null;
+    expect(mutated, isTrue);
+    // Giro dopo: fingerprint base = ETag del MOVE (nostri byte),
+    // quindi la divergenza scatta e l'esterno viene verificato e
+    // applicato, non ignorato come no-op cieco.
+    final result = await a.sync(server);
+    expect(result.noOp, isFalse);
+    await a.on(() async {
+      expect((await NotesDao().getActive()).single.content, 'evil');
+    });
+  });
+
+  test('upload allegato runner: niente giro extra post-upload', () async {
+    final bytes = pdfBytes(100);
+    await a.on(() async {
+      await a.store.ingestStream(
+        source: Stream.value(bytes),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(
+        AttachmentRow(
+          id: uuid(7),
+          name: 'doc.pdf',
+          folderId: null,
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+          uploadState: 1,
+        ),
+      );
+    });
+    await a.sync(server);
+    await a.on(() async {
+      final row = (await AttachmentsDao().getAllActive()).single;
+      expect(row.uploadState, 0);
+      expect(await AttachmentsDao().dirtyIds(), isEmpty);
+    });
+    server.requests.clear();
+    final noop = await a.sync(server);
+    expect(noop.noOp, isTrue);
+    expect(server.requests, hasLength(3));
+  });
+
   test('401: errore tipizzato senza credenziali nel messaggio', () async {
     final bad = FakeWebDavServer(password: 'altra-password');
     bad.seedCollection(baseSegments);

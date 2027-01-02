@@ -428,6 +428,36 @@ class WebDavSyncRunner {
         ?attachmentRemotePath(a.dto.id, a.dto.mime),
     };
 
+    // Guardia anti-race sugli upload: subito prima del MOVE si
+    // ricontrolla la destinazione contro il piano (remoteFiles del
+    // PROPFIND iniziale). Se nel frattempo il file è apparso,
+    // sparito o cambiato (etag/size/mtime), il MOVE non atterra:
+    // 412, giro abortito e ripianificato, mai sovrascrittura di
+    // byte ignoti arrivati dopo il piano. Include _checkCurrent:
+    // uno switch di identità durante l'upload ferma il MOVE.
+    final plannedFiles = {for (final f in remoteFiles) f.path: f};
+    Future<void> guardDestination(String path) async {
+      _checkCurrent();
+      final expected = plannedFiles[path];
+      final stat = await client.stat(pathSegments(path));
+      _checkCurrent();
+      final diverged = expected == null
+          ? stat != null
+          : stat == null ||
+                WebDavRemoteFileFingerprint(
+                  etag: stat.etag,
+                  sizeBytes: stat.size,
+                  mtimeMillis: stat.lastModified?.millisecondsSinceEpoch,
+                ).differsFrom(expected.fingerprint);
+      if (diverged) {
+        throw const WebDavException(
+          WebDavErrorKind.preconditionFailed,
+          statusCode: 412,
+          retryable: true,
+        );
+      }
+    }
+
     final verifiedHashes = <String, String>{};
     final verifiedSizes = <String, int>{};
     final downloadedNoteContent = <String, String>{};
@@ -612,6 +642,11 @@ class WebDavSyncRunner {
 
     // --- Upload allegati: successo parziale ----------------------------
     final uploadedAttachmentIds = <String>{};
+    // ETag del MOVE e dimensione attesa per path: fingerprint
+    // post-upload dai nostri byte, non dal listing (vedi
+    // uploadedFileFingerprint).
+    final uploadedMoveEtags = <String, String?>{};
+    final uploadedSizes = <String, int>{};
     final failedAttachmentIds = <String>{};
     var quotaExceeded = false;
     var quotaSpent = 0;
@@ -641,15 +676,23 @@ class WebDavSyncRunner {
           quotaExceeded = true;
           return;
         }
+        final destPath = attachmentRemotePath(row.id, row.mime);
         try {
-          await _adapter.upload(
+          final moveEtag = await _adapter.upload(
             row,
             onProgress: hooks.onAttachmentProgress == null
                 ? null
                 : (done, total) =>
                       hooks.onAttachmentProgress!(row.id, done, total),
+            beforeMove: destPath == null
+                ? () async => _checkCurrent()
+                : () => guardDestination(destPath),
           );
           uploadedAttachmentIds.add(upload.entityId);
+          if (destPath != null) {
+            uploadedMoveEtags[destPath] = moveEtag;
+            uploadedSizes[destPath] = upload.sizeBytes;
+          }
           quotaSpent += upload.sizeBytes;
           if (remainingQuota != null) {
             remainingQuota = remainingQuota! - upload.sizeBytes;
@@ -658,7 +701,11 @@ class WebDavSyncRunner {
           if (e.kind == WebDavErrorKind.authentication ||
               e.kind == WebDavErrorKind.forbidden ||
               e.kind == WebDavErrorKind.redirect ||
-              e.kind == WebDavErrorKind.tls) {
+              e.kind == WebDavErrorKind.tls ||
+              // 412 = destinazione cambiata dopo il piano: abortire
+              // il giro e ripianificare, mai escludere l'allegato su
+              // un piano stantio e proseguire sovrascrivendo altro.
+              e.kind == WebDavErrorKind.preconditionFailed) {
             rethrow;
           }
           // Per-file: troppo grande/quota/rete => pending, note e
@@ -666,7 +713,10 @@ class WebDavSyncRunner {
           failedAttachmentIds.add(upload.entityId);
           if (e.kind == WebDavErrorKind.quotaExceeded) quotaExceeded = true;
           if (e.kind == WebDavErrorKind.tooLarge) {
-            await _attachmentsDao.markRejected(row.id);
+            await _attachmentsDao.markRejectedIfCurrent(
+              row.id,
+              sha256: row.sha256,
+            );
           }
         }
       });
@@ -709,6 +759,7 @@ class WebDavSyncRunner {
       // con lo snapshot remoto pianificato; resta divergente dalla
       // base e partirà al giro di recupero.
       final currentOrdering = await _localOrdering(state);
+      _checkCurrent();
       if (currentOrdering?.dataHash == orderingLocal?.dataHash) {
         await hooks.applyOrdering?.call(
           currentPlan.orderingDecision.snapshot!.data,
@@ -733,11 +784,15 @@ class WebDavSyncRunner {
       if (sha256Hex(bytes) != upload.sha256) {
         throw const WebDavException(WebDavErrorKind.localError);
       }
-      await client.putBytesAtomically(
-        pathSegments(upload.path ?? webDavNoteRemotePath(upload.entityId)),
+      final destPath = upload.path ?? webDavNoteRemotePath(upload.entityId);
+      final moveEtag = await client.putBytesAtomically(
+        pathSegments(destPath),
         bytes,
         contentType: 'text/markdown; charset=utf-8',
+        beforeMove: () => guardDestination(destPath),
       );
+      uploadedMoveEtags[destPath] = moveEtag;
+      uploadedSizes[destPath] = bytes.length;
     });
     await hooks.faultHook?.call('afterUploads');
 
@@ -834,9 +889,24 @@ class WebDavSyncRunner {
     final fingerprints = <String, WebDavRemoteFileFingerprint>{};
     if (fingerprintPaths.isNotEmpty) {
       final subs = {for (final path in fingerprintPaths) path.split('/').first};
-      for (final file in await _listRemoteFiles(onlySubs: subs)) {
-        if (fingerprintPaths.contains(file.path)) {
-          fingerprints[file.path] = file.fingerprint;
+      final listing = {
+        for (final file in await _listRemoteFiles(onlySubs: subs))
+          if (fingerprintPaths.contains(file.path)) file.path: file,
+      };
+      for (final path in fingerprintPaths) {
+        final expectedSize = uploadedSizes[path];
+        if (expectedSize != null) {
+          // Caricato in questo giro: fingerprint dai nostri byte
+          // (ETag MOVE + dimensione attesa), listing validato per
+          // dimensione. Mai omesso senza ETag MOVE: cecità
+          // permanente della rilevazione esterna.
+          fingerprints[path] = uploadedFileFingerprint(
+            moveEtag: uploadedMoveEtags[path],
+            listing: listing[path],
+            expectedSizeBytes: expectedSize,
+          );
+        } else if (listing[path] != null) {
+          fingerprints[path] = listing[path]!.fingerprint;
         }
       }
     }
@@ -895,12 +965,21 @@ class WebDavSyncRunner {
       );
     });
 
-    // Blob caricati o già remoti: upload_state coerente per la UI/pump.
+    // Blob caricati in questo giro: upload_state coerente per
+    // UI/pump, ma SOLO sulla riga ancora identica a quella caricata
+    // (sha + pending) e senza rimettere dirty: il manifest è già
+    // scritto, un dirty qui forzerebbe un giro extra a vuoto. Se la
+    // riga è cambiata durante il giro resta com'è: la sua versione
+    // nuova non è stata caricata da questi byte.
     for (final id in uploadedAttachmentIds) {
       _checkCurrent();
-      final row = await _attachmentsDao.getById(id);
-      if (row != null && row.uploadState != 0) {
-        await _attachmentsDao.markUploaded(id);
+      final row = local.attachmentsById[id];
+      if (row != null) {
+        await _attachmentsDao.markUploadedIfCurrent(
+          id,
+          sha256: row.sha256,
+          markDirty: false,
+        );
       }
     }
 

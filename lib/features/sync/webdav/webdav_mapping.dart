@@ -501,3 +501,29 @@ String? attachmentRemotePath(String id, String mime) {
 }
 
 List<String> pathSegments(String path) => path.split('/');
+
+/// Fingerprint base di un file appena caricato in questo giro.
+///
+/// L'ETag del MOVE vince sul listing post-upload: se tra MOVE e
+/// listing qualcuno ha sostituito il file, il fingerprint deve
+/// descrivere i NOSTRI byte (ETag del MOVE, dimensione attesa), così
+/// al giro dopo la divergenza scatta e la verifica esterna preserva
+/// la versione estranea invece di adottarla in silenzio. Senza ETag
+/// del MOVE si adotta quello del listing: omettere il fingerprint
+/// lascerebbe la rilevazione esterna cieca in permanenza per quel
+/// file (nessuna base = nessuna divergenza rilevabile a pari
+/// dimensione), mentre adottarlo rileva almeno le modifiche
+/// successive. La dimensione è sempre quella attesa: un listing con
+/// dimensione diversa è un file diverso, e il suo mtime non va
+/// adottato.
+WebDavRemoteFileFingerprint uploadedFileFingerprint({
+  String? moveEtag,
+  WebDavRemoteFile? listing,
+  required int expectedSizeBytes,
+}) => WebDavRemoteFileFingerprint(
+  etag: normalizeETag(moveEtag ?? listing?.etag),
+  sizeBytes: expectedSizeBytes,
+  mtimeMillis: listing != null && listing.sizeBytes == expectedSizeBytes
+      ? listing.mtimeMillis
+      : null,
+);

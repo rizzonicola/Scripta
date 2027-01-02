@@ -285,6 +285,45 @@ class AttachmentsDao {
 
   Future<void> markRejected(String id) => _setUploadState(id, 2);
 
+  /// Come [markUploaded] ma SOLO se la riga è ancora quella caricata:
+  /// stesso sha256 e ancora `upload_state = 1`. Se nel frattempo il
+  /// runner ha applicato una versione nuova (sha diverso o stato già
+  /// 0) o l'utente l'ha sostituita, non si marca nulla: la nuova
+  /// versione non deve risultare caricata dai byte della vecchia.
+  /// [markDirty] vero (pump): la riga resta dirty per pubblicare i
+  /// metadati al prossimo giro. Falso (runner, manifest già scritto):
+  /// dirty invariato, niente giro extra per un upload già registrato.
+  Future<bool> markUploadedIfCurrent(
+    String id, {
+    required String sha256,
+    bool markDirty = true,
+  }) async {
+    final db = await _db;
+    final changed = await db.rawUpdate(
+      'UPDATE attachments SET upload_state = 0'
+      '${markDirty ? ', dirty = 1' : ''} '
+      'WHERE id = ? AND sha256 = ? AND upload_state = 1',
+      [id, sha256],
+    );
+    return changed > 0;
+  }
+
+  /// Come [markRejected] ma solo sulla riga ancora identica a quella
+  /// rifiutata (stesso sha, ancora pending): un rifiuto permanente
+  /// della vecchia versione non deve condannare la nuova.
+  Future<bool> markRejectedIfCurrent(
+    String id, {
+    required String sha256,
+  }) async {
+    final db = await _db;
+    final changed = await db.rawUpdate(
+      'UPDATE attachments SET upload_state = 2, dirty = 1 '
+      'WHERE id = ? AND sha256 = ? AND upload_state = 1',
+      [id, sha256],
+    );
+    return changed > 0;
+  }
+
   /// Torna a "da caricare" (riparazione `blob_missing`, ritenta manuale).
   Future<void> markUploadPending(String id) => _setUploadState(id, 1);
 
