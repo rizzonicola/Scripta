@@ -5,7 +5,7 @@ Fonctionnalités :
 - Modes édition et lecture seule, mode concentration et écriture sans distraction
 - Stockage SQLite local avec recherche hors ligne rapide
 - Dossiers imbriqués, favoris, épinglage et organisation par glisser-déposer
-- Synchronisation optionnelle avec résolution des conflits last-write-wins : votre serveur Scripta auto-hébergé, ou votre cloud WebDAV comme Nextcloud (Beta ; notes stockées en clair dans le dossier cloud)
+- Synchronisation optionnelle avec résolution des conflits last-write-wins : votre serveur Scripta auto-hébergé, ou votre cloud WebDAV comme Nextcloud (notes stockées en clair dans le dossier cloud)
 - Importation et exportation de sauvegardes complètes au format ZIP ou Markdown brut
 - Importation d'un dossier de fichiers Markdown sur Android via le Storage Access Framework
 - Thèmes clair et sombre, plusieurs palettes de couleurs et choix de polices

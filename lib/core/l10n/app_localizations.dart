@@ -870,12 +870,6 @@ abstract class AppLocalizations {
   /// **'WEBDAV'**
   String get transportWebDavChip;
 
-  /// No description provided for @betaChip.
-  ///
-  /// In en, this message translates to:
-  /// **'BETA'**
-  String get betaChip;
-
   /// No description provided for @cloudAddressLabel.
   ///
   /// In en, this message translates to:

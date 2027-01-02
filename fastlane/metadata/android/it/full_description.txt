@@ -5,7 +5,7 @@ Caratteristiche:
 - Modalità modifica e sola lettura, modalità focus e scrittura senza distrazioni
 - Archivio locale SQLite con ricerca offline rapida
 - Cartelle annidate, preferiti, fissaggio delle note e organizzazione tramite trascinamento
-- Sincronizzazione opzionale con risoluzione dei conflitti last-write-wins: il tuo server Scripta self-hosted, oppure il tuo cloud WebDAV come Nextcloud (Beta; note salvate in chiaro nella cartella cloud)
+- Sincronizzazione opzionale con risoluzione dei conflitti last-write-wins: il tuo server Scripta self-hosted, oppure il tuo cloud WebDAV come Nextcloud (note salvate in chiaro nella cartella cloud)
 - Importazione ed esportazione di backup completi in archivi ZIP o Markdown semplice
 - Importazione di una cartella di file Markdown su Android tramite Storage Access Framework
 - Temi chiaro e scuro, diverse palette di colori e scelte di carattere

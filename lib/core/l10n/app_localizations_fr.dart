@@ -426,9 +426,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get transportWebDavChip => 'WEBDAV';
 
   @override
-  String get betaChip => 'BETA';
-
-  @override
   String get cloudAddressLabel => 'Adresse de votre cloud';
 
   @override

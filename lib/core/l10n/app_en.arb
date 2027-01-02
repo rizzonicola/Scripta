@@ -129,7 +129,6 @@
   "transportWebDavDesc": "Nextcloud or another cloud of yours (WebDAV)",
   "transportBackendChip": "SCRIPTA SERVER",
   "transportWebDavChip": "WEBDAV",
-  "betaChip": "BETA",
   "cloudAddressLabel": "Your cloud address",
   "cloudAddressHelper": "Paste your Nextcloud address: we handle the rest.",
   "appPasswordLabel": "App password",

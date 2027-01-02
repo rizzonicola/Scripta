@@ -1177,12 +1177,6 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                                   ? l10n.transportWebDavChip
                                   : l10n.transportBackendChip,
                             ),
-                            if (syncConfig.isWebDav)
-                              _buildTransportChip(
-                                theme,
-                                l10n.betaChip,
-                                beta: true,
-                              ),
                           ],
                         ),
                         const SizedBox(height: 1),
@@ -1416,27 +1410,19 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
-  /// Chip sobria del trasporto attivo (e BETA per WebDAV): sostituisce
-  /// il selettore da connessi. Colori solo da tema.
-  Widget _buildTransportChip(
-    ThemeData theme,
-    String label, {
-    bool beta = false,
-  }) {
+  /// Chip sobria del trasporto attivo: sostituisce il selettore da
+  /// connessi. Colori solo da tema.
+  Widget _buildTransportChip(ThemeData theme, String label) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: beta
-            ? theme.colorScheme.secondaryContainer
-            : theme.colorScheme.primaryContainer,
+        color: theme.colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
         style: theme.textTheme.labelSmall?.copyWith(
-          color: beta
-              ? theme.colorScheme.onSecondaryContainer
-              : theme.colorScheme.onPrimaryContainer,
+          color: theme.colorScheme.onPrimaryContainer,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.6,
         ),

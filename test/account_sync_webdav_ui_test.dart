@@ -533,7 +533,7 @@ void main() {
       // Stato connesso WebDAV: chip, host · cartella, note in chiaro,
       // niente logout-all, niente selettore.
       expect(find.text('WEBDAV'), findsOneWidget);
-      expect(find.text('BETA'), findsOneWidget);
+      expect(find.text('BETA'), findsNothing);
       expect(find.text('cloud.example.com · Scripta'), findsOneWidget);
       expect(
         find.text('Notes are stored unencrypted in your cloud folder'),
@@ -672,7 +672,7 @@ void main() {
     expect(find.byType(TextField), findsNothing);
   });
 
-  testWidgets('connesso WebDAV da stato: chip BETA e host · cartella', (
+  testWidgets('connesso WebDAV da stato: chip e host · cartella', (
     tester,
   ) async {
     await _pumpSection(
@@ -690,7 +690,7 @@ void main() {
     );
 
     expect(find.text('WEBDAV'), findsOneWidget);
-    expect(find.text('BETA'), findsOneWidget);
+    expect(find.text('BETA'), findsNothing);
     expect(find.text('cloud.example.com · Note'), findsOneWidget);
     expect(find.text('Sign out of all devices'), findsNothing);
     // Quota sconosciuta: mai "0 B".

@@ -71,7 +71,7 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 Synchronization is deliberately separate from the local experience: the app never waits for the network. In Settings you choose one of two transports, both pointing at infrastructure you control — Scripta operates no hosted sync service:
 
 - **Scripta server (self-hosted).** Connect to the **notes-server** backend; changes are exchanged asynchronously and resolved with last-write-wins semantics per note. Backend source and Docker setup: [github.com/rizzonicola/Scripta-backend](https://github.com/rizzonicola/Scripta-backend) — free software too, released under **GPLv3**.
-- **WebDAV (Beta).** Sync through your own Nextcloud or another WebDAV cloud, using an app password. Your notes are stored **unencrypted** in a folder in your cloud, readable by whoever operates or can access that cloud.
+- **WebDAV.** Sync through your own Nextcloud or another WebDAV cloud, using an app password. Your notes are stored **unencrypted** in a folder in your cloud, readable by whoever operates or can access that cloud.
 
 - Sync can run on launch, on note switch, on app lifecycle changes or after a configurable period of inactivity.
 - Authentication tokens and the WebDAV app password are kept in the platform's secure storage where available.
