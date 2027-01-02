@@ -395,97 +395,106 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get lanHttpWarningMessage =>
-      'This server is reached over http:// on your local network or VPN: your password, access token and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust.';
+      'This server is reached over http:// on your local network or VPN: your password, access token, notes and attachments travel unencrypted and can be read or changed by anyone on the same network. Only continue on a network you trust.';
 
   @override
   String get lanHttpConfirmAction => 'Connect anyway';
 
   @override
-  String get blockHttpServerNamesTitle =>
-      'Block unencrypted HTTP to server names';
+  String get publicHttpWarningTitle =>
+      'Unencrypted HTTP: this may be the public internet';
 
   @override
-  String get blockHttpServerNamesOnDesc =>
-      'http:// to a server name (for example nas.home) is blocked. Use https:// or a numeric private address. http:// to public addresses is always forbidden.';
+  String get publicHttpWarningMessage =>
+      'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your password, access token, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible.';
 
   @override
-  String get blockHttpServerNamesOffDesc =>
-      'http:// to a server name (for example nas.home) is allowed only if it resolves exclusively to private/local addresses. http:// to public addresses is always forbidden.';
+  String get blockUnencryptedHttpTitle =>
+      'Block unencrypted HTTP to server names and public addresses';
 
   @override
-  String get blockHttpServerNamesOffWarningTitle =>
-      'Protection off: unencrypted HTTP to server names allowed';
+  String get blockUnencryptedHttpOnDesc =>
+      'On: http:// to server names and public addresses is blocked for the Scripta server and WebDAV alike. Only https://, loopback and numeric private local or VPN addresses (and local names such as nas.local) stay allowed; unencrypted local http:// still shows warnings.';
 
   @override
-  String get blockHttpServerNamesOffWarningMessage =>
-      'Credentials and notes can travel unencrypted to a server name such as nas.home. It stays off until you turn it back on; http:// to public addresses remains forbidden.';
+  String get blockUnencryptedHttpOffDesc =>
+      'Off: http:// is also allowed to server names and public addresses on the public internet, for the Scripta server and WebDAV alike. Credentials, notes and attachments can travel in clear text. Turn this back on unless you fully accept that risk.';
 
   @override
-  String get blockHttpServerNamesDisableTitle =>
-      'Allow unencrypted HTTP to server names?';
+  String get blockUnencryptedHttpOffWarningTitle =>
+      'Protection off: unencrypted HTTP to the public internet allowed';
 
   @override
-  String get blockHttpServerNamesDisableIntro =>
-      'If you turn this protection off, Scripta will accept http:// addresses with a server name, for example http://nas.home, when the name resolves exclusively to private/local addresses.';
+  String get blockUnencryptedHttpOffWarningMessage =>
+      'http:// to server names and public addresses is allowed for the Scripta server and WebDAV. Passwords, app passwords, access tokens, notes and attachments can travel in clear text over the internet and be read, copied or changed by anyone on the path, with no guarantee of the server identity. This stays off until you turn it back on.';
 
   @override
-  String get blockHttpServerNamesDisableClearTextTitle =>
-      'Credentials and notes travel unencrypted';
+  String get blockUnencryptedHttpDisableTitle =>
+      'Allow unencrypted HTTP to server names and public addresses?';
 
   @override
-  String get blockHttpServerNamesDisableClearTextMessage =>
-      'Your password or app password, access token and notes travel in clear text and can be read or changed by anyone on the same network.';
+  String get blockUnencryptedHttpDisableIntro =>
+      'If you turn this protection off, Scripta will accept http:// addresses with a server name or a public address — including on the public internet — for both the Scripta server and WebDAV. Read these warnings first: this is a serious security risk.';
 
   @override
-  String get blockHttpServerNamesDisableImpersonationTitle =>
-      'The network can impersonate your server';
+  String get blockUnencryptedHttpDisableClearTextTitle =>
+      'Credentials, notes and attachments travel in clear text over the internet';
 
   @override
-  String get blockHttpServerNamesDisableImpersonationMessage =>
-      'Another device, the router or DNS can answer instead of your real server, collect your credentials and feed Scripta altered data. Unencrypted HTTP has no certificate to verify the server identity.';
+  String get blockUnencryptedHttpDisableClearTextMessage =>
+      'Your password, app password and access token, together with your notes and attachments, travel unencrypted. Anyone on the path — public Wi-Fi, your provider, any network in between — can read them, copy them and change them.';
 
   @override
-  String get blockHttpServerNamesDisablePrivateOnlyMessage =>
-      'Only private/local addresses: if the server name resolves to any public address, the connection is refused. http:// to public addresses remains always forbidden.';
+  String get blockUnencryptedHttpDisableImpersonationTitle =>
+      'No guarantee of the server identity';
 
   @override
-  String get blockHttpServerNamesDisableDnsRaceTitle =>
-      'DNS can change after the check (TOCTOU)';
+  String get blockUnencryptedHttpDisableImpersonationMessage =>
+      'Unencrypted HTTP has no certificate to verify the server. A fake server or a DNS redirect can answer instead of your real server, collect your credentials and feed Scripta altered data.';
 
   @override
-  String get blockHttpServerNamesDisableDnsRaceMessage =>
-      'Scripta checks the resolution before every sync, but the answer can change before the connection, and Scripta cannot guarantee the connection uses the checked answer.';
+  String get blockUnencryptedHttpDisableScopeTitle =>
+      'Applies to both transports, now and in the future';
 
   @override
-  String get blockHttpServerNamesDisableStaysOffMessage =>
-      'The protection stays off until you turn it back on, with warnings visible while it is off. Turning it off again will ask for this confirmation again.';
+  String get blockUnencryptedHttpDisableScopeMessage =>
+      'This applies to every http:// connection, present and future, for the Scripta server and for WebDAV, until you turn the protection back on. Turning it off again will ask for this confirmation again.';
 
   @override
-  String get blockHttpServerNamesDisableAction => 'Turn off the protection';
+  String get blockUnencryptedHttpDisableRedirectTitle =>
+      'A redirect to https:// does not protect you';
 
   @override
-  String get httpServerNameBlockedHintTitle =>
-      'Blocked: http:// to a server name';
+  String get blockUnencryptedHttpDisableRedirectMessage =>
+      'Even if the server then redirects to https://, the first http:// request has already been sent in clear text, credentials included.';
 
   @override
-  String get httpServerNameBlockedHintMessage =>
-      'The “Block unencrypted HTTP to server names” setting is on, so this address will be refused. Use https://, a numeric private address, or turn that setting off in the Security section below.';
+  String get blockUnencryptedHttpDisableAction =>
+      'Turn off and allow public HTTP';
 
   @override
-  String get syncErrorHttpNameBlockedBySetting =>
-      'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+  String get httpBlockedBySettingHintTitle =>
+      'Blocked: http:// to a server name or public address';
 
   @override
-  String get syncErrorHttpNameNotPrivate =>
-      'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.';
+  String get httpBlockedBySettingHintMessage =>
+      'The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials and notes travelling in clear text over the internet.';
 
   @override
-  String get webdav_connect_error_httpNameBlockedBySetting =>
-      'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+  String get connectedHttpBlockedTitle =>
+      'Connection blocked by the “Block unencrypted HTTP to server names and public addresses” setting';
 
   @override
-  String get webdav_connect_error_httpNameNotPrivate =>
-      'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.';
+  String get connectedHttpBlockedMessage =>
+      'This connection uses http:// to a server name or public address, so sync is stopped while that setting is on. Use https://, or turn the setting off in the Security section below only if you accept credentials, notes and attachments travelling in clear text over the internet.';
+
+  @override
+  String get syncErrorHttpBlockedBySetting =>
+      'Connection blocked: http:// to a server name or public address is blocked by the “Block unencrypted HTTP to server names and public addresses” setting. Use https:// or a numeric private local address, or turn that setting off in sync settings.';
+
+  @override
+  String get webdav_connect_error_httpBlockedBySetting =>
+      'Connection blocked: http:// to a server name or public address is blocked by the “Block unencrypted HTTP to server names and public addresses” setting. Use https:// or a numeric private local address, or turn that setting off in sync settings.';
 
   @override
   String get disconnect => 'Disconnect';
@@ -569,7 +578,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdavLanHttpWarningMessage =>
-      'This cloud is reached over http:// on your local network or VPN: your app password and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust, and use a dedicated app password you can revoke.';
+      'This cloud is reached over http:// on your local network or VPN: your app password, notes and attachments travel unencrypted and can be read or changed by anyone on the same network. Only continue on a network you trust, and use a dedicated app password you can revoke.';
+
+  @override
+  String get webdavPublicHttpWarningTitle =>
+      'Unencrypted HTTP: this may be the public internet';
+
+  @override
+  String get webdavPublicHttpWarningMessage =>
+      'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your app password, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible, and use a dedicated app password you can revoke.';
 
   @override
   String get webdavCredentialConfirmTitle => 'Send credentials to this host?';
@@ -630,7 +647,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdavAddressInvalid =>
-      'Enter a valid cloud address, starting with https:// (http:// is allowed only on a local network or VPN).';
+      'Enter a valid cloud address starting with https:// or http://.';
 
   @override
   String get webdavAddressComponentsInvalid =>
@@ -638,7 +655,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdavAddressInsecure =>
-      'http:// is allowed only for localhost or a private local network. Use https:// for this address.';
+      'Insecure cloud address: use https:// for this address. http:// to server names and public addresses is blocked while the “Block unencrypted HTTP to server names and public addresses” setting is on, and ambiguous address forms are refused even when it is off.';
 
   @override
   String get webdavUsernameInvalid =>
@@ -967,7 +984,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncErrorUrlScheme =>
-      'Invalid server URL: use https:// (or http:// on a private local network)';
+      'Invalid server URL: it must start with https:// or http:// and name a server';
 
   @override
   String get syncErrorUrlComponents =>
@@ -975,7 +992,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncErrorUrlInsecure =>
-      'Insecure URL: use https:// (http is allowed only for localhost or a private local network)';
+      'Insecure URL: use https://. http:// to server names and public addresses is blocked while the “Block unencrypted HTTP to server names and public addresses” setting is on, and ambiguous address forms are refused even when it is off.';
 
   @override
   String get syncErrorAuthTimeout => 'Timed out while connecting to the server';

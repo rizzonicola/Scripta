@@ -397,97 +397,106 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get lanHttpWarningMessage =>
-      'Questo server viene raggiunto in http:// sulla rete locale o VPN: password, token di accesso e note viaggiano non cifrati e possono essere letti da chiunque sulla stessa rete. Continua solo su una rete di cui ti fidi.';
+      'Questo server viene raggiunto in http:// sulla rete locale o VPN: password, token di accesso, note e allegati viaggiano non cifrati e possono essere letti o modificati da chiunque sulla stessa rete. Continua solo su una rete di cui ti fidi.';
 
   @override
   String get lanHttpConfirmAction => 'Connetti comunque';
 
   @override
-  String get blockHttpServerNamesTitle =>
-      'Blocca HTTP non cifrato verso nomi di server';
+  String get publicHttpWarningTitle =>
+      'HTTP non cifrato: potrebbe essere internet pubblico';
 
   @override
-  String get blockHttpServerNamesOnDesc =>
-      'http:// verso un nome di server (ad esempio nas.casa) è bloccato. Usa https:// oppure un indirizzo privato numerico. http:// verso indirizzi pubblici è sempre vietato.';
+  String get publicHttpWarningMessage =>
+      'Questo indirizzo è un nome di server o un indirizzo pubblico raggiunto in http://, fuori dall\'elenco della rete locale: potrebbe trovarsi su internet pubblico. Password, token di accesso, note e allegati viaggiano in chiaro e possono essere letti, copiati o modificati da chiunque sul percorso, senza alcuna garanzia sull\'identità del server. Usa https:// quando possibile.';
 
   @override
-  String get blockHttpServerNamesOffDesc =>
-      'http:// verso un nome di server (ad esempio nas.casa) è ammesso solo se risolve esclusivamente a indirizzi privati/locali. http:// verso indirizzi pubblici è sempre vietato.';
+  String get blockUnencryptedHttpTitle =>
+      'Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici';
 
   @override
-  String get blockHttpServerNamesOffWarningTitle =>
-      'Protezione disattivata: HTTP non cifrato verso nomi di server ammesso';
+  String get blockUnencryptedHttpOnDesc =>
+      'Attiva: http:// verso nomi di server e indirizzi pubblici è bloccato, sia per il server Scripta sia per WebDAV. Restano ammessi solo https://, loopback e indirizzi numerici privati locali o VPN (e nomi locali come nas.local); http:// locale non cifrato mostra comunque avvisi.';
 
   @override
-  String get blockHttpServerNamesOffWarningMessage =>
-      'Credenziali e note possono viaggiare non cifrate verso un nome di server come nas.casa. Resta disattivata finché non la riattivi; http:// verso indirizzi pubblici resta vietato.';
+  String get blockUnencryptedHttpOffDesc =>
+      'Disattiva: http:// è ammesso anche verso nomi di server e indirizzi pubblici su internet, sia per il server Scripta sia per WebDAV. Credenziali, note e allegati possono viaggiare in chiaro. Riattivala se non accetti pienamente questo rischio.';
 
   @override
-  String get blockHttpServerNamesDisableTitle =>
-      'Consentire HTTP non cifrato verso nomi di server?';
+  String get blockUnencryptedHttpOffWarningTitle =>
+      'Protezione disattivata: HTTP non cifrato verso internet pubblico ammesso';
 
   @override
-  String get blockHttpServerNamesDisableIntro =>
-      'Se disattivi questa protezione, Scripta accetterà indirizzi http:// con un nome di server, ad esempio http://nas.casa, quando il nome risolve esclusivamente a indirizzi privati/locali.';
+  String get blockUnencryptedHttpOffWarningMessage =>
+      'http:// verso nomi di server e indirizzi pubblici è ammesso per il server Scripta e per WebDAV. Password, password app, token di accesso, note e allegati possono viaggiare in chiaro su internet ed essere letti, copiati o modificati da chiunque sul percorso, senza alcuna garanzia sull\'identità del server. Resta disattivata finché non la riattivi.';
 
   @override
-  String get blockHttpServerNamesDisableClearTextTitle =>
-      'Credenziali e note viaggiano non cifrate';
+  String get blockUnencryptedHttpDisableTitle =>
+      'Consentire HTTP non cifrato verso nomi di server e indirizzi pubblici?';
 
   @override
-  String get blockHttpServerNamesDisableClearTextMessage =>
-      'Password o password app, token di accesso e note viaggiano in chiaro e possono essere letti o modificati da chiunque sulla stessa rete.';
+  String get blockUnencryptedHttpDisableIntro =>
+      'Se disattivi questa protezione, Scripta accetterà indirizzi http:// con un nome di server o un indirizzo pubblico — anche su internet pubblico — sia per il server Scripta sia per WebDAV. Leggi prima questi avvisi: è un rischio di sicurezza grave.';
 
   @override
-  String get blockHttpServerNamesDisableImpersonationTitle =>
-      'La rete può impersonare il tuo server';
+  String get blockUnencryptedHttpDisableClearTextTitle =>
+      'Credenziali, note e allegati viaggiano in chiaro su internet';
 
   @override
-  String get blockHttpServerNamesDisableImpersonationMessage =>
-      'Un altro dispositivo, il router o il DNS possono rispondere al posto del tuo server vero, raccogliere le credenziali e fornire a Scripta dati alterati. HTTP non cifrato non ha un certificato per verificare l\'identità del server.';
+  String get blockUnencryptedHttpDisableClearTextMessage =>
+      'Password, password app e token di accesso, insieme a note e allegati, viaggiano non cifrati. Chiunque sul percorso — Wi-Fi pubblico, il tuo provider, qualsiasi rete intermedia — può leggerli, copiarli e modificarli.';
 
   @override
-  String get blockHttpServerNamesDisablePrivateOnlyMessage =>
-      'Solo indirizzi privati/locali: se il nome di server risolve anche a un indirizzo pubblico, la connessione viene rifiutata. http:// verso indirizzi pubblici resta sempre vietato.';
+  String get blockUnencryptedHttpDisableImpersonationTitle =>
+      'Nessuna garanzia sull\'identità del server';
 
   @override
-  String get blockHttpServerNamesDisableDnsRaceTitle =>
-      'Il DNS può cambiare dopo il controllo (TOCTOU)';
+  String get blockUnencryptedHttpDisableImpersonationMessage =>
+      'HTTP non cifrato non ha un certificato per verificare il server. Un server falso o un reindirizzamento DNS possono rispondere al posto del tuo server vero, raccogliere le credenziali e fornire a Scripta dati alterati.';
 
   @override
-  String get blockHttpServerNamesDisableDnsRaceMessage =>
-      'Scripta controlla la risoluzione prima di ogni sincronizzazione, ma la risposta può cambiare prima della connessione e Scripta non può garantire che la connessione usi la risposta controllata.';
+  String get blockUnencryptedHttpDisableScopeTitle =>
+      'Vale per entrambi i trasporti, ora e in futuro';
 
   @override
-  String get blockHttpServerNamesDisableStaysOffMessage =>
-      'La protezione resta disattivata finché non la riattivi, con avvisi visibili mentre è disattivata. Disattivandola di nuovo verrà chiesta di nuovo questa conferma.';
+  String get blockUnencryptedHttpDisableScopeMessage =>
+      'Vale per ogni connessione http://, presente e futura, per il server Scripta e per WebDAV, finché non riattivi la protezione. Disattivandola di nuovo verrà chiesta di nuovo questa conferma.';
 
   @override
-  String get blockHttpServerNamesDisableAction => 'Disattiva la protezione';
+  String get blockUnencryptedHttpDisableRedirectTitle =>
+      'Un reindirizzamento a https:// non ti protegge';
 
   @override
-  String get httpServerNameBlockedHintTitle =>
-      'Bloccato: http:// verso un nome di server';
+  String get blockUnencryptedHttpDisableRedirectMessage =>
+      'Anche se il server poi reindirizza a https://, la prima richiesta http:// è già stata inviata in chiaro, credenziali incluse.';
 
   @override
-  String get httpServerNameBlockedHintMessage =>
-      'L\'impostazione «Blocca HTTP non cifrato verso nomi di server» è attiva, quindi questo indirizzo verrà rifiutato. Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto.';
+  String get blockUnencryptedHttpDisableAction =>
+      'Disattiva e permetti HTTP pubblico';
 
   @override
-  String get syncErrorHttpNameBlockedBySetting =>
-      'Connessione bloccata: http:// verso un nome di server è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server». Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
+  String get httpBlockedBySettingHintTitle =>
+      'Bloccato: http:// verso un nome di server o un indirizzo pubblico';
 
   @override
-  String get syncErrorHttpNameNotPrivate =>
-      'Connessione bloccata: questo nome di server non risolve esclusivamente a indirizzi privati/locali, quindi http:// non è ammesso. Usa https:// oppure controlla il nome e la rete.';
+  String get httpBlockedBySettingHintMessage =>
+      'L\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, quindi questo indirizzo verrà rifiutato. Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto, solo se accetti che credenziali e note viaggino in chiaro su internet.';
 
   @override
-  String get webdav_connect_error_httpNameBlockedBySetting =>
-      'Connessione bloccata: http:// verso un nome di server è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server». Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
+  String get connectedHttpBlockedTitle =>
+      'Connessione bloccata dall\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici»';
 
   @override
-  String get webdav_connect_error_httpNameNotPrivate =>
-      'Connessione bloccata: questo nome di server non risolve esclusivamente a indirizzi privati/locali, quindi http:// non è ammesso. Usa https:// oppure controlla il nome e la rete.';
+  String get connectedHttpBlockedMessage =>
+      'Questa connessione usa http:// verso un nome di server o un indirizzo pubblico, quindi la sincronizzazione è fermata finché quell\'impostazione è attiva. Usa https://, oppure disattiva l\'impostazione nella sezione Sicurezza qui sotto solo se accetti che credenziali, note e allegati viaggino in chiaro su internet.';
+
+  @override
+  String get syncErrorHttpBlockedBySetting =>
+      'Connessione bloccata: http:// verso un nome di server o un indirizzo pubblico è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici». Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
+
+  @override
+  String get webdav_connect_error_httpBlockedBySetting =>
+      'Connessione bloccata: http:// verso un nome di server o un indirizzo pubblico è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici». Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
 
   @override
   String get disconnect => 'Disconnetti';
@@ -570,7 +579,15 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get webdavLanHttpWarningMessage =>
-      'Questo cloud viene raggiunto in http:// sulla rete locale o VPN: password app e note viaggiano non cifrate e possono essere lette da chiunque sulla stessa rete. Continua solo su una rete fidata e usa una password app dedicata, revocabile in qualsiasi momento.';
+      'Questo cloud viene raggiunto in http:// sulla rete locale o VPN: password app, note e allegati viaggiano non cifrati e possono essere letti o modificati da chiunque sulla stessa rete. Continua solo su una rete fidata e usa una password app dedicata, revocabile in qualsiasi momento.';
+
+  @override
+  String get webdavPublicHttpWarningTitle =>
+      'HTTP non cifrato: potrebbe essere internet pubblico';
+
+  @override
+  String get webdavPublicHttpWarningMessage =>
+      'Questo indirizzo è un nome di server o un indirizzo pubblico raggiunto in http://, fuori dall\'elenco della rete locale: potrebbe trovarsi su internet pubblico. Password app, note e allegati viaggiano in chiaro e possono essere letti, copiati o modificati da chiunque sul percorso, senza alcuna garanzia sull\'identità del server. Usa https:// quando possibile e una password app dedicata, revocabile in qualsiasi momento.';
 
   @override
   String get webdavCredentialConfirmTitle =>
@@ -632,7 +649,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get webdavAddressInvalid =>
-      'Inserisci un indirizzo cloud valido, che inizi con https:// (http:// è ammesso solo su rete locale o VPN).';
+      'Inserisci un indirizzo cloud valido che inizi con https:// o http://.';
 
   @override
   String get webdavAddressComponentsInvalid =>
@@ -640,7 +657,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get webdavAddressInsecure =>
-      'http:// è ammesso solo per localhost o una rete privata locale. Per questo indirizzo usa https://.';
+      'Indirizzo cloud non sicuro: per questo indirizzo usa https://. http:// verso nomi di server e indirizzi pubblici è vietato finché l\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, e le forme di indirizzo ambigue sono rifiutate anche quando è disattiva.';
 
   @override
   String get webdavUsernameInvalid =>
@@ -976,7 +993,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get syncErrorUrlScheme =>
-      'URL del server non valido: usa https:// (oppure http:// su rete privata locale)';
+      'URL del server non valido: deve iniziare con https:// o http:// e indicare un server';
 
   @override
   String get syncErrorUrlComponents =>
@@ -984,7 +1001,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get syncErrorUrlInsecure =>
-      'URL non sicuro: usa https:// (http è ammesso solo per localhost o rete privata locale)';
+      'URL non sicuro: usa https://. http:// verso nomi di server e indirizzi pubblici è vietato finché l\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, e le forme di indirizzo ambigue sono rifiutate anche quando è disattiva.';
 
   @override
   String get syncErrorAuthTimeout =>

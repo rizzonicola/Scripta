@@ -121,11 +121,20 @@ class _TestSyncNotifier extends SyncNotifier {
   void debugSetState(SyncConfig config) => state = config;
 }
 
-const _switchTitleEn = 'Block unencrypted HTTP to server names';
+const _switchTitleEn =
+    'Block unencrypted HTTP to server names and public addresses';
 const _offWarningTitleEn =
-    'Protection off: unencrypted HTTP to server names allowed';
-const _hintTitleEn = 'Blocked: http:// to a server name';
+    'Protection off: unencrypted HTTP to the public internet allowed';
+const _hintTitleEn = 'Blocked: http:// to a server name or public address';
 const _lanWarningTitleEn = 'Unencrypted connection on the local network or VPN';
+const _publicWarningTitleEn =
+    'Unencrypted HTTP: this may be the public internet';
+const _connectedBlockedTitleEn =
+    'Connection blocked by the “Block unencrypted HTTP to server names '
+    'and public addresses” setting';
+const _disableTitleEn =
+    'Allow unencrypted HTTP to server names and public addresses?';
+const _disableActionEn = 'Turn off and allow public HTTP';
 
 Future<ProviderContainer> _pumpSection(
   WidgetTester tester, {
@@ -205,11 +214,9 @@ Future<ProviderContainer> _pumpSection(
 
 /// Lo switch sicurezza è il primo della sezione (prima dei trigger).
 Future<void> _tapSecuritySwitch(WidgetTester tester) async {
-  final tile = find.ancestor(
-    of: find.byType(Switch).first,
-    matching: find.byType(SwitchListTile),
-  );
-  await tester.ensureVisible(tile);
+  // ensureVisible sullo Switch, non sul tile: a textScale alto il
+  // tile è più alto della viewport e lo switch resterebbe fuori.
+  await tester.ensureVisible(find.byType(Switch).first);
   await tester.pump();
   await tester.tap(find.byType(Switch).first);
   await tester.pump();
@@ -244,7 +251,8 @@ void main() {
     // Default attivo, sottotitolo ON, icona shield, niente riquadro
     // rosso; azionabile da disconnesso a differenza dei trigger.
     expect(find.text(_switchTitleEn), findsOneWidget);
-    expect(find.textContaining('is blocked. Use https://'), findsOneWidget);
+    expect(find.textContaining('public addresses is blocked'), findsOneWidget);
+    expect(find.textContaining('numeric private local'), findsOneWidget);
     expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
     expect(find.text(_offWarningTitleEn), findsNothing);
     final tiles = tester
@@ -260,22 +268,49 @@ void main() {
 
     // Dialog ogni volta, switch controllato non ottimistico: finché
     // non si conferma il valore resta attivo.
-    expect(
-      find.text('Allow unencrypted HTTP to server names?'),
-      findsOneWidget,
-    );
+    expect(find.text(_disableTitleEn), findsOneWidget);
     expect(find.byIcon(Icons.warning_amber_rounded), findsWidgets);
+    // Blocchi rossi gravi: chiaro su internet, identità, ambito,
+    // reindirizzamento https.
     expect(
-      find.text('Credentials and notes travel unencrypted'),
+      find.text(
+        'Credentials, notes and attachments travel in clear text over '
+        'the internet',
+      ),
       findsOneWidget,
     );
     expect(
-      find.text('The network can impersonate your server'),
+      find.textContaining('password, app password and access token'),
       findsOneWidget,
     );
-    expect(find.textContaining('Only private/local addresses'), findsOneWidget);
-    expect(find.textContaining('TOCTOU'), findsOneWidget);
-    expect(find.textContaining('stays off until'), findsOneWidget);
+    expect(
+      find.textContaining('read them, copy them and change them'),
+      findsOneWidget,
+    );
+    expect(find.text('No guarantee of the server identity'), findsOneWidget);
+    expect(
+      find.textContaining('fake server or a DNS redirect'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Applies to both transports, now and in the future'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('every http:// connection, present and future'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('A redirect to https:// does not protect you'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('already been sent in clear text'),
+      findsOneWidget,
+    );
+    // Nessun testo falso del vecchio perimetro solo-privati.
+    expect(find.textContaining('always forbidden'), findsNothing);
+    expect(find.textContaining('Only private/local'), findsNothing);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
 
     // Annulla = FilledButton autofocus, conferma = TextButton danger.
@@ -288,7 +323,7 @@ void main() {
     expect(cancel.autofocus, isTrue);
     expect(
       find.ancestor(
-        of: find.text('Turn off the protection'),
+        of: find.text(_disableActionEn),
         matching: find.byType(TextButton),
       ),
       findsOneWidget,
@@ -298,7 +333,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Allow unencrypted HTTP to server names?'), findsNothing);
+    expect(find.text(_disableTitleEn), findsNothing);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(find.text(_offWarningTitleEn), findsNothing);
     final prefs = await SharedPreferences.getInstance();
@@ -312,12 +347,12 @@ void main() {
     final container = await _pumpSection(tester);
 
     await _tapSecuritySwitch(tester);
-    await _confirmDisable(tester, 'Turn off the protection');
+    await _confirmDisable(tester, _disableActionEn);
 
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('scripta_restrict_http_to_local_network'), isFalse);
-    expect(find.textContaining('is allowed only if'), findsOneWidget);
+    expect(find.textContaining('public internet'), findsWidgets);
     expect(find.byIcon(Icons.gpp_bad_outlined), findsWidgets);
     expect(find.text(_offWarningTitleEn), findsOneWidget);
     // Riquadro rosso persistente annunciato (liveRegion).
@@ -326,7 +361,7 @@ void main() {
 
     // Riattivazione: immediata, nessun dialog, nessuno snackbar.
     await _tapSecuritySwitch(tester);
-    expect(find.text('Allow unencrypted HTTP to server names?'), findsNothing);
+    expect(find.text(_disableTitleEn), findsNothing);
     expect(find.byType(SnackBar), findsNothing);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(prefs.getBool('scripta_restrict_http_to_local_network'), isTrue);
@@ -335,19 +370,16 @@ void main() {
 
     // Seconda disattivazione: dialog di nuovo.
     await _tapSecuritySwitch(tester);
-    expect(
-      find.text('Allow unencrypted HTTP to server names?'),
-      findsOneWidget,
-    );
+    expect(find.text(_disableTitleEn), findsOneWidget);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
-    await _confirmDisable(tester, 'Turn off the protection');
+    await _confirmDisable(tester, _disableActionEn);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     expect(find.text(_offWarningTitleEn), findsOneWidget);
   });
 
   testWidgets(
-    'form backend: hint rosso con blocco attivo, avviso ambra a blocco '
-    'spento, conferma LAN prima del login',
+    'form backend: hint rosso con blocco attivo, avviso pubblico rosso '
+    'a blocco spento, conferma rossa prima del login',
     (tester) async {
       final loginRequests = <Uri>[];
       await _pumpSection(tester, loginRequests: loginRequests);
@@ -369,15 +401,19 @@ void main() {
       await tester.pump();
       expect(find.text(_hintTitleEn), findsOneWidget);
 
-      // Spegnendo la protezione l'hint rosso diventa avviso ambra.
+      // Spegnendo la protezione l'hint bloccato diventa avviso
+      // pubblico rosso (nome non classificabile: possibile internet
+      // pubblico), mai il falso avviso LAN ambra.
       await _tapSecuritySwitch(tester);
-      await _confirmDisable(tester, 'Turn off the protection');
+      await _confirmDisable(tester, _disableActionEn);
       await tester.ensureVisible(fields.at(0));
       await tester.pump();
       expect(find.text(_hintTitleEn), findsNothing);
-      expect(find.text(_lanWarningTitleEn), findsOneWidget);
+      expect(find.text(_lanWarningTitleEn), findsNothing);
+      expect(find.text(_publicWarningTitleEn), findsOneWidget);
 
-      // Login: conferma LAN esplicita prima di inviare credenziali.
+      // Login: conferma rossa esplicita prima di inviare credenziali,
+      // Annulla prominente con autofocus.
       final connectButton = find.text('Login / Connect to Server');
       await tester.ensureVisible(connectButton);
       await tester.pump();
@@ -385,6 +421,15 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Connect anyway'), findsOneWidget);
+      // Form + dialog di conferma.
+      expect(find.text(_publicWarningTitleEn), findsNWidgets(2));
+      final cancel = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('Cancel'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(cancel.autofocus, isTrue);
       expect(loginRequests, isEmpty);
       await tester.tap(find.text('Cancel'));
       await tester.pump();
@@ -396,7 +441,7 @@ void main() {
 
   testWidgets(
     'form WebDAV: hint rosso e validazione con blocco attivo; a blocco '
-    'spento avviso ambra e conferma credenziali con avviso LAN',
+    'spento avviso pubblico rosso e conferma credenziali rossa',
     (tester) async {
       await _pumpSection(tester);
       await tester.tap(find.text('WebDAV'));
@@ -417,16 +462,18 @@ void main() {
       await tester.tap(connectButton);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('http:// is allowed only'), findsOneWidget);
+      expect(find.textContaining(_switchTitleEn), findsWidgets);
       expect(find.text('Send credentials to this host?'), findsNothing);
 
-      // Blocco spento: avviso ambra nel form e nel dialog credenziali.
+      // Blocco spento: avviso pubblico rosso nel form e nel dialog
+      // credenziali, mai il falso avviso LAN.
       await _tapSecuritySwitch(tester);
-      await _confirmDisable(tester, 'Turn off the protection');
+      await _confirmDisable(tester, _disableActionEn);
       await tester.ensureVisible(fields.at(0));
       await tester.pump();
       expect(find.text(_hintTitleEn), findsNothing);
-      expect(find.text(_lanWarningTitleEn), findsOneWidget);
+      expect(find.text(_lanWarningTitleEn), findsNothing);
+      expect(find.text(_publicWarningTitleEn), findsOneWidget);
 
       await tester.ensureVisible(connectButton);
       await tester.pump();
@@ -435,7 +482,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Send credentials to this host?'), findsOneWidget);
       // Form + dialog credenziali.
-      expect(find.text(_lanWarningTitleEn), findsNWidgets(2));
+      expect(find.text(_publicWarningTitleEn), findsNWidgets(2));
+      final cancel = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('Cancel'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(cancel.autofocus, isTrue);
       await tester.tap(find.text('Cancel'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -443,8 +497,8 @@ void main() {
     },
   );
 
-  testWidgets('card connesso backend http nome: avviso sempre, anche a blocco '
-      'attivo', (tester) async {
+  testWidgets('card connesso backend http nome a restrizione attiva: '
+      'bloccata dall\'impostazione, non avviso LAN', (tester) async {
     final container = await _pumpSection(
       tester,
       session: const StoredSession(
@@ -458,12 +512,16 @@ void main() {
     expect(container.read(syncProvider).isAuthenticated, isTrue);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(find.text('mario.rossi'), findsOneWidget);
-    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_connectedBlockedTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
     container.dispose();
   });
 
-  testWidgets('card connesso WebDAV http nome: avviso sempre e ricalcolo flag '
-      'nel setter del toggle', (tester) async {
+  testWidgets('card connesso WebDAV http nome: bloccata a restrizione '
+      'attiva, pubblica rossa a spenta, ricalcolo flag nel setter', (
+    tester,
+  ) async {
     // Init da disconnesso (niente checkConnection reale verso
     // nas.home), poi stato connesso iniettato e credenziali
     // popolate per il ricalcolo nel setter.
@@ -489,42 +547,54 @@ void main() {
     );
     await tester.pump();
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
-    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_connectedBlockedTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
 
-    // Flag calcolato male/a blocco attivo: il setter lo ricalcola
+    // Flag calcolato male/a restrizione attiva: il setter lo ricalcola
     // dalla connessione esistente quando il toggle cambia.
     notifier.debugSetState(
       notifier.state.copyWith(webdavIsUnencryptedHttp: false),
     );
     await tester.pump();
-    expect(find.text(_lanWarningTitleEn), findsNothing);
+    expect(find.text(_connectedBlockedTitleEn), findsNothing);
 
     await _tapSecuritySwitch(tester);
-    await _confirmDisable(tester, 'Turn off the protection');
+    await _confirmDisable(tester, _disableActionEn);
     expect(container.read(syncProvider).webdavIsUnencryptedHttp, isTrue);
-    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_publicWarningTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
 
-    // Riattivando il blocco l'avviso sulla connessione resta.
+    // Riattivando la restrizione la card dice bloccata
+    // dall'impostazione, con il titolo esatto dello switch.
     await _tapSecuritySwitch(tester);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     expect(container.read(syncProvider).webdavIsUnencryptedHttp, isTrue);
-    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_connectedBlockedTitleEn), findsOneWidget);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
   });
 
   testWidgets('IT: titolo switch e azione dialog esatti', (tester) async {
     await _pumpSection(tester, locale: const Locale('it'));
     expect(find.text('SICUREZZA'), findsOneWidget);
     expect(
-      find.text('Blocca HTTP non cifrato verso nomi di server'),
+      find.text(
+        'Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici',
+      ),
       findsOneWidget,
     );
-    expect(find.textContaining('nas.casa'), findsWidgets);
+    expect(
+      find.textContaining('indirizzi pubblici è bloccato'),
+      findsOneWidget,
+    );
     await _tapSecuritySwitch(tester);
     expect(
-      find.text('Consentire HTTP non cifrato verso nomi di server?'),
+      find.text(
+        'Consentire HTTP non cifrato verso nomi di server e indirizzi '
+        'pubblici?',
+      ),
       findsOneWidget,
     );
-    expect(find.text('Disattiva la protezione'), findsOneWidget);
+    expect(find.text('Disattiva e permetti HTTP pubblico'), findsOneWidget);
     expect(find.text('Annulla'), findsOneWidget);
     await tester.tap(find.text('Annulla'));
     await tester.pump();
@@ -547,14 +617,17 @@ void main() {
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
     expect(find.text('SÉCURITÉ'), findsOneWidget);
     expect(
-      find.text('Bloquer HTTP non chiffré vers les noms de serveur'),
+      find.text(
+        'Bloquer HTTP non chiffré vers les noms de serveur et les adresses '
+        'publiques',
+      ),
       findsOneWidget,
     );
-    expect(find.textContaining('nas.maison'), findsWidgets);
+    expect(find.textContaining('Internet public'), findsWidgets);
     expect(
       find.text(
-        'Protection désactivée : HTTP non chiffré vers les noms de '
-        'serveur autorisé',
+        'Protection désactivée : HTTP non chiffré vers Internet public '
+        'autorisé',
       ),
       findsOneWidget,
     );
@@ -578,6 +651,10 @@ void main() {
       switchSemantics.label,
       contains('Bloquer HTTP non chiffré vers les noms de serveur'),
     );
+    // La conseguenza dello stato spento è annunciata con lo switch.
+    expect(switchSemantics.label, contains('adresses publiques'));
+    expect(switchSemantics.label, contains('sur Internet'));
+    expect(switchSemantics.label, contains('en clair'));
 
     // Riattiva, poi riapri il dialog a 320dp/1.3: scorrevole,
     // azioni 48dp, nessun overflow.
@@ -585,7 +662,10 @@ void main() {
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     await _tapSecuritySwitch(tester);
     expect(
-      find.text('Autoriser HTTP non chiffré vers les noms de serveur ?'),
+      find.text(
+        'Autoriser HTTP non chiffré vers les noms de serveur et les '
+        'adresses publiques ?',
+      ),
       findsOneWidget,
     );
     expect(
@@ -603,7 +683,7 @@ void main() {
     );
     final confirmSize = tester.getSize(
       find.ancestor(
-        of: find.text('Désactiver la protection'),
+        of: find.text('Désactiver et autoriser HTTP public'),
         matching: find.byType(TextButton),
       ),
     );
@@ -616,5 +696,318 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
     semantics.dispose();
+  });
+
+  test('l10n EN/IT/FR: titolo switch esatto, errori lo nominano, nessun '
+      'testo falso sempre-vietato/solo-privati', () {
+    const titles = {
+      'en': 'Block unencrypted HTTP to server names and public addresses',
+      'it':
+          'Blocca HTTP non cifrato verso nomi di server e indirizzi '
+          'pubblici',
+      'fr':
+          'Bloquer HTTP non chiffré vers les noms de serveur et les '
+          'adresses publiques',
+    };
+    const falseFragments = [
+      'always forbidden',
+      'remains forbidden',
+      'sempre vietato',
+      'resta vietato',
+      'toujours interdit',
+      'reste interdit',
+      'only if it resolves exclusively',
+      'solo se risolve esclusivamente',
+      'ne résout pas uniquement',
+      'does not resolve exclusively',
+      'non risolve esclusivamente',
+      'http:// is allowed only',
+      'http:// è ammesso solo',
+      'http n’est autorisé que',
+      "http n'est autorisé que",
+    ];
+    for (final entry in titles.entries) {
+      final l10n = lookupAppLocalizations(Locale(entry.key));
+      expect(l10n.blockUnencryptedHttpTitle, entry.value);
+      // Ogni errore/hint/bloccato nomina il titolo esatto stessa locale.
+      for (final text in [
+        l10n.httpBlockedBySettingHintMessage,
+        l10n.connectedHttpBlockedTitle,
+        l10n.syncErrorHttpBlockedBySetting,
+        l10n.webdav_connect_error_httpBlockedBySetting,
+        l10n.syncErrorUrlInsecure,
+        l10n.webdavAddressInsecure,
+      ]) {
+        expect(text, contains(entry.value), reason: '${entry.key}: $text');
+      }
+      // Sottotitoli: on blocca nomi+pubblici, off permette internet
+      // pubblico per entrambi i trasporti.
+      expect(l10n.blockUnencryptedHttpOnDesc, contains('WebDAV'));
+      expect(l10n.blockUnencryptedHttpOffDesc, contains('WebDAV'));
+      final all = [
+        l10n.blockUnencryptedHttpOnDesc,
+        l10n.blockUnencryptedHttpOffDesc,
+        l10n.blockUnencryptedHttpOffWarningTitle,
+        l10n.blockUnencryptedHttpOffWarningMessage,
+        l10n.blockUnencryptedHttpDisableTitle,
+        l10n.blockUnencryptedHttpDisableIntro,
+        l10n.blockUnencryptedHttpDisableClearTextTitle,
+        l10n.blockUnencryptedHttpDisableClearTextMessage,
+        l10n.blockUnencryptedHttpDisableImpersonationTitle,
+        l10n.blockUnencryptedHttpDisableImpersonationMessage,
+        l10n.blockUnencryptedHttpDisableScopeTitle,
+        l10n.blockUnencryptedHttpDisableScopeMessage,
+        l10n.blockUnencryptedHttpDisableRedirectTitle,
+        l10n.blockUnencryptedHttpDisableRedirectMessage,
+        l10n.blockUnencryptedHttpDisableAction,
+        l10n.httpBlockedBySettingHintTitle,
+        l10n.httpBlockedBySettingHintMessage,
+        l10n.connectedHttpBlockedTitle,
+        l10n.connectedHttpBlockedMessage,
+        l10n.publicHttpWarningTitle,
+        l10n.publicHttpWarningMessage,
+        l10n.webdavPublicHttpWarningTitle,
+        l10n.webdavPublicHttpWarningMessage,
+        l10n.syncErrorHttpBlockedBySetting,
+        l10n.webdav_connect_error_httpBlockedBySetting,
+        l10n.syncErrorUrlInsecure,
+        l10n.webdavAddressInsecure,
+        l10n.syncErrorUrlScheme,
+        l10n.webdavAddressInvalid,
+      ].join('\n');
+      for (final fragment in falseFragments) {
+        expect(all, isNot(contains(fragment)), reason: entry.key);
+      }
+    }
+    // Azione dialog IT dichiarata per effetto, esatta.
+    expect(
+      lookupAppLocalizations(const Locale('it'))
+          .blockUnencryptedHttpDisableAction,
+      'Disattiva e permetti HTTP pubblico',
+    );
+  });
+
+  testWidgets('matrice form backend a restrizione attiva: LAN ambra, '
+      'nome/IP pubblico bloccato, https/loopback niente', (tester) async {
+    await _pumpSection(tester);
+    final field = find.byType(TextField).first;
+    Future<void> check(String url, String? title) async {
+      await tester.enterText(field, url);
+      await tester.pump();
+      for (final t in [
+        _lanWarningTitleEn,
+        _publicWarningTitleEn,
+        _hintTitleEn,
+      ]) {
+        expect(
+          find.text(t),
+          t == title ? findsOneWidget : findsNothing,
+          reason: '$url -> $t',
+        );
+      }
+    }
+
+    await check('http://192.168.1.10:8080', _lanWarningTitleEn);
+    await check('http://nas.local:8080', _lanWarningTitleEn);
+    await check('http://100.100.1.2:8080', _lanWarningTitleEn);
+    await check('http://8.8.8.8:8080', _hintTitleEn);
+    await check('http://nas.home:8080', _hintTitleEn);
+    await check('http://[2606:4700:4700::1111]:8080', _hintTitleEn);
+    await check('https://8.8.8.8:8443', null);
+    await check('http://127.0.0.1:8080', null);
+    await check('http://localhost:8080', null);
+    // L'hint nomina il titolo esatto dello switch.
+    await tester.enterText(field, 'http://8.8.8.8:8080');
+    await tester.pump();
+    expect(find.textContaining('“$_switchTitleEn”'), findsOneWidget);
+  });
+
+  testWidgets('matrice form backend+WebDAV a restrizione spenta: '
+      'nome/IP pubblico rosso, LAN ambra, https/loopback niente', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'scripta_sync_on_launch': false,
+      'scripta_restrict_http_to_local_network': false,
+    });
+    await _pumpSection(tester);
+    // Riquadro rosso persistente da spento.
+    expect(find.text(_offWarningTitleEn), findsOneWidget);
+    final field = find.byType(TextField).first;
+    Future<void> check(String url, String? title) async {
+      await tester.enterText(field, url);
+      await tester.pump();
+      for (final t in [
+        _lanWarningTitleEn,
+        _publicWarningTitleEn,
+        _hintTitleEn,
+      ]) {
+        expect(
+          find.text(t),
+          t == title ? findsOneWidget : findsNothing,
+          reason: '$url -> $t',
+        );
+      }
+    }
+
+    await check('http://8.8.8.8:8080', _publicWarningTitleEn);
+    await check('http://nas.home:8080', _publicWarningTitleEn);
+    await check('http://[2606:4700:4700::1111]:8080', _publicWarningTitleEn);
+    await check('http://192.168.1.10:8080', _lanWarningTitleEn);
+    await check('https://nas.home:8443', null);
+    await check('http://127.0.0.1:8080', null);
+
+    // Stessa matrice nel form WebDAV, IP pubblico numerico incluso.
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final webDavField = find.byType(TextField).first;
+    await tester.enterText(webDavField, 'http://8.8.8.8/nextcloud');
+    await tester.pump();
+    expect(find.text(_publicWarningTitleEn), findsOneWidget);
+    expect(
+      find.textContaining('app password, notes and attachments'),
+      findsOneWidget,
+    );
+    await tester.enterText(webDavField, 'http://192.168.1.10/nextcloud');
+    await tester.pump();
+    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
+    await tester.enterText(webDavField, 'https://cloud.example.com');
+    await tester.pump();
+    expect(find.text(_lanWarningTitleEn), findsNothing);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
+  });
+
+  testWidgets('matrice form WebDAV a restrizione attiva: IP pubblico '
+      'bloccato, LAN ambra', (tester) async {
+    await _pumpSection(tester);
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, 'http://8.8.8.8/nextcloud');
+    await tester.pump();
+    expect(find.text(_hintTitleEn), findsOneWidget);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
+    await tester.enterText(field, 'http://192.168.1.10/nextcloud');
+    await tester.pump();
+    expect(find.text(_lanWarningTitleEn), findsOneWidget);
+    expect(find.text(_hintTitleEn), findsNothing);
+  });
+
+  testWidgets('card connesso backend IP pubblico a restrizione spenta: '
+      'avviso pubblico rosso', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'scripta_sync_on_launch': false,
+      'scripta_restrict_http_to_local_network': false,
+    });
+    final container = await _pumpSection(
+      tester,
+      session: const StoredSession(
+        token: 'token',
+        refreshToken: 'refresh',
+        serverUrl: 'http://8.8.8.8:8080',
+        username: 'mario.rossi',
+        userId: 'user-1',
+      ),
+    );
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+    expect(find.text(_publicWarningTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
+    expect(find.text(_connectedBlockedTitleEn), findsNothing);
+    // Lascia scadere i retry del checkConnection iniziale.
+    await tester.pump(const Duration(seconds: 10));
+    container.dispose();
+  });
+
+  testWidgets('errore card httpBlockedBySetting nomina il titolo esatto '
+      'dello switch', (tester) async {
+    final container = await _pumpSection(tester);
+    final notifier = container.read(syncProvider.notifier) as _TestSyncNotifier;
+    notifier.debugSetState(
+      const SyncConfig(
+        serverUrl: 'https://sync.example.com',
+        username: 'mario.rossi',
+        isAuthenticated: true,
+        isOnline: true,
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastSyncMessageReason: SyncMessageReason.httpBlockedBySetting,
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.textContaining(
+        'Connection blocked: http:// to a server name or public address '
+        'is blocked by the “$_switchTitleEn” setting',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('riquadro rosso persistente: titolo/testo onSurface, '
+      'niente 12px', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'scripta_sync_on_launch': false,
+      'scripta_restrict_http_to_local_network': false,
+    });
+    await _pumpSection(tester);
+    final title = tester.widget<Text>(find.text(_offWarningTitleEn));
+    final theme = Theme.of(tester.element(find.text(_offWarningTitleEn)));
+    expect(title.style?.color, theme.colorScheme.onSurface);
+    expect(title.style?.fontSize, greaterThanOrEqualTo(14));
+    final message = tester.widget<Text>(
+      find.textContaining('can travel in clear text over the internet'),
+    );
+    expect(message.style?.color, theme.colorScheme.onSurface);
+    expect(message.style?.fontSize, greaterThanOrEqualTo(14));
+  });
+
+  testWidgets('FR 320dp textScale 2.0: switch, riquadro e dialog senza '
+      'overflow, target 48dp, annulla autofocus', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'scripta_sync_on_launch': false,
+      'scripta_restrict_http_to_local_network': false,
+    });
+    final container = await _pumpSection(
+      tester,
+      locale: const Locale('fr'),
+      surfaceSize: const Size(320, 640),
+      textScale: 2,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+    expect(tester.takeException(), isNull);
+
+    // Riattiva (immediata), poi riapri il dialog a 2.0.
+    await _tapSecuritySwitch(tester);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    await _tapSecuritySwitch(tester);
+    expect(
+      find.text(
+        'Autoriser HTTP non chiffré vers les noms de serveur et les '
+        'adresses publiques ?',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    final cancel = find.ancestor(
+      of: find.text('Annuler'),
+      matching: find.byType(FilledButton),
+    );
+    final confirm = find.ancestor(
+      of: find.text('Désactiver et autoriser HTTP public'),
+      matching: find.byType(TextButton),
+    );
+    expect(tester.widget<FilledButton>(cancel).autofocus, isTrue);
+    expect(tester.getSize(cancel).height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(confirm).height, greaterThanOrEqualTo(48));
+    expect(tester.takeException(), isNull);
+
+    await tester.ensureVisible(find.text('Annuler'));
+    await tester.pump();
+    await tester.tap(find.text('Annuler'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
   });
 }

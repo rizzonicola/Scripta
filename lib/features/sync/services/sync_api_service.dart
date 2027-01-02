@@ -203,8 +203,7 @@ class SyncApiService {
   String get connectionErrorHintMessage => _l10n.syncErrorConnectionHint;
   String get localNetworkPermissionMessage =>
       _l10n.syncErrorLocalNetworkPermission;
-  String get httpBlockedBySettingMessage =>
-      _l10n.syncErrorHttpNameBlockedBySetting;
+  String get httpBlockedBySettingMessage => _l10n.syncErrorHttpBlockedBySetting;
 
   /// Messaggio localizzato per un URL rifiutato da [cleanServerUrl].
   String invalidServerUrlMessage(ServerUrlProblem problem) => switch (problem) {

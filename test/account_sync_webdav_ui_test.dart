@@ -475,7 +475,10 @@ void main() {
       find.text('Unencrypted connection on the local network or VPN'),
       findsOneWidget,
     );
-    expect(find.textContaining('app password and notes'), findsOneWidget);
+    expect(
+      find.textContaining('app password, notes and attachments'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -821,7 +824,12 @@ void main() {
 
     expect(find.byType(AlertDialog), findsNothing);
     expect(notifier.connectCalls, 0);
-    expect(find.textContaining('http:// is allowed only'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Block unencrypted HTTP to server names and public addresses',
+      ),
+      findsWidgets,
+    );
     expect(find.textContaining('without slashes'), findsWidgets);
     expect(find.text('Required field'), findsOneWidget);
     // Cartella invalida: sezione riespansa con il suo errore.
@@ -2267,5 +2275,156 @@ void main() {
     await tester.tap(advanced);
     await tester.pump();
     expect(find.text('Folder name'), findsOneWidget);
+  });
+
+  testWidgets('anteprima WebDAV http pubblico: avviso rosso, non LAN', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(restrictHttpToLocalNetwork: false),
+    );
+    // Host IPv6 pubblico nudo (senza parentesi, come da Uri.host):
+    // la classificazione anteprima deve ricostruire l'authority.
+    notifier.previewOverride = const WebDavConnectPreview(
+      host: 'cloud.example.com',
+      folder: 'Scripta',
+      isUnencryptedHttp: true,
+      memoryOnlyCredentials: false,
+      localNoteCount: 2,
+      remoteNoteCount: 3,
+      remoteHasUnknownFiles: false,
+      remoteEmpty: false,
+      vaultMismatch: false,
+      requiresAccountSwitchWipe: false,
+    );
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'http://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    await tester.pump();
+    // Form: avviso pubblico rosso mentre si digita.
+    expect(
+      find.text('Unencrypted HTTP: this may be the public internet'),
+      findsOneWidget,
+    );
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    // Dialog credenziali: stesso avviso rosso (form + dialog).
+    expect(find.text('Send credentials to this host?'), findsOneWidget);
+    expect(
+      find.text('Unencrypted HTTP: this may be the public internet'),
+      findsNWidgets(2),
+    );
+    expect(
+      find.text('Unencrypted connection on the local network or VPN'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Send and check'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // Anteprima: avviso pubblico rosso (form + anteprima).
+    expect(find.text('First sync preview'), findsOneWidget);
+    expect(
+      find.text('Unencrypted HTTP: this may be the public internet'),
+      findsNWidgets(2),
+    );
+    expect(
+      find.text('Unencrypted connection on the local network or VPN'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('anteprima WebDAV http LAN: avviso ambra, non pubblico', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(tester);
+    notifier.previewOverride = const WebDavConnectPreview(
+      host: '192.168.1.10',
+      folder: 'Scripta',
+      isUnencryptedHttp: true,
+      memoryOnlyCredentials: false,
+      localNoteCount: 2,
+      remoteNoteCount: 3,
+      remoteHasUnknownFiles: false,
+      remoteEmpty: false,
+      vaultMismatch: false,
+      requiresAccountSwitchWipe: false,
+    );
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'http://192.168.1.10/nextcloud');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    await tester.pump();
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Send credentials to this host?'), findsOneWidget);
+    await tester.tap(find.text('Send and check'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('First sync preview'), findsOneWidget);
+    expect(
+      find.text('Unencrypted connection on the local network or VPN'),
+      findsNWidgets(2),
+    );
+    expect(
+      find.text('Unencrypted HTTP: this may be the public internet'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('card errore WebDAV httpBlockedBySetting nomina il titolo '
+      'esatto dello switch', (tester) async {
+    await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        isAuthenticated: true,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Scripta',
+        webdavIsUnencryptedHttp: true,
+        quotaKnown: false,
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastSyncMessageReason: SyncMessageReason.httpBlockedBySetting,
+        webdavConnectError: WebDavConnectError.httpBlockedBySetting,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      find.textContaining(
+        'blocked by the “Block unencrypted HTTP to server names and '
+        'public addresses” setting',
+      ),
+      findsWidgets,
+    );
+    // Card connessa a restrizione attiva: bloccata dall'impostazione.
+    expect(
+      find.textContaining(
+        'Connection blocked by the “Block unencrypted HTTP to server '
+        'names and public addresses” setting',
+      ),
+      findsOneWidget,
+    );
   });
 }

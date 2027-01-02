@@ -21,6 +21,13 @@ import 'settings_section_header.dart';
 /// Fasi leggibili del collegamento WebDAV mostrate sulla CTA.
 enum _WebDavPhase { checking, syncing }
 
+/// Matrice avvisi http non cifrato, dalla sola classificazione
+/// dell'host (mai dal DNS): LAN/VPN in allowlist = ambra; nome o
+/// indirizzo fuori allowlist (possibile internet pubblico) = rosso,
+/// oppure bloccato dall'impostazione se la restrizione è attiva.
+/// https e loopback = nessun avviso.
+enum _HttpWarningKind { none, lan, public, blocked }
+
 class AccountSyncSection extends ConsumerStatefulWidget {
   const AccountSyncSection({super.key});
 
@@ -107,7 +114,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
 
   /// Dialog di disattivazione protezione già aperto: niente dialog
   /// sovrapposti da tocchi ripetuti sullo switch controllato.
-  bool _blockHttpDialogOpen = false;
+  bool _disableHttpDialogOpen = false;
 
   @override
   void initState() {
@@ -445,9 +452,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 Expanded(
                   child: Text(
                     l10n.fullResyncConfirmTitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.warningColor,
-                      fontSize: 12,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurface,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
@@ -461,7 +467,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 pending.foldersToDelete,
                 pending.attachmentsToDelete,
               ),
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -557,9 +565,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 Expanded(
                   child: Text(
                     l10n.webdavStateRecoveryTitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.warningColor,
-                      fontSize: 12,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurface,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
@@ -569,7 +576,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             const SizedBox(height: 4),
             Text(
               l10n.webdavStateRecoveryMessage,
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
             ),
             const SizedBox(height: 8),
             FilledButton(
@@ -646,9 +655,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   }
 
   /// Riquadro avviso condiviso: stessa anatomia per avviso LAN
-  /// (ambra), protezione disattivata e hint bloccato (rossi,
-  /// dangerColor). liveRegion: quando compare o cambia lo screen
-  /// reader lo annuncia senza doverlo cercare.
+  /// (ambra), pubblico/bloccato/protezione disattivata (rossi,
+  /// dangerColor). Titolo e testo in onSurface (textPrimary, contrasto
+  /// AA su ogni palette anche sul fondo tinto): la gravità la portano
+  /// icona e bordo colorati, non un testo ambra/rosso a basso
+  /// contrasto, e niente override a 12px. liveRegion: quando compare
+  /// o cambia lo screen reader lo annuncia senza doverlo cercare.
   Widget _buildWarningBox(
     ThemeData theme, {
     required String title,
@@ -663,21 +675,20 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-          border: Border.all(color: color.withValues(alpha: 0.45)),
+          border: Border.all(color: color.withValues(alpha: 0.65)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(icon, size: 16, color: color),
+                Icon(icon, size: 18, color: color),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     title,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: color,
-                      fontSize: 12,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurface,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
@@ -687,7 +698,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             const SizedBox(height: 4),
             Text(
               message,
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
             ),
           ],
         ),
@@ -695,41 +708,97 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
-  /// Avviso persistente per un server http in rete privata locale
-  /// (issue #11): password, token e note viaggiano non cifrati sulla
-  /// LAN. Mai mostrato per https o loopback.
-  Widget _buildLanHttpWarning(
+  /// Classificazione avviso per un URL (anche parziale, mentre si
+  /// digita): fuori allowlist locale = pubblico possibile, o bloccato
+  /// se la restrizione è attiva; in allowlist non-loopback = LAN/VPN;
+  /// https, loopback e testo senza host http = nessuno.
+  _HttpWarningKind _httpWarningKindForUrl(
+    String text, {
+    required bool restrictHttpToLocalNetwork,
+  }) {
+    if (isHttpOutsideLocalAllowlist(text)) {
+      return restrictHttpToLocalNetwork
+          ? _HttpWarningKind.blocked
+          : _HttpWarningKind.public;
+    }
+    if (isUnencryptedHttpServerUrl(text)) return _HttpWarningKind.lan;
+    return _HttpWarningKind.none;
+  }
+
+  /// Come [_httpWarningKindForUrl] ma da host nudo + flag http non
+  /// cifrato tipizzato (card WebDAV connessa, anteprima: l'URL DAV
+  /// intero non arriva in UI). Host ignoto con flag attivo: rosso
+  /// pubblico, mai un falso "rete locale".
+  _HttpWarningKind _httpWarningKindForHost(
+    String? host, {
+    required bool isUnencryptedHttp,
+    required bool restrictHttpToLocalNetwork,
+  }) {
+    if (!isUnencryptedHttp) return _HttpWarningKind.none;
+    if (host == null || host.isEmpty) {
+      return restrictHttpToLocalNetwork
+          ? _HttpWarningKind.blocked
+          : _HttpWarningKind.public;
+    }
+    final authority = host.contains(':') && !host.startsWith('[')
+        ? '[$host]'
+        : host;
+    return _httpWarningKindForUrl(
+      'http://$authority',
+      restrictHttpToLocalNetwork: restrictHttpToLocalNetwork,
+    );
+  }
+
+  /// Riquadro per [kind]: LAN ambra, pubblico rosso "possibile
+  /// internet pubblico", bloccato rosso che nomina lo switch (variante
+  /// [connected] per la card già connessa a restrizione riattivata).
+  Widget? _buildHttpWarning(
     ThemeData theme,
     AppLocalizations l10n, {
+    required _HttpWarningKind kind,
     bool webDav = false,
+    bool connected = false,
   }) {
-    return _buildWarningBox(
-      theme,
-      title: webDav ? l10n.webdavLanHttpWarningTitle : l10n.lanHttpWarningTitle,
-      message: webDav
-          ? l10n.webdavLanHttpWarningMessage
-          : l10n.lanHttpWarningMessage,
-      color: theme.warningColor,
-    );
+    return switch (kind) {
+      _HttpWarningKind.none => null,
+      _HttpWarningKind.lan => _buildWarningBox(
+        theme,
+        title: webDav
+            ? l10n.webdavLanHttpWarningTitle
+            : l10n.lanHttpWarningTitle,
+        message: webDav
+            ? l10n.webdavLanHttpWarningMessage
+            : l10n.lanHttpWarningMessage,
+        color: theme.warningColor,
+      ),
+      _HttpWarningKind.public => _buildWarningBox(
+        theme,
+        title: webDav
+            ? l10n.webdavPublicHttpWarningTitle
+            : l10n.publicHttpWarningTitle,
+        message: webDav
+            ? l10n.webdavPublicHttpWarningMessage
+            : l10n.publicHttpWarningMessage,
+        color: theme.dangerColor,
+        icon: Icons.gpp_bad_outlined,
+      ),
+      _HttpWarningKind.blocked => _buildWarningBox(
+        theme,
+        title: connected
+            ? l10n.connectedHttpBlockedTitle
+            : l10n.httpBlockedBySettingHintTitle,
+        message: connected
+            ? l10n.connectedHttpBlockedMessage
+            : l10n.httpBlockedBySettingHintMessage,
+        color: theme.dangerColor,
+        icon: Icons.gpp_bad_outlined,
+      ),
+    };
   }
 
-  /// Hint preventivo rosso nel form: http verso un nome di server con
-  /// blocco attivo verrà rifiutato; detto mentre si digita, prima di
-  /// compilare credenziali e premere collega.
-  Widget _buildHttpNameBlockedHint(ThemeData theme, AppLocalizations l10n) {
-    return _buildWarningBox(
-      theme,
-      title: l10n.httpServerNameBlockedHintTitle,
-      message: l10n.httpServerNameBlockedHintMessage,
-      color: theme.dangerColor,
-      icon: Icons.gpp_bad_outlined,
-    );
-  }
-
-  /// Avviso sotto il campo URL dei form, secondo il toggle: nome di
-  /// server in http con blocco attivo = hint rosso preventivo; con
-  /// blocco spento (o IP/nome LAN già classificato) = avviso ambra
-  /// non cifrato. https e loopback: nessun avviso.
+  /// Avviso sotto il campo URL dei form, mentre si digita, per
+  /// entrambi i trasporti (incluso IP pubblico numerico): matrice
+  /// [_HttpWarningKind] secondo lo switch sicurezza.
   Widget _buildFormUrlWarning(
     ThemeData theme,
     AppLocalizations l10n, {
@@ -737,54 +806,80 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     required bool restrictHttpToLocalNetwork,
     bool webDav = false,
   }) {
-    final Widget? warning;
-    if (isHttpOutsideLocalAllowlist(text) && restrictHttpToLocalNetwork) {
-      warning = _buildHttpNameBlockedHint(theme, l10n);
-    } else if (isUnencryptedHttpServerUrl(
-      text,
-      allowHttpOutsideLocalAllowlist: !restrictHttpToLocalNetwork,
-    )) {
-      warning = _buildLanHttpWarning(theme, l10n, webDav: webDav);
-    } else {
-      warning = null;
-    }
+    final warning = _buildHttpWarning(
+      theme,
+      l10n,
+      kind: _httpWarningKindForUrl(
+        text,
+        restrictHttpToLocalNetwork: restrictHttpToLocalNetwork,
+      ),
+      webDav: webDav,
+    );
     if (warning == null) return const SizedBox.shrink();
     return Padding(padding: const EdgeInsets.only(top: 12), child: warning);
   }
 
   /// Conferma esplicita prima di inviare credenziali a un server http
-  /// in rete locale: stesso pattern dei dialog di conferma esistenti,
-  /// ma l'azione non è distruttiva e non usa il colore di pericolo.
-  Future<bool> _confirmLanHttpConnection(AppLocalizations l10n) async {
+  /// non cifrato: ambra per LAN/VPN, rossa grave per nome/pubblico
+  /// (possibile internet pubblico) con Annulla prominente e autofocus.
+  Future<bool> _confirmUnencryptedHttpConnection(
+    AppLocalizations l10n, {
+    required bool public,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         icon: Icon(
-          Icons.warning_amber_rounded,
-          color: Theme.of(dialogContext).warningColor,
+          public ? Icons.gpp_bad_outlined : Icons.warning_amber_rounded,
+          color: public
+              ? Theme.of(dialogContext).dangerColor
+              : Theme.of(dialogContext).warningColor,
         ),
-        title: Text(l10n.lanHttpWarningTitle),
-        content: Text(l10n.lanHttpWarningMessage),
-        actions: [
-          TextButton(
-            style: _dialogTextButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            style: _dialogFilledButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.lanHttpConfirmAction),
-          ),
-        ],
+        title: Text(
+          public ? l10n.publicHttpWarningTitle : l10n.lanHttpWarningTitle,
+        ),
+        content: Text(
+          public ? l10n.publicHttpWarningMessage : l10n.lanHttpWarningMessage,
+        ),
+        actions: public
+            ? [
+                FilledButton(
+                  autofocus: true,
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                TextButton(
+                  style: _dialogTextButtonStyle(
+                    foregroundColor: Theme.of(dialogContext).dangerColor,
+                  ),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.lanHttpConfirmAction),
+                ),
+              ]
+            : [
+                TextButton(
+                  style: _dialogTextButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                FilledButton(
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.lanHttpConfirmAction),
+                ),
+              ],
       ),
     );
     return confirmed == true && mounted;
   }
 
-  /// Card SICUREZZA: switch del blocco http verso nomi di server.
-  /// Azionabile anche da disconnessi (serve prima di collegarsi a
-  /// http://nas.casa), a differenza dei trigger di sincronizzazione.
+  /// Card SICUREZZA: switch "Blocca HTTP non cifrato verso nomi di
+  /// server e indirizzi pubblici". Azionabile anche da disconnessi
+  /// (serve prima di collegarsi in http fuori allowlist), a
+  /// differenza dei trigger di sincronizzazione. Sottotitolo =
+  /// conseguenza dello stato corrente, annunciato con lo switch.
   /// Switch controllato, mai ottimistico: spegnerlo apre il dialog di
   /// conferma e il valore cambia solo se l'utente conferma e il
   /// provider persiste; annullare lascia tutto com'era.
@@ -804,22 +899,22 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 blocked ? Icons.shield_outlined : Icons.gpp_bad_outlined,
                 color: blocked ? null : theme.dangerColor,
               ),
-              title: Text(l10n.blockHttpServerNamesTitle),
+              title: Text(l10n.blockUnencryptedHttpTitle),
               subtitle: Text(
                 blocked
-                    ? l10n.blockHttpServerNamesOnDesc
-                    : l10n.blockHttpServerNamesOffDesc,
+                    ? l10n.blockUnencryptedHttpOnDesc
+                    : l10n.blockUnencryptedHttpOffDesc,
               ),
               value: blocked,
-              onChanged: (value) => _onBlockHttpServerNamesChanged(value, l10n),
+              onChanged: (value) => _onBlockUnencryptedHttpChanged(value, l10n),
             ),
             if (!blocked)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: _buildWarningBox(
                   theme,
-                  title: l10n.blockHttpServerNamesOffWarningTitle,
-                  message: l10n.blockHttpServerNamesOffWarningMessage,
+                  title: l10n.blockUnencryptedHttpOffWarningTitle,
+                  message: l10n.blockUnencryptedHttpOffWarningMessage,
                   color: theme.dangerColor,
                   icon: Icons.gpp_bad_outlined,
                 ),
@@ -833,7 +928,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// Riattivazione immediata, senza dialog né snackbar. Disattivazione
   /// solo dopo il dialog rosso, ogni volta: nessuna conferma nel core,
   /// il provider persiste subito il valore confermato qui.
-  Future<void> _onBlockHttpServerNamesChanged(
+  Future<void> _onBlockUnencryptedHttpChanged(
     bool value,
     AppLocalizations l10n,
   ) async {
@@ -842,25 +937,28 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       await notifier.setRestrictHttpToLocalNetwork(true);
       return;
     }
-    if (_blockHttpDialogOpen) return;
-    _blockHttpDialogOpen = true;
+    if (_disableHttpDialogOpen) return;
+    _disableHttpDialogOpen = true;
     try {
-      final confirmed = await _confirmDisableBlockHttpServerNames(l10n);
+      final confirmed = await _confirmDisableBlockUnencryptedHttp(l10n);
       if (confirmed && mounted) {
         await notifier.setRestrictHttpToLocalNetwork(false);
       }
     } finally {
-      _blockHttpDialogOpen = false;
+      _disableHttpDialogOpen = false;
     }
   }
 
-  /// Dialog di disattivazione: effetto nel titolo, blocchi rossi per
-  /// credenziali/note in chiaro, impersonazione da parte della rete e
-  /// TOCTOU DNS; blocco normale per solo-privati/pubblico vietato e
-  /// persistenza dello stato spento con avvisi. Annulla è l'azione
-  /// primaria con autofocus, la conferma è un TextButton danger
-  /// nominato per effetto. Contenuto scorrevole a textScale alto.
-  Future<bool> _confirmDisableBlockHttpServerNames(
+  /// Dialog di disattivazione, a ogni disattivazione: effetto nel
+  /// titolo, blocchi rossi gravi per credenziali/token/password
+  /// app/note/allegati in chiaro su internet, nessuna garanzia di
+  /// identità (server falso/reindirizzamento DNS), ambito entrambi i
+  /// trasporti per ogni http presente/futuro finché resta spento e
+  /// reindirizzamento https che non protegge la richiesta già
+  /// inviata. Annulla è l'azione primaria con autofocus, la conferma
+  /// è un TextButton danger nominato per effetto. Contenuto
+  /// scorrevole a textScale alto.
+  Future<bool> _confirmDisableBlockUnencryptedHttp(
     AppLocalizations l10n,
   ) async {
     final theme = Theme.of(context);
@@ -880,31 +978,32 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           Icons.warning_amber_rounded,
           color: Theme.of(dialogContext).dangerColor,
         ),
-        title: Text(l10n.blockHttpServerNamesDisableTitle),
+        title: Text(l10n.blockUnencryptedHttpDisableTitle),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(l10n.blockHttpServerNamesDisableIntro),
+            Text(l10n.blockUnencryptedHttpDisableIntro),
             const SizedBox(height: 12),
             dangerBlock(
-              l10n.blockHttpServerNamesDisableClearTextTitle,
-              l10n.blockHttpServerNamesDisableClearTextMessage,
+              l10n.blockUnencryptedHttpDisableClearTextTitle,
+              l10n.blockUnencryptedHttpDisableClearTextMessage,
             ),
             const SizedBox(height: 12),
             dangerBlock(
-              l10n.blockHttpServerNamesDisableImpersonationTitle,
-              l10n.blockHttpServerNamesDisableImpersonationMessage,
+              l10n.blockUnencryptedHttpDisableImpersonationTitle,
+              l10n.blockUnencryptedHttpDisableImpersonationMessage,
             ),
-            const SizedBox(height: 12),
-            Text(l10n.blockHttpServerNamesDisablePrivateOnlyMessage),
             const SizedBox(height: 12),
             dangerBlock(
-              l10n.blockHttpServerNamesDisableDnsRaceTitle,
-              l10n.blockHttpServerNamesDisableDnsRaceMessage,
+              l10n.blockUnencryptedHttpDisableScopeTitle,
+              l10n.blockUnencryptedHttpDisableScopeMessage,
             ),
             const SizedBox(height: 12),
-            Text(l10n.blockHttpServerNamesDisableStaysOffMessage),
+            dangerBlock(
+              l10n.blockUnencryptedHttpDisableRedirectTitle,
+              l10n.blockUnencryptedHttpDisableRedirectMessage,
+            ),
           ],
         ),
         actions: [
@@ -919,7 +1018,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               foregroundColor: Theme.of(dialogContext).dangerColor,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.blockHttpServerNamesDisableAction),
+            child: Text(l10n.blockUnencryptedHttpDisableAction),
           ),
         ],
       ),
@@ -1059,7 +1158,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         SyncMessageReason.internalError => l10n.webdav_error_internal,
         SyncMessageReason.disconnectFailed => l10n.webdavDisconnectFailed,
         SyncMessageReason.httpBlockedBySetting =>
-          l10n.syncErrorHttpNameBlockedBySetting,
+          l10n.syncErrorHttpBlockedBySetting,
       };
       return (text: text, kind: kind);
     }
@@ -1157,9 +1256,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             Expanded(
               child: Text(
                 message.text,
+                // Errore/avviso: testo onSurface (AA su ogni palette),
+                // gravità da icona/bordo; niente override a 12px.
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: quiet ? theme.mutedTextColor : color,
-                  fontSize: 12,
+                  color: quiet
+                      ? theme.mutedTextColor
+                      : theme.colorScheme.onSurface,
                   fontWeight: quiet ? null : FontWeight.w500,
                 ),
               ),
@@ -1272,9 +1374,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                           Expanded(
                             child: Text(
                               l10n.quotaExceededTitle,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.warningColor,
-                                fontSize: 12,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurface,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -1287,16 +1388,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         syncConfig.isWebDav
                             ? l10n.webdavQuotaExceededMessage
                             : l10n.quotaExceededMessage,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurface,
                         ),
                       ),
                       if (_quotaLine(l10n, syncConfig) case final line?) ...[
                         const SizedBox(height: 6),
                         Text(
                           line,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurface,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -1446,8 +1547,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                           child: Text(
                             l10n.webdavMemoryOnlyNotice,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.warningColor,
-                              fontSize: 12,
+                              color: theme.colorScheme.onSurface,
                             ),
                           ),
                         ),
@@ -1487,19 +1587,34 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 ],
               ],
               // Avviso persistente anche a connessione già configurata,
-              // sempre: anche con blocco riattivato dopo il
-              // collegamento a un nome di server (allowHttpServerName
-              // qui classifica solo l'avviso, la rete resta gated).
-              // WebDAV: dal flag tipizzato, mai da serverUrl (solo
-              // backend, vuoto sul WebDAV).
-              if (syncConfig.isWebDav
-                  ? syncConfig.webdavIsUnencryptedHttp
-                  : isUnencryptedHttpServerUrl(
-                      syncConfig.serverUrl,
-                      allowHttpOutsideLocalAllowlist: true,
-                    )) ...[
+              // sempre, secondo la matrice: LAN ambra, nome/pubblico
+              // rosso, e a restrizione riattivata dopo il collegamento
+              // "bloccata dall'impostazione" (la rete resta gated dal
+              // core, qui si classifica solo l'avviso). WebDAV: dal
+              // flag tipizzato + host, mai da serverUrl (solo backend,
+              // vuoto sul WebDAV).
+              if (_buildHttpWarning(
+                    theme,
+                    l10n,
+                    kind: syncConfig.isWebDav
+                        ? _httpWarningKindForHost(
+                            syncConfig.webdavHost,
+                            isUnencryptedHttp:
+                                syncConfig.webdavIsUnencryptedHttp,
+                            restrictHttpToLocalNetwork:
+                                syncConfig.restrictHttpToLocalNetwork,
+                          )
+                        : _httpWarningKindForUrl(
+                            syncConfig.serverUrl,
+                            restrictHttpToLocalNetwork:
+                                syncConfig.restrictHttpToLocalNetwork,
+                          ),
+                    webDav: syncConfig.isWebDav,
+                    connected: true,
+                  )
+                  case final connectedWarning?) ...[
                 const SizedBox(height: 12),
-                _buildLanHttpWarning(theme, l10n, webDav: syncConfig.isWebDav),
+                connectedWarning,
               ],
               const SizedBox(height: 12),
               const Divider(height: 1),
@@ -1787,9 +1902,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             prefixIcon: const Icon(Icons.cloud_outlined, size: 20),
           ),
         ),
-        // Avviso in tempo reale mentre si digita, secondo il toggle
-        // sicurezza: hint rosso se nome http bloccato, ambra se
-        // ammesso/non cifrato.
+        // Avviso in tempo reale mentre si digita, secondo lo switch
+        // sicurezza: bloccato/pubblico rosso, LAN ambra.
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: _webDavUrlController,
           builder: (context, value, child) => _buildFormUrlWarning(
@@ -1993,7 +2107,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     WebDavConnectError.remoteStateRegressed =>
       l10n.webdav_connect_error_remoteStateRegressed,
     WebDavConnectError.httpBlockedBySetting =>
-      l10n.webdav_connect_error_httpNameBlockedBySetting,
+      l10n.webdav_connect_error_httpBlockedBySetting,
   };
 
   String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {
@@ -2041,24 +2155,36 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   }
 
   /// Conferma prima che le credenziali lascino il dispositivo: host di
-  /// destinazione, cartella e scope della password app. Con avviso LAN
-  /// dedicato se l'host è http in rete locale.
+  /// destinazione, cartella e scope della password app. Con avviso
+  /// http secondo la matrice: LAN ambra, nome/pubblico rosso grave
+  /// con Annulla prominente e autofocus.
   Future<bool> _confirmWebDavCredentials(
     AppLocalizations l10n, {
     required String host,
     required String folder,
-    required bool lanHttp,
+    required _HttpWarningKind warningKind,
   }) async {
     final theme = Theme.of(context);
+    final public =
+        warningKind == _HttpWarningKind.public ||
+        warningKind == _HttpWarningKind.blocked;
+    final warning = _buildHttpWarning(
+      theme,
+      l10n,
+      kind: warningKind,
+      webDav: true,
+    );
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        icon: lanHttp
-            ? Icon(
-                Icons.warning_amber_rounded,
-                color: Theme.of(dialogContext).warningColor,
-              )
-            : const Icon(Icons.cloud_outlined),
+        icon: warningKind == _HttpWarningKind.none
+            ? const Icon(Icons.cloud_outlined)
+            : Icon(
+                public ? Icons.gpp_bad_outlined : Icons.warning_amber_rounded,
+                color: public
+                    ? Theme.of(dialogContext).dangerColor
+                    : Theme.of(dialogContext).warningColor,
+              ),
         title: Text(l10n.webdavCredentialConfirmTitle),
         content: SingleChildScrollView(
           child: Column(
@@ -2066,25 +2192,38 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(l10n.webdavCredentialConfirmMessage(host, folder)),
-              if (lanHttp) ...[
-                const SizedBox(height: 12),
-                _buildLanHttpWarning(theme, l10n, webDav: true),
-              ],
+              if (warning != null) ...[const SizedBox(height: 12), warning],
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            style: _dialogTextButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            style: _dialogFilledButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.webdavSendCredentialsAction),
-          ),
-        ],
+        actions: public
+            ? [
+                FilledButton(
+                  autofocus: true,
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                TextButton(
+                  style: _dialogTextButtonStyle(
+                    foregroundColor: Theme.of(dialogContext).dangerColor,
+                  ),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.webdavSendCredentialsAction),
+                ),
+              ]
+            : [
+                TextButton(
+                  style: _dialogTextButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                FilledButton(
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.webdavSendCredentialsAction),
+                ),
+              ],
       ),
     );
     return confirmed == true && mounted;
@@ -2093,6 +2232,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// Anteprima primo sync con conteggi: conferma obbligatoria prima di
   /// toccare i dati. Include avvisi LAN, file estranei, libreria
   /// diversa, cambio account e credenziali solo in memoria.
+  /// Avviso http secondo la matrice LAN ambra / pubblico rosso.
   Future<bool> _confirmWebDavPreview(
     AppLocalizations l10n,
     WebDavConnectPreview preview,
@@ -2123,8 +2263,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           Expanded(
             child: Text(
               text,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.warningColor,
+              // Testo onSurface (AA), gravità dall'icona ambra.
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
               ),
             ),
           ),
@@ -2206,9 +2347,21 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 warningLine(l10n.webdavPreviewAccountSwitch),
               if (preview.memoryOnlyCredentials)
                 warningLine(l10n.webdavPreviewMemoryOnly),
-              if (preview.isUnencryptedHttp) ...[
+              // Matrice http: LAN ambra, nome/pubblico rosso (qui la
+              // restrizione è spenta o l'anteprima non esisterebbe).
+              if (_buildHttpWarning(
+                    theme,
+                    l10n,
+                    kind: _httpWarningKindForHost(
+                      preview.host,
+                      isUnencryptedHttp: preview.isUnencryptedHttp,
+                      restrictHttpToLocalNetwork: false,
+                    ),
+                    webDav: true,
+                  )
+                  case final previewWarning?) ...[
                 const SizedBox(height: 12),
-                _buildLanHttpWarning(theme, l10n, webDav: true),
+                previewWarning,
               ],
             ],
           ),
@@ -2370,9 +2523,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       // cartella effettiva (dal path DAV preciso, se presente).
       host: _originForDisplay(url),
       folder: _effectiveFolderForDisplay(url, folder),
-      lanHttp: isUnencryptedHttpServerUrl(
+      warningKind: _httpWarningKindForUrl(
         url,
-        allowHttpOutsideLocalAllowlist: !ref
+        restrictHttpToLocalNetwork: ref
             .read(syncProvider)
             .restrictHttpToLocalNetwork,
       ),
@@ -2608,25 +2761,32 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       return;
     }
 
-    // http in rete locale: conferma esplicita prima di inviare le
-    // credenziali in chiaro. Solo se l'URL è altrimenti valido,
-    // così un URL sbagliato mostra subito il suo errore.
-    var lanHttp = false;
-    final allowHttpOutsideLocalAllowlist = !ref
+    // http non cifrato: conferma esplicita prima di inviare le
+    // credenziali in chiaro, ambra LAN o rossa nome/pubblico secondo
+    // la matrice. Solo se l'URL è altrimenti valido, così un URL
+    // sbagliato (o bloccato dall'impostazione) mostra subito il suo
+    // errore dal provider.
+    var warningKind = _HttpWarningKind.none;
+    final restrictHttpToLocalNetwork = ref
         .read(syncProvider)
         .restrictHttpToLocalNetwork;
     try {
-      lanHttp = isUnencryptedHttpServerUrl(
+      warningKind = _httpWarningKindForUrl(
         cleanServerUrl(
           serverUrl,
-          allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+          allowHttpOutsideLocalAllowlist: !restrictHttpToLocalNetwork,
         ),
-        allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
+        restrictHttpToLocalNetwork: restrictHttpToLocalNetwork,
       );
     } on ServerUrlException {
-      lanHttp = false;
+      warningKind = _HttpWarningKind.none;
     }
-    if (lanHttp && !await _confirmLanHttpConnection(l10n)) {
+    if ((warningKind == _HttpWarningKind.lan ||
+            warningKind == _HttpWarningKind.public) &&
+        !await _confirmUnencryptedHttpConnection(
+          l10n,
+          public: warningKind == _HttpWarningKind.public,
+        )) {
       return;
     }
     if (!context.mounted || _backendBusy) return;
@@ -2717,9 +2877,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             prefixIcon: const Icon(Icons.dns_outlined, size: 20),
           ),
         ),
-        // Avviso in tempo reale mentre si digita l'URL, secondo il
-        // toggle sicurezza: hint rosso se nome http bloccato, ambra
-        // se ammesso/non cifrato; mai per https o loopback.
+        // Avviso in tempo reale mentre si digita l'URL, secondo lo
+        // switch sicurezza: bloccato/pubblico rosso, LAN ambra; mai
+        // per https o loopback.
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: _serverUrlController,
           builder: (context, value, child) => _buildFormUrlWarning(
@@ -2824,27 +2984,36 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     // Indicatore essenziale: il colore vive nel puntino, il testo resta
     // un'informazione secondaria. Niente pillola con bordo, tinta e testo
     // colorato tutti insieme.
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(color: badgeColor, shape: BoxShape.circle),
+    final text = Semantics(
+      liveRegion: true,
+      child: Text(
+        statusText,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: (isOnline || !isConnected) && !isSyncing
+              ? theme.mutedTextColor
+              : badgeColor,
         ),
-        const SizedBox(width: 7),
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            statusText,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: (isOnline || !isConnected) && !isSyncing
-                  ? theme.mutedTextColor
-                  : badgeColor,
+      ),
+    );
+    // A 320dp/textScale alto il testo va a capo invece di traboccare
+    // (FR "Non connecté" a 2.0): Flexible solo con larghezza finita,
+    // nella riga larga il badge resta a misura naturale.
+    return LayoutBuilder(
+      builder: (context, constraints) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: badgeColor,
+              shape: BoxShape.circle,
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 7),
+          if (constraints.maxWidth.isFinite) Flexible(child: text) else text,
+        ],
+      ),
     );
   }
 
