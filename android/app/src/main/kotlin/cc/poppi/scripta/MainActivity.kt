@@ -1,7 +1,9 @@
 package cc.poppi.scripta
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.core.view.WindowCompat
@@ -21,6 +23,10 @@ class MainActivity : FlutterActivity() {
     private val pendingExternalOpenPaths = mutableListOf<String>()
     private var externalOpenChannel: MethodChannel? = null
     private var dartIsReady = false
+
+    // Risultati MethodChannel in attesa del prompt ACCESS_LOCAL_NETWORK:
+    // più chiamate Dart concorrenti condividono un solo prompt di sistema.
+    private val pendingLocalNetworkResults = mutableListOf<MethodChannel.Result>()
 
     // Intent in coda/in copia (R-03): l'executor seriale senza tetto
     // accodava lavoro illimitato da intent ripetuti. Oltre il tetto il
@@ -52,6 +58,25 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         receiveExternalOpen(intent)
+    }
+
+    private fun hasLocalNetworkPermission(): Boolean =
+        Build.VERSION.SDK_INT < 37 ||
+            checkSelfPermission(ACCESS_LOCAL_NETWORK) ==
+                PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != LOCAL_NETWORK_REQUEST_CODE) return
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val results = pendingLocalNetworkResults.toList()
+        pendingLocalNetworkResults.clear()
+        results.forEach { it.success(granted) }
     }
 
     override fun onDestroy() {
@@ -88,6 +113,35 @@ class MainActivity : FlutterActivity() {
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
             result.success(null)
+        }
+
+        // Permesso di rete locale (Android 17, targetSdk 37): senza,
+        // la Local Network Protection lascia in timeout ogni
+        // connessione verso la LAN. checkPermission non mostra UI;
+        // requestPermission mostra il prompt di sistema. Sotto API 37
+        // l'accesso locale è implicito in INTERNET: sempre concesso.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "io.github.scripta/local_network",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkPermission" -> result.success(hasLocalNetworkPermission())
+                "requestPermission" -> {
+                    if (hasLocalNetworkPermission()) {
+                        result.success(true)
+                    } else {
+                        val first = pendingLocalNetworkResults.isEmpty()
+                        pendingLocalNetworkResults.add(result)
+                        if (first) {
+                            requestPermissions(
+                                arrayOf(ACCESS_LOCAL_NETWORK),
+                                LOCAL_NETWORK_REQUEST_CODE,
+                            )
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
         }
 
         externalOpenChannel = MethodChannel(
@@ -343,6 +397,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private companion object {
+        // Stringa letterale, non Manifest.permission: il permesso esiste
+        // solo da API 37 e il nome deve restare valido anche compilando
+        // o girando su versioni precedenti.
+        const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        const val LOCAL_NETWORK_REQUEST_CODE = 4101
+
         const val EXTERNAL_OPEN_DIR = "external_open"
 
         // Limite di sicurezza per una richiesta "Apri con": vale per il

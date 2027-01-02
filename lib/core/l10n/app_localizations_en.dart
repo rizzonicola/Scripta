@@ -735,6 +735,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Connection cancelled: local data kept.';
 
   @override
+  String get webdav_connect_error_localNetworkPermissionDenied =>
+      'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a WebDAV server on your LAN.';
+
+  @override
   String get logoutAllDevices => 'Sign out of all devices';
 
   @override
@@ -819,6 +823,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get syncErrorConnectionHint =>
       'Unable to connect to the server. Check your connection and try again.';
+
+  @override
+  String get syncErrorLocalNetworkPermission =>
+      'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a server on your LAN.';
 
   @override
   String get syncErrorInvalidResponse =>

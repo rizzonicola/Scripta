@@ -1362,6 +1362,12 @@ abstract class AppLocalizations {
   /// **'Connection cancelled: local data kept.'**
   String get webdav_connect_error_accountSwitchConfirmationRequired;
 
+  /// No description provided for @webdav_connect_error_localNetworkPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a WebDAV server on your LAN.'**
+  String get webdav_connect_error_localNetworkPermissionDenied;
+
   /// No description provided for @logoutAllDevices.
   ///
   /// In en, this message translates to:
@@ -1510,6 +1516,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to connect to the server. Check your connection and try again.'**
   String get syncErrorConnectionHint;
+
+  /// No description provided for @syncErrorLocalNetworkPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a server on your LAN.'**
+  String get syncErrorLocalNetworkPermission;
 
   /// No description provided for @syncErrorInvalidResponse.
   ///

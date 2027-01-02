@@ -1569,6 +1569,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       l10n.webdav_connect_error_confirmationRequired,
     WebDavConnectError.accountSwitchConfirmationRequired =>
       l10n.webdav_connect_error_accountSwitchConfirmationRequired,
+    WebDavConnectError.localNetworkPermissionDenied =>
+      l10n.webdav_connect_error_localNetworkPermissionDenied,
   };
 
   String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {

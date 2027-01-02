@@ -742,6 +742,10 @@ class AppLocalizationsIt extends AppLocalizations {
       'Collegamento annullato: dati locali conservati.';
 
   @override
+  String get webdav_connect_error_localNetworkPermissionDenied =>
+      'Accesso alla rete locale negato. Consenti a Scripta di accedere ai dispositivi sulla rete locale (Impostazioni, App, Scripta, Autorizzazioni, Dispositivi nelle vicinanze) per raggiungere un server WebDAV in LAN.';
+
+  @override
   String get logoutAllDevices => 'Esci da tutti i dispositivi';
 
   @override
@@ -826,6 +830,10 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String get syncErrorConnectionHint =>
       'Impossibile connettersi al server. Controlla la connessione e riprova.';
+
+  @override
+  String get syncErrorLocalNetworkPermission =>
+      'Accesso alla rete locale negato. Consenti a Scripta di accedere ai dispositivi sulla rete locale (Impostazioni, App, Scripta, Autorizzazioni, Dispositivi nelle vicinanze) per raggiungere un server in LAN.';
 
   @override
   String get syncErrorInvalidResponse =>

@@ -23,6 +23,7 @@ import '../../../core/database/notes_dao.dart';
 import '../../../core/database/sync_meta_dao.dart';
 import '../../../core/events/note_mutation_events.dart';
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/services/local_network_permission_service.dart';
 import '../../../core/services/secure_storage_provider.dart';
 import '../../../core/services/secure_storage_service.dart';
 import '../../../core/services/session_state_service.dart';
@@ -304,6 +305,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
   /// Factory client HTTP WebDAV iniettabile nei test (fake stateful).
   final WebDavHttpClientFactory? _webDavHttpClientFactory;
+
+  /// Permesso Android di rete locale (ACCESS_LOCAL_NETWORK): senza,
+  /// con targetSdk 37 le connessioni verso la LAN restano in timeout.
+  final LocalNetworkPermissionService _localNetworkPermission;
 
   /// Ultimo errore WebDAV tipizzato (in [SyncConfig], così la UI si
   /// ricostruisce e lo localizza): getter di compatibilità.
@@ -612,11 +617,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     Future<void> Function(Duration)? retryWait,
     Random? random,
     this._webDavHttpClientFactory,
+    LocalNetworkPermissionService? localNetworkPermission,
     this.loginBudget = _defaultLoginBudget,
   }) : _foldersDao = foldersDao ?? FoldersDao(),
        _notesDao = notesDao ?? NotesDao(),
        _attachmentsDao = attachmentsDao ?? AttachmentsDao(),
        _syncMetaDao = syncMetaDao ?? SyncMetaDao(),
+       _localNetworkPermission =
+           localNetworkPermission ?? const LocalNetworkPermissionService(),
        _retryWait = retryWait ?? Future<void>.delayed,
        _random = random ?? Random(),
        super(const SyncConfig()) {
@@ -1807,7 +1815,25 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
+  /// True se si può tentare la connessione verso [url]: URL non locali
+  /// e piattaforme senza il permesso passano sempre. [interactive]
+  /// vero solo su azione esplicita dell'utente (login, collegamento,
+  /// sync manuale): i trigger automatici controllano senza prompt.
+  Future<bool> _localNetworkAllowed(
+    String url, {
+    required bool interactive,
+  }) async {
+    final result = await _localNetworkPermission.ensureForUrl(
+      url,
+      interactive: interactive,
+    );
+    return result != LocalNetworkPermissionResult.denied;
+  }
+
   String _loginErrorMessage(Object error) {
+    if (error is LocalNetworkPermissionDeniedException) {
+      return _apiService.localNetworkPermissionMessage;
+    }
     if (error is SyncApiException) return error.message;
     if (error is TimeoutException) {
       return 'Tempo scaduto durante la connessione al server';
@@ -1886,6 +1912,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     var abortedByUser = false;
 
     try {
+      // Server in LAN su Android 17: senza il permesso di rete locale
+      // la connessione resterebbe in timeout silenzioso. Il login è
+      // un'azione esplicita: è il momento giusto per il prompt.
+      if (!await _localNetworkAllowed(normalizedUrl, interactive: true)) {
+        throw const LocalNetworkPermissionDeniedException();
+      }
+      if (!_isCurrentSession(generation)) return false;
       // Login interattivo: budget complessivo di 10 s. Gli errori transitori
       // (timeout, rete, 429/500/503/504) vengono ritentati finché c'è tempo;
       // credenziali errate e altri errori definitivi si fermano subito.
@@ -2490,6 +2523,15 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         password: password,
         folder: folder,
       );
+      // Come il login backend: server WebDAV in LAN su Android 17
+      // richiede il permesso di rete locale, chiesto ora che
+      // l'utente sta collegando esplicitamente.
+      if (!await _localNetworkAllowed(url, interactive: true)) {
+        throw const WebDavConnectException(
+          WebDavConnectError.localNetworkPermissionDenied,
+        );
+      }
+      if (!_isCurrentSession(generation)) return false;
       final target = await resolveWebDavTarget(
         url: url,
         username: username,
@@ -3217,7 +3259,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     var ok = false;
     try {
-      ok = await _runSyncGuarded();
+      ok = await _runSyncGuarded(manual: manual);
 
       // Giri di recupero: una richiesta arrivata durante la sync (modifiche
       // fatte dopo la lettura delle righe dirty) viene servita subito, ma
@@ -3238,11 +3280,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           if (!_resyncQueuedManual) break;
           _webDavAuthBlocked = false;
         }
+        final queuedManual = _resyncQueuedManual;
         _resyncRequested = false;
         _resyncQueuedManual = false;
         _drainQueuedBehindRound = false;
         _markSyncStarted();
-        ok = await _runSyncGuarded();
+        ok = await _runSyncGuarded(manual: manual || queuedManual);
       }
       return ok;
     } finally {
@@ -3306,9 +3349,32 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// attesi (rete, HTTP, database) sono già gestiti dentro [_runSync]; qui
   /// finisce solo ciò che sfugge (es. keystore di sistema illeggibile durante
   /// la lettura del token).
-  Future<bool> _runSyncGuarded() async {
+  Future<bool> _runSyncGuarded({required bool manual}) async {
     final generation = _sessionGeneration;
     try {
+      // Sessione LAN già collegata prima di questa versione (o permesso
+      // revocato): senza il permesso il giro resterebbe in timeout.
+      // Manuale = prompt; automatico = solo controllo e messaggio
+      // esplicito, mai un prompt a sorpresa.
+      final targetUrl = state.isWebDav
+          ? (await _secureStorage.getWebDavCredentials())?.url
+          : state.serverUrl;
+      if (targetUrl != null &&
+          targetUrl.isNotEmpty &&
+          !await _localNetworkAllowed(targetUrl, interactive: manual)) {
+        if (_isCurrentSession(generation) && mounted) {
+          state = state.copyWith(
+            isOnline: false,
+            isSyncing: false,
+            lastError: () => _apiService.localNetworkPermissionMessage,
+            lastSyncMessage: () => null,
+            lastSyncMessageKind: () => SyncMessageKind.error,
+            lastSyncMessageReason: () => SyncMessageReason.unreachable,
+          );
+          _rememberOnline(false);
+        }
+        return false;
+      }
       return state.isWebDav ? await _runWebDavRound() : await _runSync();
     } catch (e, st) {
       debugPrint('SyncNotifier: errore imprevisto durante la sync: $e\n$st');

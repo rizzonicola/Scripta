@@ -345,4 +345,40 @@ void main() {
       ),
     );
   });
+
+  group('isLocalNetworkServerUrl (permesso rete locale Android 17)', () {
+    test('LAN fisica: locale con qualsiasi schema', () {
+      // Il caso riportato: timeout in LAN, ok via Cloudflare e NetBird.
+      expect(isLocalNetworkServerUrl('http://192.168.1.128:8888/'), isTrue);
+      expect(isLocalNetworkServerUrl('https://192.168.1.128:8888'), isTrue);
+      expect(isLocalNetworkServerUrl('http://10.0.0.5:8080'), isTrue);
+      expect(isLocalNetworkServerUrl('http://172.16.0.5:8080'), isTrue);
+      expect(isLocalNetworkServerUrl('http://169.254.1.5:8080'), isTrue);
+      expect(isLocalNetworkServerUrl('http://nas.local:8080'), isTrue);
+      expect(isLocalNetworkServerUrl('https://nas.home.arpa'), isTrue);
+      expect(isLocalNetworkServerUrl('http://[fd00::1]:8080'), isTrue);
+      expect(isLocalNetworkServerUrl('http://[fe80::1]:8080'), isTrue);
+    });
+
+    test('VPN e pubblico: nessun permesso richiesto', () {
+      // NetBird/Tailscale: interfaccia tunnel, non gated.
+      expect(isLocalNetworkServerUrl('http://100.126.133.103:8888'), isFalse);
+      expect(
+        isLocalNetworkServerUrl('http://nas.tail1234.ts.net:8080'),
+        isFalse,
+      );
+      expect(isLocalNetworkServerUrl('https://scripta-sr.poppi.cc'), isFalse);
+      expect(isLocalNetworkServerUrl('https://notes.example.com'), isFalse);
+      expect(isLocalNetworkServerUrl('http://8.8.8.8:8080'), isFalse);
+    });
+
+    test('loopback e input invalido: non locale', () {
+      expect(isLocalNetworkServerUrl('http://127.0.0.1:8080'), isFalse);
+      expect(isLocalNetworkServerUrl('http://localhost:8080'), isFalse);
+      expect(isLocalNetworkServerUrl('http://[::1]:8080'), isFalse);
+      expect(isLocalNetworkServerUrl(''), isFalse);
+      expect(isLocalNetworkServerUrl('non un url'), isFalse);
+      expect(isLocalNetworkServerUrl('ftp://192.168.1.5'), isFalse);
+    });
+  });
 }

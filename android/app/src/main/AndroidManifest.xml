@@ -4,6 +4,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
    <uses-permission android:name="android.permission.INTERNET"/>
    <!--
+     Android 17 (targetSdk 37): senza questo permesso runtime la Local
+     Network Protection lascia in timeout silenzioso ogni connessione
+     verso la rete locale fisica (server di sync in LAN, WebDAV su NAS),
+     dart:io incluso. Dichiarato qui e chiesto a runtime solo quando
+     l'utente collega o sincronizza verso un indirizzo locale: vedi
+     local_network_permission_service.dart. Su Android < 17 il permesso
+     non esiste e la dichiarazione è ignorata; l'accesso locale resta
+     implicito in INTERNET.
+   -->
+   <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
+   <!--
      Backup disattivato: con allowBackup=true (default) i dati dell'app
      (database delle note, preferenze) finirebbero nei backup cloud Google /
      nei trasferimenti tra dispositivi, fuori dal controllo dell'utente e

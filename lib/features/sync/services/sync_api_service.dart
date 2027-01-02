@@ -175,6 +175,8 @@ class SyncApiService {
 
   String get connectionErrorMessage => _l10n.syncErrorConnection;
   String get connectionErrorHintMessage => _l10n.syncErrorConnectionHint;
+  String get localNetworkPermissionMessage =>
+      _l10n.syncErrorLocalNetworkPermission;
   String get invalidServerResponseMessage => _l10n.syncErrorInvalidResponse;
   String get invalidServerResponseShortMessage =>
       _l10n.syncErrorInvalidResponseShort;

@@ -243,6 +243,10 @@ enum WebDavConnectError {
   vaultMismatch,
   confirmationRequired,
   accountSwitchConfirmationRequired,
+
+  /// Permesso Android di rete locale negato: senza, il sistema lascia
+  /// in timeout ogni connessione verso un server WebDAV in LAN.
+  localNetworkPermissionDenied,
 }
 
 class WebDavConnectException implements Exception {

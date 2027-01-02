@@ -116,6 +116,35 @@ bool isLanHttpServerUrl(String url) {
   return _classifyHost(_normalizeHost(uri.host)) == _HostKind.lan;
 }
 
+/// True se [url] punta a un indirizzo della rete locale fisica, con
+/// qualsiasi schema: è il perimetro della Local Network Protection di
+/// Android 17 (targetSdk 37), che senza il permesso runtime
+/// `ACCESS_LOCAL_NETWORK` lascia le connessioni TCP verso la LAN in
+/// timeout silenzioso — anche in https, anche via dart:io.
+///
+/// Divergenze volute da [_classifyHost]: CGNAT 100.64/10 e `.ts.net`
+/// sono esclusi. In pratica sono indirizzi di VPN (NetBird/Tailscale),
+/// il cui traffico non passa da un'interfaccia locale broadcast e non
+/// è gated: chiedere il permesso a chi sincronizza via VPN sarebbe un
+/// prompt inutile, e un rifiuto non deve bloccare una rotta che
+/// funziona senza. Resta scoperto il caso raro di una LAN fisica
+/// numerata in 100.64/10: lì il sintomo resta il timeout generico.
+bool isLocalNetworkServerUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null ||
+      !(uri.scheme == 'http' || uri.scheme == 'https') ||
+      uri.host.isEmpty) {
+    return false;
+  }
+  final host = _normalizeHost(uri.host);
+  if (host.endsWith('.ts.net')) return false;
+  final ipv4 = _parseCanonicalIpv4(host);
+  if (ipv4 != null && ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) {
+    return false; // CGNAT: rotta VPN, vedi sopra.
+  }
+  return _classifyHost(host) == _HostKind.lan;
+}
+
 /// Host minuscolo senza punto finale. Uri.parse minuscolizza già l'host,
 /// ma non toglie il punto finale (`nas.local.` resta tale): qui lo
 /// togliamo una volta sola, così `nas.local..` non diventa valido.

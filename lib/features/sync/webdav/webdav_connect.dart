@@ -130,6 +130,10 @@ String webDavErrorMessage(Object error) {
         'Collegamento annullato: conferma richiesta.',
       WebDavConnectError.accountSwitchConfirmationRequired =>
         'Collegamento annullato: dati locali conservati.',
+      WebDavConnectError.localNetworkPermissionDenied =>
+        'Accesso alla rete locale negato: consenti a Scripta di '
+            'accedere ai dispositivi sulla rete locale per raggiungere '
+            'un server WebDAV in LAN.',
     };
   }
   if (error is WebDavException) {
