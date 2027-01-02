@@ -62,6 +62,37 @@ class _FakeNotesDao implements NotesDao {
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }
 
+/// DAO con chunk in coda: esercita il verificatore su esiti che il
+/// DAO reale produce solo in race (chunk vuoto con hasMore, righe
+/// sparite tra le due query) o che non deve produrre (chunk più
+/// largo del budget byte, guardia del loop).
+class _QueuedChunkDao extends NotesDao {
+  _QueuedChunkDao(this.results);
+
+  final List<({List<NoteHashCheckRow> rows, bool hasMore})> results;
+  final List<String> repairedIds = [];
+
+  @override
+  Future<({List<NoteHashCheckRow> rows, bool hasMore})> noteHashCheckChunk({
+    String? afterId,
+    int limit = 200,
+    int maxBytes = 512 * 1024,
+  }) async => results.removeAt(0);
+
+  @override
+  Future<bool> repairFingerprintIfContentUnchanged(
+    String id,
+    String expectedContent, {
+    NoteContentFingerprint? fingerprint,
+  }) async {
+    repairedIds.add(id);
+    return true;
+  }
+}
+
+NoteHashCheckRow _checkRow(String id, String content) =>
+    NoteHashCheckRow(id: id, content: content, storedHash: null, storedBytes: null);
+
 /// Impronta salvata letta dalle colonne (NoteRow non espone più un
 /// getter: in produzione la legge solo NoteMetaRow).
 NoteContentFingerprint? _storedFingerprint(NoteRow row) =>
@@ -420,23 +451,24 @@ void main() {
       await dao.upsertBatch([
         _note('a', content: 'x' * 100),
         _note('b', content: 'y' * 100),
-        _note('c', content: 'z' * 100),
+        _note('c', content: 'z' * 50),
       ]);
       final db = await AppDatabase.instance.db;
       await db.rawUpdate(
         'UPDATE notes SET $noteContentHashColumn = NULL, '
         '$noteContentBytesColumn = NULL',
       );
-      // Budget 150 byte: primo blocco a+b, non completo nonostante
-      // il conteggio (200) non sia raggiunto.
+      // Budget stretto 150 byte: primo blocco solo a (100+100 > 150),
+      // non completo nonostante il conteggio (200) non sia
+      // raggiunto; secondo blocco b+c esatti nel budget.
       final v = verifier(maxBytesPerBlock: 150);
       final first = await v.runBlock();
       expect(first.status, NoteHashBlockStatus.progressed);
-      expect(first.checked, 2);
-      expect(first.repaired, 2);
+      expect(first.checked, 1);
+      expect(first.repaired, 1);
       final second = await v.runBlock();
       expect(second.status, NoteHashBlockStatus.completed);
-      expect(second.checked, 1);
+      expect(second.checked, 2);
       expect(second.passChecked, 3);
       for (final id in ['a', 'b', 'c']) {
         final row = await dao.getById(id);
@@ -446,6 +478,115 @@ void main() {
           reason: id,
         );
       }
+    });
+
+    test('nota enorme dopo una piccola: budget byte stretto, '
+        'enorme da sola al blocco dopo', () async {
+      await dao.upsertBatch([
+        _note('a', content: 'x' * 10),
+        _note('b', content: 'y' * 10000),
+      ]);
+      final db = await AppDatabase.instance.db;
+      await db.rawUpdate(
+        'UPDATE notes SET $noteContentHashColumn = NULL, '
+        '$noteContentBytesColumn = NULL',
+      );
+      final v = verifier(maxBytesPerBlock: 150);
+      final first = await v.runBlock();
+      expect(first.status, NoteHashBlockStatus.progressed);
+      expect(first.checked, 1);
+      expect(first.repaired, 1);
+      final second = await v.runBlock();
+      expect(second.status, NoteHashBlockStatus.completed);
+      expect(second.checked, 1);
+      expect(second.passChecked, 2);
+    });
+
+    test('chunk vuoto con hasMore: passata non completa, '
+        'checkpoint intatto o assente senza crash', () async {
+      final fake = _QueuedChunkDao([
+        (rows: const <NoteHashCheckRow>[], hasMore: true),
+        (rows: [_checkRow('a', 'contenuto a')], hasMore: false),
+        (rows: const <NoteHashCheckRow>[], hasMore: true),
+        (rows: [_checkRow('b', 'contenuto b')], hasMore: false),
+      ]);
+      final v = NoteHashVerifier(
+        notesDao: fake,
+        syncMetaDao: meta,
+        now: () => fixedNow,
+      );
+      // Senza checkpoint: niente completamento, niente checkpoint
+      // inventato, completed_at non scritto; il tick dopo riprova.
+      final first = await v.runBlock();
+      expect(first.status, NoteHashBlockStatus.progressed);
+      expect(first.checked, 0);
+      expect(await meta.getMetaValue(noteHashCheckpointKey), isNull);
+      expect(await meta.getMetaValue(noteHashCompletedAtKey), isNull);
+      final second = await v.runBlock();
+      expect(second.status, NoteHashBlockStatus.completed);
+      expect(second.checked, 1);
+      expect(second.passChecked, 1);
+
+      // Con checkpoint in corso: resta quello, totali invariati.
+      await meta.deleteMetaValue(noteHashCompletedAtKey);
+      await meta.setMetaValue(
+        noteHashCheckpointKey,
+        '{"v":1,"after":"x","checked":5,"repairs":2}',
+      );
+      final third = await v.runBlock();
+      expect(third.status, NoteHashBlockStatus.progressed);
+      expect(third.checked, 0);
+      expect(third.passChecked, 5);
+      expect(third.passRepairs, 2);
+      expect(
+        await meta.getMetaValue(noteHashCheckpointKey),
+        '{"v":1,"after":"x","checked":5,"repairs":2}',
+      );
+      expect(await meta.getMetaValue(noteHashCompletedAtKey), isNull);
+      final fourth = await v.runBlock();
+      expect(fourth.status, NoteHashBlockStatus.completed);
+      expect(fourth.passChecked, 6);
+      expect(fake.repairedIds, ['a', 'b']);
+    });
+
+    test('chunk più largo del budget: guardia loop stretta, '
+        'prima riga sempre', () async {
+      final fake = _QueuedChunkDao([
+        (
+          rows: [
+            _checkRow('a', 'x' * 10),
+            _checkRow('b', 'y' * 10000),
+            _checkRow('c', 'z' * 10),
+          ],
+          hasMore: false,
+        ),
+        (
+          rows: [_checkRow('b', 'y' * 10000), _checkRow('c', 'z' * 10)],
+          hasMore: false,
+        ),
+        (rows: [_checkRow('c', 'z' * 10)], hasMore: false),
+      ]);
+      final v = NoteHashVerifier(
+        notesDao: fake,
+        syncMetaDao: meta,
+        now: () => fixedNow,
+        maxBytesPerBlock: 150,
+      );
+      // Piccola + enorme nello stesso chunk: l'enorme non entra nel
+      // blocco e la passata non si dichiara completa.
+      final first = await v.runBlock();
+      expect(first.status, NoteHashBlockStatus.progressed);
+      expect(first.checked, 1);
+      expect(fake.repairedIds, ['a']);
+      // Enorme prima riga: processata da sola oltre budget.
+      final second = await v.runBlock();
+      expect(second.status, NoteHashBlockStatus.progressed);
+      expect(second.checked, 1);
+      expect(fake.repairedIds, ['a', 'b']);
+      final third = await v.runBlock();
+      expect(third.status, NoteHashBlockStatus.completed);
+      expect(third.checked, 1);
+      expect(third.passChecked, 3);
     });
 
     test('libreria vuota: passata completa immediata', () async {

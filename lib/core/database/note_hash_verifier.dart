@@ -15,9 +15,11 @@ import 'sync_meta_dao.dart';
 /// solo i contenuti selezionati, mai la coda intera a ogni tick) e per
 /// tempo di hashing ([maxHashTime], default ~8 ms): il costo di un
 /// blocco è quindi costante anche con 100.000 note, e una passata
-/// completa è solo la somma di blocchi riprendibili. Almeno una nota
-/// per blocco viene sempre processata, così anche una nota enorme
-/// (hash oltre budget da sola) non blocca l'avanzamento.
+/// completa è solo la somma di blocchi riprendibili. Il budget byte
+/// è stretto: la prima nota del blocco viene sempre processata
+/// (anche enorme, oltre budget da sola, così non blocca
+/// l'avanzamento), le successive solo se il cumulativo più la loro
+/// dimensione resta entro [maxBytesPerBlock].
 ///
 /// Sola manutenzione dell'impronta: l'unica scrittura sulle note è
 /// [NotesDao.repairFingerprintIfContentUnchanged], che tocca esclusivamente
@@ -171,20 +173,26 @@ class NoteHashVerifier {
     final startedMicros = _monotonicMicros();
     for (final row in chunk) {
       if (checked > 0) {
-        // Tetti di tempo/byte e pausa si controllano tra una nota e
+        // Tetto di tempo e pausa si controllano tra una nota e
         // l'altra: la prima nota del blocco si processa sempre
         // (progresso garantito anche se il suo hash da solo supera
-        // il budget). Il tetto byte è già applicato dal chunk DAO;
-        // qui resta come guardia se il chunk arrivasse più largo.
+        // il budget).
         if (_monotonicMicros() - startedMicros >= maxHashTime.inMicroseconds) {
           break;
         }
-        if (checkedBytes >= maxBytesPerBlock) break;
         if (shouldPause?.call() ?? false) {
           break;
         }
       }
       final fingerprint = computeNoteContentFingerprint(row.content);
+      // Budget byte stretto: dopo la prima, una nota entra solo se
+      // cumulativo + dimensione resta entro budget (una enorme dopo
+      // una piccola va al blocco dopo, da sola). Il chunk DAO già
+      // seleziona così; qui è la guardia se arrivasse più largo
+      // (l'hash della riga esclusa è l'unico costo sprecato).
+      if (checked > 0 && checkedBytes + fingerprint.bytes > maxBytesPerBlock) {
+        break;
+      }
       checkedBytes += fingerprint.bytes;
       if (row.storedFingerprint != fingerprint) {
         // Impronta mancante, malformata o stantia: riparazione protetta,
@@ -210,9 +218,10 @@ class NoteHashVerifier {
     final passRepairs = (checkpoint?.repairs ?? 0) + repaired;
     // Chunk processato per intero e nessuna riga oltre = fine
     // tabella: passata completa senza blocco vuoto aggiuntivo. Un
-    // chunk tagliato dal budget byte ha hasMore vero anche se corto.
-    final passComplete =
-        chunk.isEmpty || (checked == chunk.length && !chunkResult.hasMore);
+    // chunk tagliato dal budget byte ha hasMore vero anche se corto,
+    // e un chunk vuoto con hasMore vero (righe sparite tra le due
+    // query del DAO) NON è fine tabella: hasMore decide sempre.
+    final passComplete = checked == chunk.length && !chunkResult.hasMore;
 
     if (passComplete) {
       await _syncMetaDao.deleteMetaValue(noteHashCheckpointKey);
@@ -229,17 +238,20 @@ class NoteHashVerifier {
       );
     }
 
-    // Passata in corso: checkpoint riprendibile. Se il blocco non ha
-    // processato nulla (pausa immediata già gestita sopra, quindi qui
-    // checked >= 1 quando chunk non è vuoto; chunk pieno processato per
-    // intero lascia comunque il cursore sull'ultima nota).
-    await _writeCheckpoint(
-      _Checkpoint(
-        afterId: lastCheckedId ?? checkpoint!.afterId,
-        checked: passChecked,
-        repairs: passRepairs,
-      ),
-    );
+    // Passata in corso: checkpoint riprendibile sul cursore
+    // dell'ultima nota verificata. Chunk vuoto con hasMore e nessun
+    // checkpoint precedente: nulla da persistere (nessun cursore da
+    // inventare), il prossimo tick riprova dall'inizio; con
+    // checkpoint, si riscrive invariato.
+    if (lastCheckedId != null || checkpoint != null) {
+      await _writeCheckpoint(
+        _Checkpoint(
+          afterId: lastCheckedId ?? checkpoint!.afterId,
+          checked: passChecked,
+          repairs: passRepairs,
+        ),
+      );
+    }
     final pausedNow = shouldPause?.call() ?? false;
     return NoteHashBlockResult._(
       status: pausedNow

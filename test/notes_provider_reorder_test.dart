@@ -245,9 +245,10 @@ class _FakeDao implements NotesDao {
     final selected = <NoteHashCheckRow>[];
     var bytes = 0;
     for (final row in all.take(limit)) {
-      if (selected.isNotEmpty && bytes >= maxBytes) break;
+      final rowBytes = computeNoteContentFingerprint(row.content).bytes;
+      if (selected.isNotEmpty && bytes + rowBytes > maxBytes) break;
       selected.add(row);
-      bytes += computeNoteContentFingerprint(row.content).bytes;
+      bytes += rowBytes;
     }
     return (rows: selected, hasMore: selected.length < all.length);
   }

@@ -988,8 +988,10 @@ class NotesDao {
   /// inclusi) con `id > afterId`, `ORDER BY id`, limitato per
   /// conteggio ([limit]) E per byte di contenuto ([maxBytes], byte
   /// UTF-8): la prima riga entra sempre (progresso garantito anche
-  /// con una nota enorme), le successive finché il cumulativo prima
-  /// della riga resta sotto budget. Prima si leggono solo id e
+  /// con una nota enorme), le successive solo se cumulativo +
+  /// dimensione della riga resta entro budget (budget stretto: una
+  /// nota enorme dopo una piccola non sfora il blocco). Prima si
+  /// leggono solo id e
   /// lunghezze, poi i contenuti delle sole righe selezionate: un
   /// blocco fermato dal tetto di tempo non ricarica a ogni tick la
   /// coda intera del chunk. [hasMore] dice se restano righe oltre
@@ -1016,9 +1018,12 @@ class NotesDao {
     final selectedIds = <String>[];
     var cumulativeBytes = 0;
     for (final candidate in candidates) {
-      if (selectedIds.isNotEmpty && cumulativeBytes >= maxBytes) break;
+      final len = (candidate['len'] as num).toInt();
+      if (selectedIds.isNotEmpty && cumulativeBytes + len > maxBytes) {
+        break;
+      }
       selectedIds.add(candidate['id'] as String);
-      cumulativeBytes += (candidate['len'] as num).toInt();
+      cumulativeBytes += len;
     }
     if (selectedIds.isEmpty) {
       return (rows: const <NoteHashCheckRow>[], hasMore: false);

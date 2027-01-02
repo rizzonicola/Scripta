@@ -425,19 +425,20 @@ void main() {
       await dao.upsertBatch([
         _note('a', content: 'x' * 100),
         _note('b', content: 'y' * 100),
-        _note('c', content: 'z' * 100),
+        _note('c', content: 'z' * 50),
       ]);
-      // Budget 150 byte: a (100) + b (cumulativo prima 100 < 150),
-      // c resta fuori anche se il conteggio lo permetterebbe.
+      // Budget stretto 150 byte: a (100) entra, b no (100+100 > 150)
+      // anche se il cumulativo prima di b è sotto budget; al blocco
+      // dopo b+c rientrano esatti nel budget (100+50 = 150).
       final first = await dao.noteHashCheckChunk(limit: 200, maxBytes: 150);
-      expect(first.rows.map((r) => r.id), ['a', 'b']);
+      expect(first.rows.map((r) => r.id), ['a']);
       expect(first.hasMore, isTrue);
       final second = await dao.noteHashCheckChunk(
         afterId: first.rows.last.id,
         limit: 200,
         maxBytes: 150,
       );
-      expect(second.rows.map((r) => r.id), ['c']);
+      expect(second.rows.map((r) => r.id), ['b', 'c']);
       expect(second.hasMore, isFalse);
       // Nota enorme oltre budget da sola: entra comunque.
       final huge = await dao.noteHashCheckChunk(limit: 200, maxBytes: 10);
@@ -447,6 +448,34 @@ void main() {
         dao.noteHashCheckChunk(maxBytes: 0),
         throwsArgumentError,
       );
+    });
+
+    test('chunk verificatore: nota enorme dopo una piccola non '
+        'sfora il budget, da sola entra sempre', () async {
+      await dao.upsertBatch([
+        _note('a', content: 'x' * 10),
+        _note('b', content: 'y' * 10000),
+        _note('c', content: 'z' * 10),
+      ]);
+      final first = await dao.noteHashCheckChunk(limit: 200, maxBytes: 150);
+      expect(first.rows.map((r) => r.id), ['a']);
+      expect(first.hasMore, isTrue);
+      // Enorme come prima riga: entra da sola oltre budget, la
+      // piccola successiva resta al blocco dopo.
+      final second = await dao.noteHashCheckChunk(
+        afterId: 'a',
+        limit: 200,
+        maxBytes: 150,
+      );
+      expect(second.rows.map((r) => r.id), ['b']);
+      expect(second.hasMore, isTrue);
+      final third = await dao.noteHashCheckChunk(
+        afterId: 'b',
+        limit: 200,
+        maxBytes: 150,
+      );
+      expect(third.rows.map((r) => r.id), ['c']);
+      expect(third.hasMore, isFalse);
     });
 
     test('updateMetadataOnly: metadati aggiornati senza toccare '
