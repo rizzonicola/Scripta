@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import 'app_database.dart';
+import 'note_content_hash.dart';
 import 'sql_helpers.dart';
 
 /// Riga grezza della tabella `notes`. `createdAt` è un metadato sincronizzato
@@ -19,6 +20,15 @@ class NoteRow {
   final int updatedAt;
   final int? deletedAt;
 
+  /// Impronta persistita del contenuto (colonne `content_hash`/
+  /// `content_bytes`, schema v6), se la riga la porta. È un dato DERIVATO:
+  /// il DAO la ricalcola sempre dal contenuto a ogni scrittura e ignora
+  /// questi valori in ingresso, quindi possono essere assenti o stantii
+  /// senza conseguenze. [toMap] NON li include di proposito: chi scrive
+  /// fuori dal DAO non deve poter persistire un'impronta non verificata.
+  final String? contentHash;
+  final int? contentBytes;
+
   const NoteRow({
     required this.id,
     required this.title,
@@ -30,9 +40,18 @@ class NoteRow {
     required this.createdAt,
     required this.updatedAt,
     required this.deletedAt,
+    this.contentHash,
+    this.contentBytes,
   });
 
   bool get isDeleted => deletedAt != null;
+
+  /// Impronta persistita, solo se ben formata; altrimenti null, che per
+  /// contratto significa "in dubbio: ricalcola, non saltare la nota".
+  NoteContentFingerprint? get fingerprint =>
+      isValidNoteFingerprint(contentHash, contentBytes)
+      ? NoteContentFingerprint(hash: contentHash!, bytes: contentBytes!)
+      : null;
 
   factory NoteRow.fromMap(Map<String, Object?> m) => NoteRow(
     id: m['id'] as String,
@@ -45,6 +64,14 @@ class NoteRow {
     createdAt: m['created_at'] as int,
     updatedAt: m['updated_at'] as int,
     deletedAt: m['deleted_at'] as int?,
+    // Lettura difensiva: colonna assente (query parziale/schema pre-v6) o
+    // tipo inatteso => null, cioè fallback al ricalcolo, mai un crash.
+    contentHash: m[noteContentHashColumn] is String
+        ? m[noteContentHashColumn] as String
+        : null,
+    contentBytes: m[noteContentBytesColumn] is int
+        ? m[noteContentBytesColumn] as int
+        : null,
   );
 
   Map<String, Object?> toMap() => {
@@ -60,6 +87,18 @@ class NoteRow {
     'deleted_at': deletedAt,
   };
 
+  /// Copia con i campi indicati sostituiti.
+  ///
+  /// L'impronta è derivata dal contenuto, quindi non deve mai sopravvivere
+  /// a un cambio di contenuto come valore ben formato ma stantio: se
+  /// [content] differisce dal contenuto attuale, [contentHash] e
+  /// [contentBytes] non passati esplicitamente diventano null ("in dubbio:
+  /// ricalcola"), ciascuno per conto proprio — passare solo uno dei due
+  /// non conserva l'altro dal vecchio contenuto. Se il contenuto è
+  /// invariato (non passato, o passato con lo stesso valore) l'impronta
+  /// attuale si conserva; un valore passato esplicitamente, incluso null,
+  /// vince sempre, anche con contenuto cambiato: è il chiamante a
+  /// dichiarare che quell'impronta corrisponde al nuovo contenuto.
   NoteRow copyWith({
     String? title,
     String? content,
@@ -70,7 +109,10 @@ class NoteRow {
     int? createdAt,
     int? updatedAt,
     Object? deletedAt = _unset,
+    Object? contentHash = _unset,
+    Object? contentBytes = _unset,
   }) {
+    final contentChanged = content != null && content != this.content;
     return NoteRow(
       id: id,
       title: title ?? this.title,
@@ -86,11 +128,102 @@ class NoteRow {
       deletedAt: identical(deletedAt, _unset)
           ? this.deletedAt
           : deletedAt as int?,
+      contentHash: identical(contentHash, _unset)
+          ? (contentChanged ? null : this.contentHash)
+          : contentHash as String?,
+      contentBytes: identical(contentBytes, _unset)
+          ? (contentChanged ? null : this.contentBytes)
+          : contentBytes as int?,
     );
   }
 }
 
 const Object _unset = Object();
+
+/// Metadati di una nota SENZA contenuto, per la sync (manifest/confronto):
+/// tipo distinto da [NoteRow] proprio perché qui il contenuto non è stato
+/// caricato — un `NoteRow` con `content = ''` sarebbe indistinguibile da
+/// una nota vuota e potrebbe far saltare o svuotare una nota vera.
+/// [fingerprint] è l'impronta persistita se ben formata, altrimenti null
+/// ("in dubbio": la sync deve caricare il contenuto e confrontarlo).
+class NoteMetaRow {
+  final String id;
+  final String title;
+  final String? folderId;
+  final bool isFavorite;
+  final bool isPinned;
+  final int orderIndex;
+  final int createdAt;
+  final int updatedAt;
+  final int? deletedAt;
+  final bool dirty;
+  final String? contentHash;
+  final int? contentBytes;
+
+  const NoteMetaRow({
+    required this.id,
+    required this.title,
+    required this.folderId,
+    required this.isFavorite,
+    required this.isPinned,
+    required this.orderIndex,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.deletedAt,
+    required this.dirty,
+    required this.contentHash,
+    required this.contentBytes,
+  });
+
+  bool get isDeleted => deletedAt != null;
+
+  NoteContentFingerprint? get fingerprint =>
+      isValidNoteFingerprint(contentHash, contentBytes)
+      ? NoteContentFingerprint(hash: contentHash!, bytes: contentBytes!)
+      : null;
+
+  factory NoteMetaRow.fromMap(Map<String, Object?> m) => NoteMetaRow(
+    id: m['id'] as String,
+    title: m['title'] as String,
+    folderId: m['folder_id'] as String?,
+    isFavorite: (m['is_favorite'] as int) != 0,
+    isPinned: (m['is_pinned'] as int) != 0,
+    orderIndex: m['order_index'] as int,
+    createdAt: m['created_at'] as int,
+    updatedAt: m['updated_at'] as int,
+    deletedAt: m['deleted_at'] as int?,
+    dirty: (m['dirty'] as int? ?? 1) != 0,
+    contentHash: m[noteContentHashColumn] is String
+        ? m[noteContentHashColumn] as String
+        : null,
+    contentBytes: m[noteContentBytesColumn] is int
+        ? m[noteContentBytesColumn] as int
+        : null,
+  );
+}
+
+/// Riga di verifica per il verificatore in background dell'impronta:
+/// contenuto e impronta SALVATA (grezza, anche assente o malformata: è
+/// esattamente ciò che il verificatore deve confrontare e riparare).
+class NoteHashCheckRow {
+  final String id;
+  final String content;
+  final String? storedHash;
+  final int? storedBytes;
+
+  const NoteHashCheckRow({
+    required this.id,
+    required this.content,
+    required this.storedHash,
+    required this.storedBytes,
+  });
+
+  /// Impronta salvata, solo se ben formata; altrimenti null.
+  NoteContentFingerprint? get storedFingerprint =>
+      isValidNoteFingerprint(storedHash, storedBytes)
+      ? NoteContentFingerprint(hash: storedHash!, bytes: storedBytes!)
+      : null;
+}
 
 /// Metadati minimi di una riga locale necessari a decidere la risoluzione
 /// LWW in [NotesDao.applyRemoteLWWBatch]: si leggono SOLO queste colonne,
@@ -113,6 +246,22 @@ class NotesDao {
   final int Function() _nowMillis;
 
   Future<Database> get _db => AppDatabase.instance.db;
+
+  /// Aggiunge a [map] l'impronta ricalcolata da [content], ignorando
+  /// qualunque valore il chiamante avesse in mano: è l'UNICO modo in cui
+  /// le colonne dell'impronta vengono scritte, nella stessa transazione
+  /// (o batch) della riga, così contenuto e impronta non divergono mai.
+  static Map<String, Object?> _withFingerprint(
+    Map<String, Object?> map,
+    String content,
+  ) {
+    final fp = computeNoteContentFingerprint(content);
+    return {
+      ...map,
+      noteContentHashColumn: fp.hash,
+      noteContentBytesColumn: fp.bytes,
+    };
+  }
 
   /// Tutte le note attive (non cancellate). È la SINGOLA query da cui
   /// derivano sia la vista "Tutte le note" sia le viste per cartella (che
@@ -213,11 +362,15 @@ class NotesDao {
     final db = executor ?? await _db;
     final batch = db.batch();
     for (final row in rows) {
-      batch.insert('notes', {
-        ...row.toMap(),
-        'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
-        'dirty': dirtyIds.contains(row.id) ? 1 : 0,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      batch.insert(
+        'notes',
+        _withFingerprint({
+          ...row.toMap(),
+          'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
+          'dirty': dirtyIds.contains(row.id) ? 1 : 0,
+        }, row.content),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -250,10 +403,11 @@ class NotesDao {
   /// inutilmente.
   Future<void> upsert(NoteRow row) async {
     final db = await _db;
-    await db.insert('notes', {
-      ...row.toMap(),
-      'dirty': 1,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert(
+      'notes',
+      _withFingerprint({...row.toMap(), 'dirty': 1}, row.content),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   static int _normalizeCreatedAt(int createdAt, int updatedAt) {
@@ -419,23 +573,27 @@ class NotesDao {
                 final copyId = _conflictIdGenerator();
                 conflictCopyIdBySignature[signature] = copyId;
                 conflictCopyIds.add(copyId);
-                batch.insert('notes', {
-                  'id': copyId,
-                  'title': copyTitle,
-                  'content': localRow.content,
-                  'folder_id': localRow.folderId,
-                  'is_favorite': localRow.isFavorite ? 1 : 0,
-                  'is_pinned': localRow.isPinned ? 1 : 0,
-                  'order_index': localRow.orderIndex,
-                  'created_at': localRow.createdAt,
-                  // Mai anteriore alla versione preservata: l'ordinamento per
-                  // ultima modifica non deve nasconderla in fondo alla lista.
-                  'updated_at': now > localRow.updatedAt
-                      ? now
-                      : localRow.updatedAt,
-                  'deleted_at': null,
-                  'dirty': 1,
-                }, conflictAlgorithm: ConflictAlgorithm.abort);
+                batch.insert(
+                  'notes',
+                  _withFingerprint({
+                    'id': copyId,
+                    'title': copyTitle,
+                    'content': localRow.content,
+                    'folder_id': localRow.folderId,
+                    'is_favorite': localRow.isFavorite ? 1 : 0,
+                    'is_pinned': localRow.isPinned ? 1 : 0,
+                    'order_index': localRow.orderIndex,
+                    'created_at': localRow.createdAt,
+                    // Mai anteriore alla versione preservata: l'ordinamento per
+                    // ultima modifica non deve nasconderla in fondo alla lista.
+                    'updated_at': now > localRow.updatedAt
+                        ? now
+                        : localRow.updatedAt,
+                    'deleted_at': null,
+                    'dirty': 1,
+                  }, localRow.content),
+                  conflictAlgorithm: ConflictAlgorithm.abort,
+                );
               }
             }
           }
@@ -447,11 +605,15 @@ class NotesDao {
           remote.createdAt,
           remote.updatedAt,
         );
-        batch.insert('notes', {
-          ...remote.toMap(),
-          'created_at': createdAt,
-          'dirty': 0,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        batch.insert(
+          'notes',
+          _withFingerprint({
+            ...remote.toMap(),
+            'created_at': createdAt,
+            'dirty': 0,
+          }, remote.content),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
         local[remote.id] = (
           createdAt: createdAt,
           updatedAt: remote.updatedAt,
@@ -471,10 +633,11 @@ class NotesDao {
     final db = await _db;
     final batch = db.batch();
     for (final row in rows) {
-      batch.insert('notes', {
-        ...row.toMap(),
-        'dirty': 1,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      batch.insert(
+        'notes',
+        _withFingerprint({...row.toMap(), 'dirty': 1}, row.content),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -594,7 +757,13 @@ class NotesDao {
         limit: 1,
       );
       if (rows.isEmpty) return;
-      final map = {...rows.first, 'id': newId, 'dirty': 1};
+      // Impronta ricalcolata dal contenuto (non copiata dalla riga vecchia:
+      // se era assente o stantia, la riga nuova nasce già corretta).
+      final map = _withFingerprint({
+        ...rows.first,
+        'id': newId,
+        'dirty': 1,
+      }, rows.first['content'] as String);
       // DATA-21: abort, non replace — se il nuovo id esistesse già, la
       // transazione si annulla invece di sovrascrivere in silenzio quella
       // riga (e la vecchia resta intatta per un retry).
@@ -605,6 +774,117 @@ class NotesDao {
       );
       await txn.delete('notes', where: 'id = ?', whereArgs: [oldId]);
     });
+  }
+
+  static const String _metaColumns =
+      'id, title, folder_id, is_favorite, is_pinned, order_index, '
+      'created_at, updated_at, deleted_at, dirty, '
+      '$noteContentHashColumn, $noteContentBytesColumn';
+
+  /// Metadati di TUTTE le righe (tombstone inclusi) senza caricare alcun
+  /// contenuto: è la query del manifest di sync. Chi trova
+  /// [NoteMetaRow.fingerprint] null deve trattare la nota come da
+  /// controllare e caricarne il contenuto con [getContentsByIds].
+  Future<List<NoteMetaRow>> getAllMetaIncludingDeleted() async {
+    final db = await _db;
+    final rows = await db.rawQuery('SELECT $_metaColumns FROM notes');
+    return rows.map(NoteMetaRow.fromMap).toList();
+  }
+
+  /// Come [getAllMetaIncludingDeleted], per un insieme di id (a blocchi).
+  /// Gli id inesistenti sono semplicemente assenti dal risultato.
+  Future<List<NoteMetaRow>> getMetaByIds(Iterable<String> ids) async {
+    final list = ids.toList();
+    if (list.isEmpty) return const [];
+    final db = await _db;
+    final result = <NoteMetaRow>[];
+    for (final chunk in chunked(list)) {
+      final rows = await db.rawQuery(
+        'SELECT $_metaColumns FROM notes '
+        'WHERE id IN (${sqlPlaceholders(chunk.length)})',
+        chunk,
+      );
+      result.addAll(rows.map(NoteMetaRow.fromMap));
+    }
+    return result;
+  }
+
+  /// Contenuti per un insieme di id (a blocchi): id -> contenuto.
+  /// Gli id inesistenti sono assenti dalla mappa; una nota vuota è
+  /// presente con valore ''.
+  Future<Map<String, String>> getContentsByIds(Iterable<String> ids) async {
+    final list = ids.toList();
+    if (list.isEmpty) return const {};
+    final db = await _db;
+    final result = <String, String>{};
+    for (final chunk in chunked(list)) {
+      final rows = await db.rawQuery(
+        'SELECT id, content FROM notes '
+        'WHERE id IN (${sqlPlaceholders(chunk.length)})',
+        chunk,
+      );
+      for (final row in rows) {
+        result[row['id'] as String] = row['content'] as String;
+      }
+    }
+    return result;
+  }
+
+  /// Write-back/riparazione protetta dell'impronta: la ricalcola da
+  /// [expectedContent] e la persiste SOLO se il contenuto salvato è
+  /// ancora esattamente quello (`WHERE id = ? AND content = ?`), così una
+  /// modifica intervenuta tra lettura e scrittura non viene mai coperta
+  /// da un'impronta del contenuto precedente. Tocca esclusivamente le due
+  /// colonne dell'impronta: mai `dirty`, `updated_at` né `content`,
+  /// quindi non genera traffico di sync. Restituisce true se la riga è
+  /// stata aggiornata, false se id assente o contenuto cambiato (il
+  /// chiamante la ricontrollerà al giro successivo).
+  Future<bool> repairFingerprintIfContentUnchanged(
+    String id,
+    String expectedContent,
+  ) async {
+    final db = await _db;
+    final fp = computeNoteContentFingerprint(expectedContent);
+    final updated = await db.rawUpdate(
+      'UPDATE notes SET $noteContentHashColumn = ?, '
+      '$noteContentBytesColumn = ? WHERE id = ? AND content = ?',
+      [fp.hash, fp.bytes, id, expectedContent],
+    );
+    return updated > 0;
+  }
+
+  /// Chunk keyset per il verificatore in background: righe (tombstone
+  /// inclusi) con `id > afterId`, `ORDER BY id`, al massimo [limit].
+  /// Passare l'id dell'ultima riga del chunk precedente come [afterId]
+  /// (null per iniziare); chunk vuoto = passata completa. Solo le
+  /// colonne che servono a confrontare e riparare l'impronta.
+  Future<List<NoteHashCheckRow>> noteHashCheckChunk({
+    String? afterId,
+    int limit = 200,
+  }) async {
+    if (limit <= 0) {
+      throw ArgumentError.value(limit, 'limit', 'deve essere positivo');
+    }
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT id, content, $noteContentHashColumn, '
+      '$noteContentBytesColumn FROM notes '
+      '${afterId == null ? '' : 'WHERE id > ? '}ORDER BY id LIMIT ?',
+      [?afterId, limit],
+    );
+    return [
+      for (final row in rows)
+        NoteHashCheckRow(
+          id: row['id'] as String,
+          content: row['content'] as String,
+          storedHash: row[noteContentHashColumn] is String
+              ? row[noteContentHashColumn] as String
+              : null,
+          storedBytes: row[noteContentBytesColumn] is int
+              ? row[noteContentBytesColumn] as int
+              : null,
+        ),
+    ];
   }
 
   Future<void> hardDeleteAll() async {

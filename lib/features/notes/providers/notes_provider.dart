@@ -20,6 +20,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/database/notes_dao.dart';
+import '../../../core/events/note_activity_events.dart';
 import '../../../core/events/note_mutation_events.dart';
 import '../../../core/services/session_state_service.dart';
 import '../../../core/utils/natural_compare.dart';
@@ -376,6 +377,13 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// neutro che la sync ascolta.
   final void Function()? onMutationCommitted;
 
+  /// Chiamato a ogni attività dell'utente sulle note che
+  /// [onMutationCommitted] non copre: scrittura nell'editor
+  /// ([updateNote]), [createNote], [moveNote]. Serve solo a rimandare la
+  /// manutenzione in background (controllo impronta): NON deve svegliare
+  /// la sync, per questo è un canale separato da [onMutationCommitted].
+  final void Function()? onNoteActivity;
+
   /// Vero quando il primo caricamento dal DB è terminato. Usato anche
   /// dall'export, che deve attendere lo stato confermato (DATA-07).
   bool get initialLoadComplete => _initialLoadComplete;
@@ -560,6 +568,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     this.writeRetryBase = const Duration(milliseconds: 250),
     this.maxWriteRetries = 4,
     this.onMutationCommitted,
+    this.onNoteActivity,
   }) : _dao = dao ?? NotesDao(),
        _restoreActiveNoteId = initialActiveNoteId,
        super(const NotesState()) {
@@ -567,6 +576,8 @@ class NotesNotifier extends StateNotifier<NotesState> {
   }
 
   void _notifyMutationCommitted() => onMutationCommitted?.call();
+
+  void _notifyNoteActivity() => onNoteActivity?.call();
 
   Future<void> _runInitialLoad() async {
     try {
@@ -1642,6 +1653,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
   }
 
   NoteModel createNote({String? folderId}) {
+    _notifyNoteActivity();
     flushPendingSavesInBackground();
     final now = DateTime.now();
     final newOrderIndex = _nextTopOrderIndex();
@@ -1676,6 +1688,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     required String content,
     String? folderId,
   }) async {
+    _notifyNoteActivity();
     flushPendingSavesInBackground();
     final now = DateTime.now();
     final newOrderIndex = _nextTopOrderIndex();
@@ -1737,6 +1750,9 @@ class NotesNotifier extends StateNotifier<NotesState> {
     final newTitle = title ?? existing.title;
     final newContent = content ?? existing.content;
     if (newTitle == existing.title && newContent == existing.content) return;
+    // Battitura reale nell'editor: attività per la manutenzione in
+    // background, senza svegliare la sync (vedi [onNoteActivity]).
+    _notifyNoteActivity();
 
     final updatedNote = existing.copyWith(
       title: newTitle,
@@ -1756,6 +1772,12 @@ class NotesNotifier extends StateNotifier<NotesState> {
   /// "vecchio percorso / nuovo percorso" da tenere in giro per la sync, a
   /// differenza della generazione precedente basata su file.
   Future<void> moveNote(String id, String? targetFolderId) async {
+    // Attività segnalata subito, prima del flush: la manutenzione in
+    // background deve restare in pausa anche durante l'attesa.
+    final before = state.notes.where((n) => n.id == id).firstOrNull;
+    if (before != null && before.folderId != targetFolderId) {
+      _notifyNoteActivity();
+    }
     // Scrive PRIMA l'eventuale testo ancora in debounce: altrimenti il timer
     // (che tiene una copia VECCHIA della nota, con il vecchio `folder_id`)
     // scatterebbe dopo lo spostamento e, con `ConflictAlgorithm.replace`,
@@ -1963,6 +1985,7 @@ final notesProvider = StateNotifierProvider<NotesNotifier, NotesState>((ref) {
     // Nota aperta nell'ultima sessione (null se nessuna).
     initialActiveNoteId: ref.read(sessionSnapshotProvider).noteId,
     onMutationCommitted: ref.read(noteMutationEventsProvider).notifyChanged,
+    onNoteActivity: ref.read(noteActivityEventsProvider).notifyActivity,
   );
   // La cartella selezionata vive in un provider dedicato: notesProvider non
   // dipende da folderProvider (che a sua volta legge notesProvider nella

@@ -5,6 +5,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../utils/perf_marks.dart';
 import '../utils/platform_utils.dart';
+import 'note_content_hash.dart';
 
 /// Punto di accesso unico al database locale SQLite: la SINGOLA fonte di
 /// verità che la UI legge tramite i provider Riverpod (mai direttamente).
@@ -20,7 +21,9 @@ import '../utils/platform_utils.dart';
 ///           updated_at, deleted_at NULLABLE)
 ///   notes(id TEXT PK, title, content, folder_id NULLABLE, is_favorite,
 ///         is_pinned, order_index, created_at (metadato sincronizzato),
-///         updated_at, deleted_at NULLABLE)
+///         updated_at, deleted_at NULLABLE, content_hash NULLABLE,
+///         content_bytes NULLABLE — impronta del solo contenuto, vedi
+///         note_content_hash.dart; NULL = non ancora calcolata)
 ///
 /// `deleted_at` NULL = riga attiva; valorizzato = tombstone (soft delete),
 /// propagato dalla sync e infine rimosso fisicamente da [purgeSyncedTombstone]
@@ -48,7 +51,13 @@ class AppDatabase {
   ///   5 -> tabella `attachments` (allegati PDF/immagini come entità separata
   ///        dalle note: metadati + `upload_state`; i byte vivono nello store
   ///        su file system, mai nel database). Additiva e idempotente.
-  static const int _schemaVersion = 5;
+  ///   6 -> colonne `content_hash`/`content_bytes` su `notes`: impronta
+  ///        persistita del contenuto (contratto in note_content_hash.dart).
+  ///        Solo colonne nullable, NESSUN backfill in migrazione: le note
+  ///        esistenti restano NULL (= impronta sconosciuta, mai "uguale") e
+  ///        vengono riempite fuori dall'avvio, così l'upgrade non hasha
+  ///        l'intera libreria e non blocca mai il primo avvio.
+  static const int _schemaVersion = 6;
   static final AppDatabase instance = AppDatabase._();
 
   Database? _db;
@@ -201,7 +210,9 @@ class AppDatabase {
             created_at  INTEGER NOT NULL,
             updated_at  INTEGER NOT NULL,
             deleted_at  INTEGER,
-            dirty       INTEGER NOT NULL DEFAULT 1
+            dirty       INTEGER NOT NULL DEFAULT 1,
+            $noteContentHashColumn  TEXT,
+            $noteContentBytesColumn INTEGER
           )
         ''');
         await db.execute('CREATE INDEX idx_notes_folder ON notes(folder_id)');
@@ -295,6 +306,22 @@ class AppDatabase {
 
     if (oldVersion < 5) {
       await _createAttachmentsTable(db);
+    }
+
+    if (oldVersion < 6) {
+      // Solo colonne nullable, senza DEFAULT e senza backfill: ogni nota
+      // esistente (tombstone inclusi) resta con impronta NULL, che per il
+      // contratto significa "sconosciuta: ricalcola e controlla", mai
+      // "uguale, saltala". Hashare qui l'intera libreria bloccherebbe
+      // l'avvio sulle librerie grandi; il riempimento avviene fuori dalla
+      // migrazione. Nessuna riga viene toccata: dirty/updated_at/content
+      // restano esattamente com'erano.
+      await db.execute(
+        'ALTER TABLE notes ADD COLUMN $noteContentHashColumn TEXT',
+      );
+      await db.execute(
+        'ALTER TABLE notes ADD COLUMN $noteContentBytesColumn INTEGER',
+      );
     }
   }
 

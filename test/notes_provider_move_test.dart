@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:scripta/core/database/note_content_hash.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/features/notes/providers/notes_provider.dart';
 
@@ -138,6 +139,71 @@ class FakeNotesDao implements NotesDao {
       updatedAt: row.updatedAt,
       deletedAt: row.deletedAt,
     );
+  }
+
+  NoteMetaRow _metaOf(NoteRow r) => NoteMetaRow(
+    id: r.id,
+    title: r.title,
+    folderId: r.folderId,
+    isFavorite: r.isFavorite,
+    isPinned: r.isPinned,
+    orderIndex: r.orderIndex,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    deletedAt: r.deletedAt,
+    // Il fake non traccia lo stato dirty (dirtyIds() è sempre vuoto).
+    dirty: false,
+    contentHash: r.contentHash,
+    contentBytes: r.contentBytes,
+  );
+
+  @override
+  Future<List<NoteMetaRow>> getAllMetaIncludingDeleted() async =>
+      _rows.values.map(_metaOf).toList();
+
+  @override
+  Future<List<NoteMetaRow>> getMetaByIds(Iterable<String> ids) async => [
+    for (final id in ids)
+      if (_rows[id] != null) _metaOf(_rows[id]!),
+  ];
+
+  @override
+  Future<Map<String, String>> getContentsByIds(Iterable<String> ids) async => {
+    for (final id in ids)
+      if (_rows[id] != null) id: _rows[id]!.content,
+  };
+
+  @override
+  Future<bool> repairFingerprintIfContentUnchanged(
+    String id,
+    String expectedContent,
+  ) async {
+    final row = _rows[id];
+    if (row == null || row.content != expectedContent) return false;
+    final fp = computeNoteContentFingerprint(expectedContent);
+    _rows[id] = row.copyWith(contentHash: fp.hash, contentBytes: fp.bytes);
+    return true;
+  }
+
+  @override
+  Future<List<NoteHashCheckRow>> noteHashCheckChunk({
+    String? afterId,
+    int limit = 200,
+  }) async {
+    if (limit <= 0) {
+      throw ArgumentError.value(limit, 'limit', 'deve essere positivo');
+    }
+    final sorted = _rows.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+    return [
+      for (final r in sorted)
+        if (afterId == null || r.id.compareTo(afterId) > 0)
+          NoteHashCheckRow(
+            id: r.id,
+            content: r.content,
+            storedHash: r.contentHash,
+            storedBytes: r.contentBytes,
+          ),
+    ].take(limit).toList();
   }
 
   @override

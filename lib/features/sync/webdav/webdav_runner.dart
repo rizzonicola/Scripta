@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/attachments_dao.dart';
 import '../../../core/database/folders_dao.dart';
+import '../../../core/database/note_content_hash.dart';
 import '../../../core/database/notes_dao.dart';
 import '../../../core/database/sync_meta_dao.dart';
 import '../../../core/services/secure_storage_service.dart'
@@ -154,6 +155,73 @@ typedef _NoteDownloadOutcome = ({
   bool conflict,
   MapEntry<String, WebDavRemoteFile>? pending,
 });
+
+/// Snapshot locale di un giro.
+///
+/// Percorso normale ([metaPath] true): solo metadati + impronta
+/// salvata per nota, nessun contenuto caricato in partenza; il
+/// planner riceve hash/byte salvati e `dto.content` vuoto. Il
+/// contenuto si carica pigro ([contentCache]) solo per le note che
+/// il piano deve caricare/applicare/preservare/marcare pulite, e
+/// solo se la sua impronta ricalcolata coincide con quella dello
+/// snapshot: se la nota è cambiata durante il giro finisce in
+/// [changedNoteIds] e non viene mai sovrascritta né marcata pulita
+/// con byte non suoi (upload pianificato su contenuto cambiato =
+/// giro abortito ripianificabile, mai byte sbagliati sul server).
+///
+/// Fallback per-giro ([metaPath] false, errore Exception/Error
+/// della query metadati o dei contenuti fallback per-nota):
+/// percorso storico intero, righe complete in [fullNotes] e
+/// contenuti tutti in cache. Snapshot non atomico dichiarato in
+/// `_loadLocal`, con le reti a valle che lo rendono innocuo.
+class _LocalSnapshot {
+  _LocalSnapshot({
+    required this.folders,
+    required this.attachments,
+    required this.noteMeta,
+    required this.fullNotes,
+    required this.dirtyFolderIds,
+    required this.dirtyNoteIds,
+    required this.dirtyAttachmentIds,
+    required this.blobPresent,
+    required this.noteFingerprints,
+    required this.descendants,
+    required this.metaPath,
+    required this.contentCache,
+  }) : notesById = {for (final r in noteMeta) r.id: r},
+       foldersById = {for (final r in folders) r.id: r},
+       attachmentsById = {for (final r in attachments) r.id: r};
+
+  final List<FolderRow> folders;
+  final List<AttachmentRow> attachments;
+  final List<NoteMetaRow> noteMeta;
+
+  /// Righe complete: solo fallback per-giro, vuota nel percorso
+  /// metadati.
+  final List<NoteRow> fullNotes;
+  final Set<String> dirtyFolderIds;
+  final Set<String> dirtyNoteIds;
+  final Set<String> dirtyAttachmentIds;
+  final Set<String> blobPresent;
+  final Map<String, NoteMetaRow> notesById;
+  final Map<String, FolderRow> foldersById;
+  final Map<String, AttachmentRow> attachmentsById;
+
+  /// Impronta per nota dello snapshot: salvata ben formata, oppure
+  /// ricalcolata dal contenuto nel fallback per-nota/per-giro.
+  final Map<String, NoteContentFingerprint> noteFingerprints;
+  final TombstoneDescendants descendants;
+  final bool metaPath;
+
+  /// Contenuti snapshot verificati contro l'impronta (fallback
+  /// per-nota/per-giro e caricamenti pigri riusciti).
+  final Map<String, String> contentCache;
+
+  /// Note il cui contenuto corrente non è più quello snapshot al
+  /// momento del caricamento pigro (modifica utente durante il giro
+  /// o riga sparita): mai sovrascrivere, mai marcare pulite.
+  final Set<String> changedNoteIds = {};
+}
 
 class _ManifestFetch {
   WebDavManifest? manifest;
@@ -556,20 +624,39 @@ class WebDavSyncRunner {
     final excludedAttachmentIds = <String>{};
     var massConfirmed = false;
     WebDavMergePlan plan() {
-      final input = localMergeInput(
-        folders: local.folders,
-        notes: local.notes,
-        attachments: local.attachments,
-        dirtyFolderIds: local.dirtyFolderIds,
-        dirtyNoteIds: local.dirtyNoteIds,
-        dirtyAttachmentIds: local.dirtyAttachmentIds,
-        hasLocalBlob: (row) =>
-            !excludedAttachmentIds.contains(row.id) &&
-            local.blobPresent.contains(row.id),
-        base: base,
-        noteContentHashes: local.noteHashes,
-        precomputedDescendants: local.descendants,
-      );
+      // Percorso metadati: planner su hash/byte salvati, dto.content
+      // vuoto. Fallback per-giro: input storico dalle righe complete.
+      final input = local.metaPath
+          ? localMergeInputFromMeta(
+              folders: local.folders,
+              notes: local.noteMeta,
+              attachments: local.attachments,
+              dirtyFolderIds: local.dirtyFolderIds,
+              dirtyAttachmentIds: local.dirtyAttachmentIds,
+              hasLocalBlob: (row) =>
+                  !excludedAttachmentIds.contains(row.id) &&
+                  local.blobPresent.contains(row.id),
+              base: base,
+              noteFingerprints: local.noteFingerprints,
+              precomputedDescendants: local.descendants,
+            )
+          : localMergeInput(
+              folders: local.folders,
+              notes: local.fullNotes,
+              attachments: local.attachments,
+              dirtyFolderIds: local.dirtyFolderIds,
+              dirtyNoteIds: local.dirtyNoteIds,
+              dirtyAttachmentIds: local.dirtyAttachmentIds,
+              hasLocalBlob: (row) =>
+                  !excludedAttachmentIds.contains(row.id) &&
+                  local.blobPresent.contains(row.id),
+              base: base,
+              noteContentHashes: {
+                for (final e in local.noteFingerprints.entries)
+                  e.key: (hash: e.value.hash, size: e.value.bytes),
+              },
+              precomputedDescendants: local.descendants,
+            );
       return const WebDavMergePlanner().plan(
         WebDavMergeInput(
           localFolders: input.folders,
@@ -606,6 +693,22 @@ class WebDavSyncRunner {
     }
 
     var currentPlan = plan();
+
+    // Contenuto pigro delle sole note necessarie al piano corrente
+    // (upload/apply/copie/markClean), caricato appena il piano si
+    // stabilizza e a ogni ri-pianificazione: così una modifica
+    // utente durante download/upload allegati trova i byte snapshot
+    // già in cache (comportamento storico) e resta dirty per il giro
+    // di recupero, invece di far abortire il giro. Se la modifica è
+    // arrivata PRIMA del caricamento, l'impronta non coincide: la
+    // nota è marcata cambiata (apply saltato, markClean escluso) e
+    // un upload pianificato su quei byte aborta ripianificabile.
+    Future<void> preloadPlannedContents() => _preloadPlannedNoteContents(
+      currentPlan,
+      local: local,
+      downloadedNoteContent: downloadedNoteContent,
+      conflictNoteContent: conflictNoteContent,
+    );
 
     // Dry-run e scrittura finale dello stesso piano condividono
     // l'encode (cache per identità piano, vedi mapping).
@@ -802,6 +905,7 @@ class WebDavSyncRunner {
     // un manifest locale invalido non deve partire né lasciare il DB
     // applicato a metà giro.
     encodeCurrent();
+    await preloadPlannedContents();
 
     // --- Download (hash verificato prima del DB) -----------------------
     // Un hash diverso dal manifest (file più nuovo del prev di fallback
@@ -833,6 +937,7 @@ class WebDavSyncRunner {
         currentPlan = plan();
         await ensureMassConfirmed();
         encodeCurrent();
+        await preloadPlannedContents();
       }
       throw const WebDavException(WebDavErrorKind.checksumMismatch);
     }
@@ -936,6 +1041,7 @@ class WebDavSyncRunner {
       currentPlan = plan();
       await ensureMassConfirmed();
       encodeCurrent();
+      await preloadPlannedContents();
       await executeDownloadsWithReplan();
     }
 
@@ -968,6 +1074,10 @@ class WebDavSyncRunner {
     }
 
     // --- Upload note (atomici, max 3 paralleli) -------------------------
+    // Rete di sicurezza: contenuti necessari non ancora in cache
+    // (piano cambiato dopo l'ultimo precarico) si caricano ora,
+    // verificati contro l'impronta snapshot.
+    await preloadPlannedContents();
     final noteUploads = currentPlan.uploads
         .where((u) => u.kind == WebDavMergeEntityKind.note)
         .toList();
@@ -1200,6 +1310,9 @@ class WebDavSyncRunner {
       checkedAtMillis: hooks.now,
     );
 
+    // Contenuti per markSynced PRIMA della transazione (query DAO
+    // dentro la transazione sul db globale deadlockerebbe).
+    await preloadPlannedContents();
     _checkCurrent();
     final db = await AppDatabase.instance.db;
     await db.transaction((txn) async {
@@ -1284,26 +1397,202 @@ class WebDavSyncRunner {
     }
   }
 
-  Future<
-    ({
-      List<FolderRow> folders,
-      List<NoteRow> notes,
-      List<AttachmentRow> attachments,
-      Set<String> dirtyFolderIds,
-      Set<String> dirtyNoteIds,
-      Set<String> dirtyAttachmentIds,
-      Set<String> blobPresent,
-      Map<String, NoteRow> notesById,
-      Map<String, FolderRow> foldersById,
-      Map<String, AttachmentRow> attachmentsById,
-      Map<String, ({String hash, int size})> noteHashes,
-      TombstoneDescendants descendants,
-    })
-  >
-  _loadLocal(WebDavSyncState state) async {
+  /// Snapshot locale: metadati + impronta salvata, senza contenuti.
+  ///
+  /// Fallback per-nota: impronta assente/malformata = in dubbio, si
+  /// carica il contenuto di quella sola nota, si calcola l'impronta
+  /// come nel percorso storico e si scrive indietro protetta
+  /// (solo se il contenuto è ancora quello letto: una modifica
+  /// intervenuta non viene coperta). Il contenuto resta in cache
+  /// per il giro, verificato per costruzione.
+  ///
+  /// Fallback per-giro: errore (Exception o Error, es. cast di una
+  /// riga malformata) della query metadati o del caricamento
+  /// contenuti del fallback per-nota = percorso storico intero
+  /// (righe complete, hash ricalcolati, stale-check sul contenuto),
+  /// mai un giro a metà tra i due percorsi. Il catch è scoped a
+  /// quelle due sole query: se anche il percorso storico fallisce,
+  /// il suo errore si propaga, mai mascherato.
+  ///
+  /// Snapshot NON atomico, dichiarato: cartelle/allegati/metadati
+  /// note/contenuti fallback sono query separate e una modifica
+  /// utente può cadere tra l'una e l'altra (metadati vecchi con
+  /// contenuto nuovo o viceversa). Renderlo atomico richiederebbe
+  /// una query DAO transazionale unica, sproporzionata qui; le
+  /// reti a valle rendono la finestra innocua: il preload verifica
+  /// il contenuto contro l'impronta snapshot (mismatch = nota
+  /// cambiata, upload pianificato aborta 412, impronta riparata
+  /// protetta), l'apply rilegge le righe correnti in transazione
+  /// e salta le stale, il markClean confronta la riga intera ed
+  /// esclude le cambiate. Esito peggiore: 412/skip e convergenza
+  /// al giro dopo, mai sovrascrittura di una modifica utente.
+  Future<_LocalSnapshot> _loadLocal(WebDavSyncState state) async {
     final folders = await _foldersDao.getAllIncludingDeleted();
-    final notes = await _notesDao.getAllIncludingDeleted();
     final attachments = await _attachmentsDao.getAllIncludingDeleted();
+    final blobPresent = await _blobPresent(attachments);
+    final dirtyFolderIds = await _foldersDao.dirtyIds();
+    final dirtyAttachmentIds = await _attachmentsDao.dirtyIds();
+
+    final List<NoteMetaRow> meta;
+    try {
+      meta = await _notesDao.getAllMetaIncludingDeleted();
+    } catch (_) {
+      // Exception o Error della sola query metadati: percorso
+      // storico. Se fallisce anche quello, il suo errore si
+      // propaga (vedi doc sopra), niente mascheramento oltre.
+      return _loadLocalFull(
+        folders: folders,
+        attachments: attachments,
+        blobPresent: blobPresent,
+        dirtyFolderIds: dirtyFolderIds,
+        dirtyAttachmentIds: dirtyAttachmentIds,
+      );
+    }
+
+    final fingerprints = <String, NoteContentFingerprint>{};
+    final contentCache = <String, String>{};
+    final kept = <NoteMetaRow>[];
+    final missingIds = <String>[];
+    for (final row in meta) {
+      final fingerprint = row.fingerprint;
+      if (fingerprint != null) {
+        fingerprints[row.id] = fingerprint;
+        kept.add(row);
+      } else {
+        missingIds.add(row.id);
+      }
+    }
+    if (missingIds.isNotEmpty) {
+      final Map<String, String> contents;
+      try {
+        contents = await _notesDao.getContentsByIds(missingIds);
+      } catch (_) {
+        // Come la query metadati: Exception o Error di questa sola
+        // query ricade sul percorso storico intero, mai un giro a
+        // metà; un fallimento anche lì si propaga.
+        return _loadLocalFull(
+          folders: folders,
+          attachments: attachments,
+          blobPresent: blobPresent,
+          dirtyFolderIds: dirtyFolderIds,
+          dirtyAttachmentIds: dirtyAttachmentIds,
+        );
+      }
+      final repairs = <({String id, String content})>[];
+      for (final row in meta) {
+        if (row.fingerprint != null) continue;
+        final content = contents[row.id];
+        // Sparita tra le due query: fuori dallo snapshot, il piano
+        // non deve agire su una riga che non esiste più.
+        if (content == null) continue;
+        fingerprints[row.id] = computeNoteContentFingerprint(content);
+        contentCache[row.id] = content;
+        kept.add(row);
+        repairs.add((id: row.id, content: content));
+      }
+      // Write-back protetto, best effort a blocchi: se fallisce o
+      // il contenuto è cambiato nel frattempo, l'impronta in memoria
+      // resta corretta per questo giro e il prossimo riprova.
+      for (var i = 0; i < repairs.length; i += 32) {
+        await Future.wait([
+          for (final repair in repairs.skip(i).take(32))
+            () async {
+              try {
+                await _notesDao.repairFingerprintIfContentUnchanged(
+                  repair.id,
+                  repair.content,
+                );
+              } catch (_) {
+                // Best effort dichiarato sopra (Exception o Error):
+                // l'impronta in memoria è corretta per questo giro,
+                // un DB davvero rotto fallisce visibile più avanti.
+              }
+            }(),
+        ]);
+      }
+    }
+    // Ordine snapshot = ordine query metadati, fallback inclusi.
+    final keptIds = {for (final row in kept) row.id};
+    final noteMeta = [
+      for (final row in meta)
+        if (keptIds.contains(row.id)) row,
+    ];
+    return _LocalSnapshot(
+      folders: folders,
+      attachments: attachments,
+      noteMeta: noteMeta,
+      fullNotes: const [],
+      dirtyFolderIds: dirtyFolderIds,
+      dirtyNoteIds: {
+        for (final row in noteMeta)
+          if (row.dirty) row.id,
+      },
+      dirtyAttachmentIds: dirtyAttachmentIds,
+      blobPresent: blobPresent,
+      noteFingerprints: fingerprints,
+      // Discendenti tombstone una volta per giro sullo snapshot
+      // locale: ogni ri-pianificazione li riusa.
+      descendants: tombstoneDescendantsFromMeta(
+        folders: folders,
+        notes: noteMeta,
+        attachments: attachments,
+      ),
+      metaPath: true,
+      contentCache: contentCache,
+    );
+  }
+
+  /// Percorso storico intero (fallback per-giro): righe complete e
+  /// hash ricalcolati una volta per giro, come prima dell'impronta.
+  Future<_LocalSnapshot> _loadLocalFull({
+    required List<FolderRow> folders,
+    required List<AttachmentRow> attachments,
+    required Set<String> blobPresent,
+    required Set<String> dirtyFolderIds,
+    required Set<String> dirtyAttachmentIds,
+  }) async {
+    final notes = await _notesDao.getAllIncludingDeleted();
+    final dirtyNoteIds = await _notesDao.dirtyIds();
+    final fingerprints = {
+      for (final r in notes) r.id: computeNoteContentFingerprint(r.content),
+    };
+    return _LocalSnapshot(
+      folders: folders,
+      attachments: attachments,
+      noteMeta: [
+        for (final r in notes)
+          NoteMetaRow(
+            id: r.id,
+            title: r.title,
+            folderId: r.folderId,
+            isFavorite: r.isFavorite,
+            isPinned: r.isPinned,
+            orderIndex: r.orderIndex,
+            createdAt: r.createdAt,
+            updatedAt: r.updatedAt,
+            deletedAt: r.deletedAt,
+            dirty: dirtyNoteIds.contains(r.id),
+            contentHash: fingerprints[r.id]!.hash,
+            contentBytes: fingerprints[r.id]!.bytes,
+          ),
+      ],
+      fullNotes: notes,
+      dirtyFolderIds: dirtyFolderIds,
+      dirtyNoteIds: dirtyNoteIds,
+      dirtyAttachmentIds: dirtyAttachmentIds,
+      blobPresent: blobPresent,
+      noteFingerprints: fingerprints,
+      descendants: tombstoneDescendants(
+        folders: folders,
+        notes: notes,
+        attachments: attachments,
+      ),
+      metaPath: false,
+      contentCache: {for (final r in notes) r.id: r.content},
+    );
+  }
+
+  Future<Set<String>> _blobPresent(List<AttachmentRow> attachments) async {
     final blobPresent = <String>{};
     final activeAttachments = [
       for (final row in attachments)
@@ -1321,33 +1610,161 @@ class WebDavSyncRunner {
         if (present[j++]) blobPresent.add(row.id);
       }
     }
-    // Hash contenuti calcolati UNA volta per giro (memo): ogni
-    // ri-pianificazione li riusa invece di ri-hashare la libreria.
-    final noteHashes = {
-      for (final r in notes) r.id: noteContentHashAndSize(r.content),
+    return blobPresent;
+  }
+
+  /// Id nota il cui contenuto LOCALE snapshot serve davvero al piano:
+  /// upload a contenuto locale, apply a sorgente locale/tombstone o
+  /// remoto già presente in locale con lo stesso hash, copie di
+  /// conflitto con perdente locale, markClean (confronto riga intera
+  /// del DAO). Se i byte giusti sono già in cache download/conflitto
+  /// (stesso hash = stessi byte) il contenuto locale non serve.
+  Set<String> _neededLocalContentIds(
+    WebDavMergePlan plan, {
+    required _LocalSnapshot local,
+    required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
+  }) {
+    bool cachedBytesMatch(String id, String sha256) {
+      final downloaded = downloadedNoteContent[id];
+      if (downloaded != null && noteContentHash(downloaded) == sha256) {
+        return true;
+      }
+      final conflict = conflictNoteContent[id];
+      return conflict != null && noteContentHash(conflict) == sha256;
+    }
+
+    final ids = <String>{};
+    for (final upload in plan.uploads) {
+      if (upload.kind != WebDavMergeEntityKind.note) continue;
+      if (local.noteFingerprints[upload.entityId]?.hash == upload.sha256 &&
+          !cachedBytesMatch(upload.entityId, upload.sha256)) {
+        ids.add(upload.entityId);
+      }
+    }
+    for (final apply in plan.applyNotes) {
+      final id = apply.dto.id;
+      switch (apply.contentSource) {
+        case WebDavContentSource.local:
+        case WebDavContentSource.tombstone:
+          if (local.notesById.containsKey(id)) ids.add(id);
+        case WebDavContentSource.remoteManifest:
+        case WebDavContentSource.externalFile:
+          if (downloadedNoteContent[id] == null &&
+              local.noteFingerprints[id]?.hash == apply.contentHash) {
+            ids.add(id);
+          }
+        case WebDavContentSource.none:
+          break;
+      }
+    }
+    for (final copy in plan.conflictCopies) {
+      if (copy.contentAvailable && copy.loserSide == WebDavSide.local) {
+        ids.add(copy.noteId);
+      }
+    }
+    final resultingNotes = {
+      for (final n in plan.resultingManifest.notes) n.dto.id: n,
     };
-    // Discendenti tombstone una volta per giro sullo snapshot
-    // locale: ogni ri-pianificazione li riusa (prima DFS completa
-    // per piano).
-    final descendants = tombstoneDescendants(
-      folders: folders,
-      notes: notes,
-      attachments: attachments,
+    for (final id in plan.markCleanAfterSuccess.noteIds) {
+      final resulting = resultingNotes[id];
+      if (resulting == null) continue;
+      if (resulting.dto.deletedAt != null) {
+        if (local.notesById.containsKey(id)) ids.add(id);
+      } else if (local.noteFingerprints[id]?.hash == resulting.sha256 &&
+          !cachedBytesMatch(id, resulting.sha256)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  /// Carica pigro i contenuti necessari al piano, verificati contro
+  /// l'impronta snapshot. Contenuto cambiato/sparito: nota marcata
+  /// cambiata, byte mai in cache; se un upload pianificato dipende
+  /// da quei byte il giro aborta ripianificabile (412) invece di
+  /// caricare byte diversi da quelli pianificati o sovrascrivere la
+  /// modifica utente. Apply/markClean di note cambiate si saltano
+  /// nei rispettivi passi, senza abortire il resto del giro.
+  ///
+  /// Al mismatch l'impronta salvata si ripara PRIMA del 412,
+  /// protetta col contenuto corrente appena letto
+  /// (`WHERE content = ?` nel DAO): un'impronta ben formata ma
+  /// stantia (scrittura fuori dal DAO) altrimenti farebbe abortire
+  /// ogni giro allo stesso modo fino al verificatore periodico,
+  /// mentre così il retry ripianifica sull'impronta vera e
+  /// converge subito. Sicuro anche per una modifica utente vera
+  /// arrivata prima del preload: la riparazione scrive l'impronta
+  /// del suo contenuto (o non scrive nulla se il contenuto si è
+  /// mosso ancora tra lettura e riparazione), e la nota resta
+  /// marcata cambiata per questo giro, mai caricata/marcata
+  /// pulita con byte non pianificati.
+  Future<void> _preloadPlannedNoteContents(
+    WebDavMergePlan plan, {
+    required _LocalSnapshot local,
+    required Map<String, String> downloadedNoteContent,
+    required Map<String, String> conflictNoteContent,
+  }) async {
+    if (!local.metaPath) return;
+    final needed = _neededLocalContentIds(
+      plan,
+      local: local,
+      downloadedNoteContent: downloadedNoteContent,
+      conflictNoteContent: conflictNoteContent,
     );
-    return (
-      folders: folders,
-      notes: notes,
-      attachments: attachments,
-      dirtyFolderIds: await _foldersDao.dirtyIds(),
-      dirtyNoteIds: await _notesDao.dirtyIds(),
-      dirtyAttachmentIds: await _attachmentsDao.dirtyIds(),
-      blobPresent: blobPresent,
-      notesById: {for (final r in notes) r.id: r},
-      foldersById: {for (final r in folders) r.id: r},
-      attachmentsById: {for (final r in attachments) r.id: r},
-      noteHashes: noteHashes,
-      descendants: descendants,
-    );
+    final wanted = [
+      for (final id in needed)
+        if (!local.contentCache.containsKey(id) &&
+            !local.changedNoteIds.contains(id) &&
+            local.notesById.containsKey(id))
+          id,
+    ];
+    if (wanted.isNotEmpty) {
+      final contents = await _notesDao.getContentsByIds(wanted);
+      final repairs = <({String id, String content})>[];
+      for (final id in wanted) {
+        final content = contents[id];
+        if (content == null) {
+          local.changedNoteIds.add(id);
+        } else if (computeNoteContentFingerprint(content) !=
+            local.noteFingerprints[id]) {
+          local.changedNoteIds.add(id);
+          repairs.add((id: id, content: content));
+        } else {
+          local.contentCache[id] = content;
+        }
+      }
+      // Riparazione protetta prima dell'eventuale 412 sotto (vedi
+      // doc): best effort a blocchi, un suo fallimento non cambia
+      // l'esito del giro (nota cambiata / 412 ripianificabile) e
+      // il prossimo giro riprova.
+      for (var i = 0; i < repairs.length; i += 32) {
+        await Future.wait([
+          for (final repair in repairs.skip(i).take(32))
+            () async {
+              try {
+                await _notesDao.repairFingerprintIfContentUnchanged(
+                  repair.id,
+                  repair.content,
+                );
+              } catch (_) {
+                // Best effort dichiarato sopra.
+              }
+            }(),
+        ]);
+      }
+    }
+    for (final upload in plan.uploads) {
+      if (upload.kind == WebDavMergeEntityKind.note &&
+          needed.contains(upload.entityId) &&
+          local.changedNoteIds.contains(upload.entityId)) {
+        throw const WebDavException(
+          WebDavErrorKind.preconditionFailed,
+          statusCode: 412,
+          retryable: true,
+        );
+      }
+    }
   }
 
   Future<WebDavOrderingSnapshot?> _localOrdering(WebDavSyncState state) async {
@@ -1693,7 +2110,7 @@ class WebDavSyncRunner {
   >
   _executeDownloads(
     WebDavMergePlan plan, {
-    required dynamic local,
+    required _LocalSnapshot local,
     required WebDavManifestSnapshot snapshot,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
@@ -1918,12 +2335,14 @@ class WebDavSyncRunner {
 
   /// Ripresa primo sync interrotto: ogni file remoto è temp oppure
   /// corrisponde a una riga locale attiva con stesso hash/dimensione.
+  /// Per le note basta l'impronta snapshot: nessun contenuto locale
+  /// caricato per confrontare i byte remoti.
   Future<bool> _isResumableFirstSync(
     List<WebDavRemoteFile> remoteFiles,
-    dynamic local,
+    _LocalSnapshot local,
   ) async {
-    final notesById = local.notesById as Map<String, NoteRow>;
-    final attachmentsById = local.attachmentsById as Map<String, AttachmentRow>;
+    final notesById = local.notesById;
+    final attachmentsById = local.attachmentsById;
     for (final file in remoteFiles) {
       if (file.path.contains('.scripta-tmp-')) continue;
       final segments = file.path.split('/');
@@ -1937,10 +2356,7 @@ class WebDavSyncRunner {
         final bytes = await client
             .getBytes(pathSegments(file.path), maxBytes: kWebDavNoteMaxBytes)
             .then((d) => d.bytes);
-        final memo =
-            (local.noteHashes
-                as Map<String, ({String hash, int size})>)[row.id];
-        if (sha256Hex(bytes) != (memo?.hash ?? noteContentHash(row.content))) {
+        if (sha256Hex(bytes) != local.noteFingerprints[row.id]?.hash) {
           return false;
         }
       } else if (segments[0] == 'attachments') {
@@ -1973,21 +2389,21 @@ class WebDavSyncRunner {
   String _finalNoteContent(
     String noteId, {
     required String? expectedSha256,
-    required dynamic local,
+    required _LocalSnapshot local,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
   }) {
     // Scelta per hash atteso dal piano: in cache possono coesistere
-    // contenuto locale, vincente scaricato e perdente da preservare.
-    final row = (local.notesById as Map<String, NoteRow>)[noteId];
-    final memo =
-        (local.noteHashes as Map<String, ({String hash, int size})>)[noteId];
-    if (row != null &&
-        (expectedSha256 == null || memo?.hash == expectedSha256)) {
-      return row.content;
+    // contenuto locale snapshot (caricato pigro e verificato contro
+    // l'impronta), vincente scaricato e perdente da preservare.
+    final snapshotContent = local.contentCache[noteId];
+    if (snapshotContent != null &&
+        (expectedSha256 == null ||
+            local.noteFingerprints[noteId]?.hash == expectedSha256)) {
+      return snapshotContent;
     }
     final candidates = <String?>[
-      row?.content,
+      snapshotContent,
       downloadedNoteContent[noteId],
       conflictNoteContent[noteId],
     ];
@@ -2003,15 +2419,21 @@ class WebDavSyncRunner {
 
   Future<List<String>> _applyPlan(
     WebDavMergePlan plan, {
-    required dynamic local,
+    required _LocalSnapshot local,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
   }) async {
-    final localNotes = local.notesById as Map<String, NoteRow>;
-    final localFolders = local.foldersById as Map<String, FolderRow>;
-    final localAttachments =
-        local.attachmentsById as Map<String, AttachmentRow>;
+    final localNotes = local.notesById;
+    final localFolders = local.foldersById;
+    final localAttachments = local.attachmentsById;
+    // Contenuti necessari verificati PRIMA della transazione.
+    await _preloadPlannedNoteContents(
+      plan,
+      local: local,
+      downloadedNoteContent: downloadedNoteContent,
+      conflictNoteContent: conflictNoteContent,
+    );
     final db = await AppDatabase.instance.db;
     final conflictCopyIds = <String>[];
     await db.transaction((txn) async {
@@ -2062,10 +2484,58 @@ class WebDavSyncRunner {
       final currentFolders = await currentRows('folders', [
         for (final dto in plan.applyFolders) dto.id,
       ]);
-      final currentNotes = await currentRows('notes', [
+      final noteIdsToCheck = [
         for (final apply in plan.applyNotes) apply.dto.id,
         for (final copy in plan.conflictCopies) copy.noteId,
-      ]);
+      ];
+      // Stale-check note riprogettato su metadati + impronta: nel
+      // percorso metadati si rileggono solo le colonne metadati e
+      // l'impronta (niente contenuti), e il contenuto si confronta
+      // per impronta. Se l'impronta corrente manca/è malformata, in
+      // dubbio si carica il contenuto di quella sola nota e si
+      // confronta davvero (mai fidarsi, mai sovrascrivere). Nel
+      // fallback per-giro resta il confronto storico riga intera.
+      final currentNoteMeta = <String, NoteMetaRow>{};
+      final currentNoteContents = <String, String>{};
+      Map<String, Map<String, Object?>> currentNotes = const {};
+      if (local.metaPath) {
+        final list = noteIdsToCheck.toSet().toList();
+        for (var i = 0; i < list.length; i += 400) {
+          final chunk = list.skip(i).take(400).toList();
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await txn.rawQuery(
+            'SELECT id, title, folder_id, is_favorite, is_pinned, '
+            'order_index, created_at, updated_at, deleted_at, dirty, '
+            '$noteContentHashColumn, $noteContentBytesColumn '
+            'FROM notes WHERE id IN ($placeholders)',
+            chunk,
+          );
+          for (final row in rows) {
+            final meta = NoteMetaRow.fromMap(row);
+            currentNoteMeta[meta.id] = meta;
+          }
+        }
+        final doubtfulIds = [
+          for (final id in list)
+            if (localNotes[id] != null &&
+                currentNoteMeta[id] != null &&
+                currentNoteMeta[id]!.fingerprint == null)
+              id,
+        ];
+        for (var i = 0; i < doubtfulIds.length; i += 400) {
+          final chunk = doubtfulIds.skip(i).take(400).toList();
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await txn.rawQuery(
+            'SELECT id, content FROM notes WHERE id IN ($placeholders)',
+            chunk,
+          );
+          for (final row in rows) {
+            currentNoteContents[row['id'] as String] = row['content'] as String;
+          }
+        }
+      } else {
+        currentNotes = await currentRows('notes', noteIdsToCheck);
+      }
       final currentAttachments = await currentRows('attachments', [
         for (final apply in plan.applyAttachments) apply.dto.id,
       ]);
@@ -2074,8 +2544,49 @@ class WebDavSyncRunner {
         currentFolders[id],
         ignore: const {'dirty', 'is_expanded', 'order_index'},
       );
-      bool noteStale(String id) =>
-          stale(localNotes[id]?.toMap(), currentNotes[id]);
+      final fullNotesById = {for (final r in local.fullNotes) r.id: r};
+      bool noteStale(String id) {
+        // Contenuto già risultato cambiato al caricamento pigro:
+        // stale a prescindere da cosa dice l'impronta corrente.
+        if (local.changedNoteIds.contains(id)) return true;
+        if (!local.metaPath) {
+          return stale(fullNotesById[id]?.toMap(), currentNotes[id]);
+        }
+        final snapshot = localNotes[id];
+        final current = currentNoteMeta[id];
+        if (snapshot == null || current == null) {
+          return snapshot != null || current != null;
+        }
+        // Metadati: tutti tranne dirty (come il confronto storico,
+        // che ignorava dirty: una modifica utente muove anche
+        // updated_at/contenuto, quindi resta rilevata).
+        if (snapshot.title != current.title ||
+            snapshot.folderId != current.folderId ||
+            snapshot.isFavorite != current.isFavorite ||
+            snapshot.isPinned != current.isPinned ||
+            snapshot.orderIndex != current.orderIndex ||
+            snapshot.createdAt != current.createdAt ||
+            snapshot.updatedAt != current.updatedAt ||
+            snapshot.deletedAt != current.deletedAt) {
+          return true;
+        }
+        final snapshotFingerprint = local.noteFingerprints[id];
+        final currentFingerprint = current.fingerprint;
+        if (currentFingerprint != null) {
+          return currentFingerprint != snapshotFingerprint;
+        }
+        // Impronta corrente assente/malformata: confronto contenuto.
+        final currentContent = currentNoteContents[id];
+        if (currentContent == null || snapshotFingerprint == null) {
+          return true;
+        }
+        final snapshotContent = local.contentCache[id];
+        return snapshotContent != null
+            ? currentContent != snapshotContent
+            : computeNoteContentFingerprint(currentContent) !=
+                  snapshotFingerprint;
+      }
+
       bool attachmentStale(String id) => stale(
         localAttachments[id]?.toMap(),
         currentAttachments[id],
@@ -2090,24 +2601,35 @@ class WebDavSyncRunner {
       final noteRows = <NoteRow>[];
       for (final apply in plan.applyNotes) {
         if (noteStale(apply.dto.id)) continue;
+        // Contenuto locale solo dalla cache snapshot verificata
+        // (dto.content del piano può essere vuoto nel percorso
+        // metadati e non fa mai fede).
         final content = switch (apply.contentSource) {
           WebDavContentSource.local =>
-            localNotes[apply.dto.id]?.content ?? apply.dto.content,
+            local.contentCache[apply.dto.id] ??
+                (throw const WebDavException(WebDavErrorKind.checksumMismatch)),
           WebDavContentSource.remoteManifest ||
           WebDavContentSource.externalFile =>
             downloadedNoteContent[apply.dto.id] ??
                 // Contenuto già locale con lo stesso hash (es. manifest
                 // riscritto da recovery prev): nessun download era
                 // necessario, il contenuto locale è quello giusto.
-                (localNotes[apply.dto.id] != null &&
-                        noteContentHash(localNotes[apply.dto.id]!.content) ==
-                            apply.contentHash
-                    ? localNotes[apply.dto.id]!.content
+                (local.noteFingerprints[apply.dto.id]?.hash ==
+                            apply.contentHash &&
+                        local.contentCache[apply.dto.id] != null
+                    ? local.contentCache[apply.dto.id]!
                     : throw const WebDavException(
                         WebDavErrorKind.checksumMismatch,
                       )),
           WebDavContentSource.tombstone =>
-            localNotes[apply.dto.id]?.content ?? '',
+            local.contentCache[apply.dto.id] ??
+                // Nota locale esistente senza contenuto snapshot in
+                // cache: mai tombstonare svuotandola, meglio abortire.
+                (localNotes.containsKey(apply.dto.id)
+                    ? throw const WebDavException(
+                        WebDavErrorKind.checksumMismatch,
+                      )
+                    : ''),
           WebDavContentSource.none => throw const WebDavException(
             WebDavErrorKind.checksumMismatch,
           ),
@@ -2130,7 +2652,7 @@ class WebDavSyncRunner {
           continue;
         }
         final content = switch (copy.loserSide) {
-          WebDavSide.local => localNotes[copy.noteId]?.content,
+          WebDavSide.local => local.contentCache[copy.noteId],
           WebDavSide.remote =>
             conflictNoteContent[copy.noteId] ??
                 downloadedNoteContent[copy.noteId],
@@ -2251,15 +2773,13 @@ class WebDavSyncRunner {
 
   Future<void> _markCleanAndPurge(
     WebDavMergePlan plan, {
-    required dynamic local,
+    required _LocalSnapshot local,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
     required DatabaseExecutor executor,
   }) async {
-    final localNotes = local.notesById as Map<String, NoteRow>;
-    final localAttachments =
-        local.attachmentsById as Map<String, AttachmentRow>;
+    final localAttachments = local.attachmentsById;
     final resultingNotes = {
       for (final n in plan.resultingManifest.notes) n.dto.id: n,
     };
@@ -2279,19 +2799,24 @@ class WebDavSyncRunner {
     ], executor: executor);
     await _notesDao.markSynced([
       for (final id in plan.markCleanAfterSuccess.noteIds)
-        if (resultingNotes[id] case final n?)
-          noteDtoToRow(
-            n.dto,
-            n.dto.deletedAt != null
-                ? (localNotes[id]?.content ?? '')
-                : _finalNoteContent(
-                    id,
-                    expectedSha256: n.sha256,
-                    local: local,
-                    downloadedNoteContent: downloadedNoteContent,
-                    conflictNoteContent: conflictNoteContent,
-                  ),
-          ),
+        // Nota cambiata durante il giro prima del caricamento pigro:
+        // resta dirty e parte al giro di recupero, mai marcata
+        // pulita con contenuto non suo. (Cambiata dopo il
+        // caricamento: la protegge il confronto riga intera DAO.)
+        if (!local.changedNoteIds.contains(id))
+          if (resultingNotes[id] case final n?)
+            noteDtoToRow(
+              n.dto,
+              n.dto.deletedAt != null
+                  ? (local.contentCache[id] ?? '')
+                  : _finalNoteContent(
+                      id,
+                      expectedSha256: n.sha256,
+                      local: local,
+                      downloadedNoteContent: downloadedNoteContent,
+                      conflictNoteContent: conflictNoteContent,
+                    ),
+            ),
     ], executor: executor);
     await _attachmentsDao.markSynced([
       for (final id in plan.markCleanAfterSuccess.attachmentIds)

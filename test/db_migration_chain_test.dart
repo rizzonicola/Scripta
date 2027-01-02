@@ -162,7 +162,7 @@ void main() {
 
     final db = await AppDatabase.instance.db;
 
-    expect(await pragma(db, 'user_version'), 5);
+    expect(await pragma(db, 'user_version'), 6);
     expect(
       (await pragma(db, 'journal_mode') as String).toLowerCase(),
       'wal',
@@ -204,7 +204,10 @@ void main() {
       await columnNames(db, 'folders'),
       containsAll(<String>{'dirty', 'order_index'}),
     );
-    expect(await columnNames(db, 'notes'), contains('dirty'));
+    expect(
+      await columnNames(db, 'notes'),
+      containsAll(<String>{'dirty', 'content_hash', 'content_bytes'}),
+    );
     expect(
       await columnNames(db, 'attachments'),
       containsAll(<String>{'sha256', 'upload_state', 'dirty'}),
@@ -241,6 +244,15 @@ void main() {
       notes['gone-note']!['dirty'],
       1,
       reason: 'la cancellazione non propagata deve restare da inviare',
+    );
+
+    // Impronta (v6): la catena non fa backfill, resta NULL per tutte
+    // (sconosciuta, mai "uguale, saltala": vedi note_content_hash.dart).
+    expect(
+      notes.values.every(
+        (r) => r['content_hash'] == null && r['content_bytes'] == null,
+      ),
+      isTrue,
     );
 
     // sync_meta sopravvive alla catena, cursore incluso.
@@ -294,7 +306,7 @@ void main() {
     await v2.close();
 
     final db = await AppDatabase.instance.db;
-    expect(await pragma(db, 'user_version'), 5);
+    expect(await pragma(db, 'user_version'), 6);
 
     final tombstoneIndexes = await db.rawQuery(
       "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
@@ -319,12 +331,12 @@ void main() {
 
   test('downgrade: DB più nuovo dell\'app fallisce senza toccare i dati',
       () async {
-    // Un DB "del futuro" (versione 6) con una nota: aprirlo con l'app
-    // (versione 5) non deve riuscire in silenzio né azzerare user_version.
+    // Un DB "del futuro" (versione 7) con una nota: aprirlo con l'app
+    // (versione 6) non deve riuscire in silenzio né azzerare user_version.
     final future = await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 6,
+        version: 7,
         onCreate: (db, _) async {
           await db.execute('''
             CREATE TABLE notes (
@@ -360,9 +372,9 @@ void main() {
     // versione dell'app abbastanza nuova potrà ancora aprirlo.
     final reopened = await databaseFactory.openDatabase(
       dbPath,
-      options: OpenDatabaseOptions(version: 6),
+      options: OpenDatabaseOptions(version: 7),
     );
-    expect(await pragma(reopened, 'user_version'), 6);
+    expect(await pragma(reopened, 'user_version'), 7);
     final rows = await reopened.query('notes');
     expect(rows.single['content'], 'non perdere');
     await reopened.close();
