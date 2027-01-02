@@ -499,8 +499,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   final Duration loginBudget;
 
   /// Capability annunciate dal server, per URL (Y-14). Si aggiornano a ogni
-  /// risposta 200 di sync; una risposta senza `caps` cancella la voce.
-  final Map<String, ServerCaps> _capsByUrl = {};
+  /// risposta 200 di sync. Una risposta senza `caps` registra un null
+  /// esplicito: "note e assenti" (server vecchio) resta distinto da
+  /// "mai viste" (chiave assente), così un'azione esplicita sugli
+  /// allegati non chiede il prompt LAN a ogni tentativo su un server
+  /// che le caps non le annuncerà mai.
+  final Map<String, ServerCaps?> _capsByUrl = {};
   final _uuid = const Uuid();
 
   /// Cambia a ogni login/logout/401: una risposta partita nella sessione
@@ -696,7 +700,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         state.isAuthenticated &&
         !_inTransition &&
         !state.isWebDav &&
-        serverCaps == null;
+        !_capsByUrl.containsKey(_capsKey(state.serverUrl));
     bridge.onUploaded = onAttachmentsChanged;
     bridge.onQuotaExceeded = markQuotaExceededFromTransfer;
     bridge.isWebDavTransport = () => state.isWebDav;
@@ -784,12 +788,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       url.trim().replaceAll(RegExp(r'/+$'), '');
 
   void _rememberServerCaps(String serverUrl, ServerCaps? caps) {
-    final key = _capsKey(serverUrl);
-    if (caps == null) {
-      _capsByUrl.remove(key);
-    } else {
-      _capsByUrl[key] = caps;
-    }
+    // Anche null si registra: caps note-assenti, non ignote.
+    _capsByUrl[_capsKey(serverUrl)] = caps;
   }
 
   /// `expires_at` della login è in SECONDI Unix (come `exp` di un JWT), mentre
@@ -2500,6 +2500,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           // Wipe/salvataggio già iniziati: la vecchia sessione non è più
           // coerente coi dati locali e non deve restare riutilizzabile (né
           // inviabile al nuovo server): si cancella l'intera sessione.
+          // Il discard settings del percorso riuscito qui non è ancora
+          // avvenuto: senza, un payload nato sotto la vecchia identità
+          // sopravviverebbe alla chiusura e partirebbe sul prossimo
+          // login (wasAuthenticated ormai false, nessun discard lì).
+          // Sincrono, prima di ogni await che potrebbe a sua volta
+          // fallire.
+          _ref.read(settingsProvider.notifier).discardPendingPush();
           await _withSessionWriteLock(() async {
             if (_sessionGeneration != generation) return;
             await _clearAuthCredentials();
@@ -3598,6 +3605,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       }
       return false;
     }
+    // Riverifica sincrona dopo il gate, prima della richiesta:
+    // _authorizedRequest cattura la generazione CORRENTE, quindi uno
+    // switch durante il prompt (anche verso un altro account sullo
+    // stesso server, dove il binding token↔URL non distingue)
+    // farebbe partire il reset come nuova identità; il controllo
+    // dopo la risposta arriverebbe a mutazione remota avvenuta.
+    if (!mounted ||
+        _inTransition ||
+        !_isCurrentSession(generation) ||
+        !state.isAuthenticated ||
+        state.isWebDav ||
+        serverUrl != state.serverUrl) {
+      return false;
+    }
     try {
       final version = await _authorizedRequest(
         expectedServerUrl: serverUrl,
@@ -3865,6 +3886,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // un'altra identità. Manuale/drain/accodato durante la
         // transizione restano intatti sopra.
         _resyncRequested = false;
+      } else if (ok &&
+          _resyncRequested &&
+          !_resyncQueuedManual &&
+          !_drainQueuedBehindRound &&
+          !_inTransition) {
+        // Automatico rimasto dopo un giro riuscito: i giri di
+        // recupero lo hanno già avuto in mano e non lo hanno servito
+        // (auth-blocked nato nel giro, o follow-up esauriti). Come
+        // sopra non resta appeso a farsi servire da una transizione
+        // successiva; un manuale accodato non passa di qui.
+        _resyncRequested = false;
+        _resyncQueuedDuringTransition = false;
       }
     }
   }
@@ -3912,6 +3945,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           }
           return false;
         }
+      }
+      // Riverifica prima del gate: la lettura delle credenziali
+      // WebDAV è un await, e uno switch in quella finestra non deve
+      // far comparire il prompt per l'URL della vecchia identità
+      // (nessuna rete partirebbe comunque, grazie alla riverifica
+      // dopo il gate: qui si evita solo il prompt stale).
+      if (!mounted ||
+          _inTransition ||
+          !_isCurrentSession(generation) ||
+          state.isWebDav != wasWebDav ||
+          (!wasWebDav && serverUrl != state.serverUrl)) {
+        return false;
       }
       // Sessione LAN già collegata prima di questa versione (o permesso
       // revocato): senza il permesso il giro resterebbe in timeout.

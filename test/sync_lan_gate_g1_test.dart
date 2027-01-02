@@ -61,7 +61,11 @@ class FakeLan extends LocalNetworkPermissionService {
     }
     interactiveCalls.add(interactive);
     urls.add(url);
-    await gateBlock?.future;
+    // One-shot: solo la prima chiamata resta bloccata, le successive
+    // (es. il login dello switch durante il gate) passano.
+    final block = gateBlock;
+    gateBlock = null;
+    await block?.future;
     return denied
         ? LocalNetworkPermissionResult.denied
         : LocalNetworkPermissionResult.granted;
@@ -73,8 +77,20 @@ class MemoryStorage extends SecureStorageService {
   StoredSession? session;
   StoredWebDavCredentials? webdav;
 
+  /// saveSession lancia (fallimento storage dopo destructiveStarted).
+  bool failSaveSession = false;
+
+  /// Prima lettura credenziali WebDAV bloccata finché rilasciata
+  /// (one-shot: le letture successive passano).
+  Completer<void>? blockNextWebDavRead;
+  bool webDavReadBlocked = false;
+
   @override
-  Future<void> saveSession(StoredSession s) async => session = s;
+  Future<void> saveSession(StoredSession s) async {
+    if (failSaveSession) throw StateError('storage boom');
+    session = s;
+  }
+
   @override
   Future<StoredSession?> getSession() async => session;
   @override
@@ -97,7 +113,19 @@ class MemoryStorage extends SecureStorageService {
   Future<void> saveWebDavCredentials(StoredWebDavCredentials c) async =>
       webdav = c;
   @override
-  Future<StoredWebDavCredentials?> getWebDavCredentials() async => webdav;
+  Future<StoredWebDavCredentials?> getWebDavCredentials() async {
+    // Snapshot a inizio lettura: una lettura concorrente con la
+    // rimozione del bundle può restituire le credenziali vecchie.
+    final snapshot = webdav;
+    final block = blockNextWebDavRead;
+    if (block != null) {
+      blockNextWebDavRead = null;
+      webDavReadBlocked = true;
+      await block.future;
+    }
+    return snapshot;
+  }
+
   @override
   Future<void> clearWebDavCredentials() async => webdav = null;
 }
@@ -118,6 +146,13 @@ class CountingApi {
 
   /// Prima sync bloccata finché il test non la rilascia, poi 500.
   Completer<void>? blockFirstSync;
+
+  /// Risposta sync senza caps (server vecchio).
+  bool syncCaps = true;
+
+  /// Ogni sync bloccata su un gate rilasciabile in sequenza, poi 200.
+  bool blockSyncs = false;
+  final List<Completer<void>> syncGates = [];
 
   http.Client get client => MockClient(_handle);
 
@@ -163,13 +198,18 @@ class CountingApi {
             headers: json200,
           );
         }
+        if (blockSyncs) {
+          final syncGate = Completer<void>();
+          syncGates.add(syncGate);
+          await syncGate.future;
+        }
         return http.Response(
           json.encode({
             'server_time': 1000,
             'full_resync': false,
             'folders': <Object>[],
             'notes': <Object>[],
-            'caps': {'attachments': true},
+            if (syncCaps) 'caps': {'attachments': true},
           }),
           200,
           headers: json200,
@@ -214,6 +254,27 @@ class CountingApi {
       default:
         return http.Response('{}', 200, headers: json200);
     }
+  }
+}
+
+/// Gateway settings finto: primo invio bloccato poi unsupported,
+/// successivi registrati e unsupported. Serve il percorso unsupported
+/// con modifica in debounce durante l'invio, non riproducibile in
+/// modo deterministico dal trasporto vero (risposta immediata).
+class FakeSettingsGateway implements SyncSettingsGateway {
+  final List<UserSettingsDto> pushes = [];
+  Completer<void>? firstPushGate;
+
+  @override
+  bool get isAuthenticated => true;
+
+  @override
+  Future<SyncSettingsPushOutcome> pushUserSettings(
+    UserSettingsDto settings,
+  ) async {
+    pushes.add(settings);
+    if (pushes.length == 1) await firstPushGate?.future;
+    return SyncSettingsPushOutcome.unsupported;
   }
 }
 
@@ -827,7 +888,8 @@ void main() {
       token: 'token-A',
     );
     lan.denied = false;
-    lan.gateBlock = Completer<void>();
+    final gateBlock = Completer<void>();
+    lan.gateBlock = gateBlock;
     api.healthCalls = 0;
     final check = notifier.checkConnection(manual: true);
     await waitUntil(() async => lan.interactiveCalls.length == 1);
@@ -841,8 +903,7 @@ void main() {
       ),
       isTrue,
     );
-    lan.gateBlock!.complete();
-    lan.gateBlock = null;
+    gateBlock.complete();
 
     expect(await check, isFalse);
     expect(api.healthCalls, 0, reason: 'niente health sul vecchio server');
@@ -1070,5 +1131,278 @@ void main() {
     expect(lan.interactiveCalls, [true], reason: 'prompt esplicito');
     expect(api.requests, isEmpty, reason: 'gate negato: zero rete');
     expect(service.progress.value['d']?.error, TransferError.network);
+  });
+
+  test('settings: modifica in debounce durante PUT, PUT sent prima del '
+      'debounce, il nuovo payload parte comunque', () async {
+    final (container, _) = await seedBackend('https://sync.example.com');
+    final settings = container.read(settingsProvider.notifier);
+    api.blockPutCall = 1;
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => api.settingsPuts == 1 && api.putGate != null);
+
+    // Modifica durante la PUT SENZA flush esplicito: resta in
+    // debounce (400 ms), payload non ancora accodato. La PUT finisce
+    // prima del debounce: il suo sent non deve azzerare il pending
+    // della modifica più recente.
+    await settings.setThemeMode(ThemeMode.light);
+    api.putGate!.complete();
+
+    await waitUntil(() async => api.settingsPuts == 2);
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(api.settingsPutBodies.last, contains('"theme":"light"'));
+  });
+
+  test('settings unsupported: modifica in debounce durante l\'invio '
+      'non viene persa', () async {
+    final gateway = FakeSettingsGateway()..firstPushGate = Completer<void>();
+    final registry = SyncSettingsGatewayRegistry()..register(gateway);
+    final container = ProviderContainer(
+      overrides: [syncSettingsGatewayProvider.overrideWithValue(registry)],
+    );
+    addTearDown(container.dispose);
+    final settings = container.read(settingsProvider.notifier);
+
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => gateway.pushes.length == 1);
+
+    await settings.setThemeMode(ThemeMode.light);
+    gateway.firstPushGate!.complete();
+
+    await waitUntil(() async => gateway.pushes.length == 2);
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(gateway.pushes.last.theme, 'light');
+  });
+
+  test('login distruttivo fallito: payload della vecchia identità '
+      'scartato, non parte sul login successivo', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    final settings = container.read(settingsProvider.notifier);
+    // Payload di A deferred (gate LAN negato).
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(settings.hasPendingRemotePush, isTrue);
+    expect(api.settingsPuts, 0);
+
+    // Switch A -> B: wipe avvenuto, salvataggio sessione fallisce.
+    lan.denied = false;
+    storage.failSaveSession = true;
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isFalse,
+    );
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+    expect(
+      settings.hasPendingRemotePush,
+      isFalse,
+      reason: 'payload di A scartato alla chiusura distruttiva',
+    );
+
+    // Login successivo su B (wasAuthenticated false): niente PUT di A.
+    storage.failSaveSession = false;
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(api.settingsPuts, 0, reason: 'payload di A mai inviato a B');
+    expect(container.read(syncProvider).username, 'B');
+  });
+
+  test('settings deferred: re-login stessa identità lo conserva e '
+      'lo invia', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    final settings = container.read(settingsProvider.notifier);
+    // Caricamento iniziale settings assestato, altrimenti la sua
+    // lettura prefs sovrascrive la modifica appena fatta.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(settings.hasPendingRemotePush, isTrue);
+    expect(api.settingsPuts, 0);
+
+    lan.denied = false;
+    expect(
+      await notifier.login(
+        serverUrl: 'http://192.168.1.10:8080',
+        username: 'A',
+        password: 'secret',
+      ),
+      isTrue,
+    );
+    await waitUntil(() async => api.settingsPuts == 1);
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(api.settingsPutAuth, ['Bearer token-A']);
+    expect(api.settingsPutBodies.single, contains('"theme":"dark"'));
+  });
+
+  test('resetOrdering: switch durante il gate verso altro account '
+      'stesso server, zero mutazione remota su B', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    lan.denied = false;
+    final gateBlock = Completer<void>();
+    lan.gateBlock = gateBlock;
+    final reset = notifier.resetOrdering();
+    await waitUntil(() async => lan.interactiveCalls.length == 1);
+
+    // Switch A -> B sullo stesso server mentre il prompt è aperto:
+    // il gate del login non è bloccato (one-shot).
+    expect(
+      await notifier.login(
+        serverUrl: 'http://192.168.1.10:8080',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    gateBlock.complete();
+
+    expect(await reset, isFalse);
+    expect(
+      api.requests.where((r) => r.contains('/api/v1/ordering/reset')),
+      isEmpty,
+      reason: 'nessun reset remoto come B',
+    );
+    expect(container.read(syncProvider).username, 'B');
+  });
+
+  test('sync WebDAV: switch durante la lettura credenziali, niente '
+      'prompt stale per la vecchia identità', () async {
+    lan.denied = false;
+    final (container, notifier) = await seedWebDav(
+      'http://192.168.1.10/remote.php/dav/files/user/Scripta',
+    );
+    final readBlock = Completer<void>();
+    storage.blockNextWebDavRead = readBlock;
+    final round = notifier.triggerSync();
+    await waitUntil(() async => storage.webDavReadBlocked);
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    lan.interactiveCalls.clear();
+    readBlock.complete();
+
+    expect(await round, isFalse);
+    expect(
+      lan.interactiveCalls,
+      isEmpty,
+      reason: 'nessun prompt per l\'URL WebDAV della vecchia identità',
+    );
+    expect(server.requests, isEmpty);
+    expect(container.read(syncProvider).username, 'B');
+    // Il primo giro di B, accodato dietro il round stale, viene
+    // servito a round finito: lascialo assestare prima del dispose.
+    await waitUntil(() async => api.syncCalls == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+  });
+
+  test('allegati espliciti con caps note-assenti: niente prompt LAN '
+      'in più', () async {
+    final (container, notifier) = await seedBackend('http://192.168.1.10:8080');
+    // Sync riuscita su server vecchio senza caps: ora sono
+    // note-assenti, non ignote.
+    lan.denied = false;
+    api.syncCaps = false;
+    expect(await notifier.triggerSync(), isTrue);
+    expect(notifier.serverCaps, isNull);
+    lan.interactiveCalls.clear();
+    api.requests.clear();
+
+    await AttachmentsDao().insert(
+      AttachmentRow(
+        id: 'd',
+        name: 'd.pdf',
+        folderId: null,
+        kind: 'pdf',
+        mime: 'application/pdf',
+        sizeBytes: 10,
+        sha256: 'a' * 64,
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        uploadState: 0,
+      ),
+    );
+    lan.denied = true;
+    final service = container.read(attachmentTransferServiceProvider);
+    await service.enqueueDownload('d', userInitiated: true);
+    expect(
+      lan.interactiveCalls,
+      isEmpty,
+      reason: 'caps note-assenti: nessun prompt esplicito',
+    );
+    expect(api.requests, isEmpty);
+    expect(service.progress.value['d']?.error, TransferError.network);
+  });
+
+  test('automatico rimasto dopo follow-up esauriti: una transizione '
+      'successiva non lo serve', () async {
+    final (container, notifier) = await seedBackend('https://sync.example.com');
+    api.blockSyncs = true;
+    final first = notifier.triggerSync(manual: false);
+    // Giro iniziale + 2 follow-up, ognuno con un automatico accodato
+    // durante il giro: dopo il terzo i follow-up sono esauriti e
+    // l'ultimo automatico resta in mano al finally.
+    for (var call = 1; call <= 3; call++) {
+      await waitUntil(() async => api.syncCalls == call);
+      expect(await notifier.triggerSync(manual: false), isFalse);
+      api.syncGates[call - 1].complete();
+    }
+    expect(await first, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(api.syncCalls, 3);
+
+    api.blockSyncs = false;
+    api.loginStatus = 401;
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'mario',
+        password: 'wrong',
+      ),
+      isFalse,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(api.syncCalls, 3, reason: 'automatico stale non servito');
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
   });
 }

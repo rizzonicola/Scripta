@@ -361,7 +361,13 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         switch (outcome) {
           case SyncSettingsPushOutcome.sent:
             _cancelRemotePushRetry();
-            if (_queuedPayload == null && epoch == _pushEpoch) {
+            // Pending azzerato solo se la PUT copriva l'ultima
+            // modifica: una modifica arrivata durante la PUT è ancora
+            // in debounce (payload non accodato, revisione avanzata)
+            // e il suo timer deve poterla inviare.
+            if (_queuedPayload == null &&
+                epoch == _pushEpoch &&
+                revision == _localRevision) {
               _remotePushPending = false;
             }
           case SyncSettingsPushOutcome.unsupported:
@@ -374,7 +380,12 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             // è nato prima dello switch viene scartato in testa.
             _cancelRemotePushRetry();
             if (_queuedPayload == null) {
-              if (epoch == _pushEpoch) _remotePushPending = false;
+              // Come per sent: una modifica in debounce durante
+              // l'invio (revisione avanzata) resta pending e verrà
+              // valutata dal suo flush, non persa qui.
+              if (epoch == _pushEpoch && revision == _localRevision) {
+                _remotePushPending = false;
+              }
               return;
             }
           case SyncSettingsPushOutcome.deferred:
