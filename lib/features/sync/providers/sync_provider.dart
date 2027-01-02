@@ -2387,12 +2387,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       for (final row in await _attachmentsDao.getPendingUploads()) row.id,
     };
     return AccountSwitchWipeInfo(
-      notes: (await _notesDao.getActive()).length,
-      folders: (await _foldersDao.getActive()).length,
+      notes: await _notesDao.countActive(),
+      folders: await _foldersDao.countActive(),
       attachments: (await _attachmentsDao.getAllActive()).length,
       unsynced:
-          (await _notesDao.listDirty()).length +
-          (await _foldersDao.listDirty()).length +
+          (await _notesDao.dirtyIds()).length +
+          (await _foldersDao.dirtyIds()).length +
           dirtyAttachmentIds.length,
     );
   }
@@ -2970,7 +2970,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         allowHttpOutsideLocalAllowlist: !state.restrictHttpToLocalNetwork,
       ),
       memoryOnlyCredentials: memoryOnly,
-      localNoteCount: (await _notesDao.getActive()).length,
+      localNoteCount: await _notesDao.countActive(),
       remoteNoteCount:
           target.manifest?.notes
               .where((n) => n.note.deletedAt == null)

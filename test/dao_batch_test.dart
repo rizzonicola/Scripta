@@ -277,6 +277,32 @@ void main() {
         expect((await dao.listDirty()).map((r) => r.id).toSet(), {'a', 'b'});
       },
     );
+
+    test(
+      'countActive conta solo le righe attive di note e cartelle',
+      () async {
+        final notes = NotesDao();
+        final folders = FoldersDao();
+        expect(await notes.countActive(), 0);
+        expect(await folders.countActive(), 0);
+
+        await notes.upsertBatch([
+          _note('a'),
+          _note('b'),
+          _note('gone', deletedAt: 20),
+        ]);
+        await folders.upsert(_folder('f1'));
+        await folders.upsert(_folder('f2', deletedAt: 20));
+
+        expect(await notes.countActive(), 2);
+        expect(await notes.countActive(), (await notes.getActive()).length);
+        expect(await folders.countActive(), 1);
+        expect(
+          await folders.countActive(),
+          (await folders.getActive()).length,
+        );
+      },
+    );
   });
 
   group('FoldersDao (batch e cascade)', () {

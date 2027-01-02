@@ -277,6 +277,17 @@ class NotesDao {
     return rows.map(NoteRow.fromMap).toList();
   }
 
+  /// Numero di note attive, senza caricare righe e contenuti: i conteggi
+  /// per le conferme (pre-wipe, anteprima WebDAV) non devono leggere
+  /// l'intera libreria solo per sapere quante note ci sono.
+  Future<int> countActive() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM notes WHERE deleted_at IS NULL',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
   /// Vero se esiste almeno una riga (anche tombstone). Serve al login per
   /// distinguere un'installazione davvero vuota da una libreria locale che
   /// non ha un'identità account associata (vedi SyncNotifier.login).

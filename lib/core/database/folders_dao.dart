@@ -209,6 +209,16 @@ class FoldersDao {
     return rows.map(FolderRow.fromMap).toList();
   }
 
+  /// Numero di cartelle attive, senza caricare le righe. Vedi
+  /// NotesDao.countActive.
+  Future<int> countActive() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM folders WHERE deleted_at IS NULL',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
   /// Vero se esiste almeno una riga (anche tombstone). Vedi
   /// NotesDao.hasAny: è il segnale usato dal login per non adottare una
   /// libreria locale senza identità sotto un account diverso.

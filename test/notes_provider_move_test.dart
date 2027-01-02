@@ -50,6 +50,10 @@ class FakeNotesDao implements NotesDao {
       _rows.values.where((r) => !r.isDeleted).toList();
 
   @override
+  Future<int> countActive() async =>
+      _rows.values.where((r) => !r.isDeleted).length;
+
+  @override
   Future<NoteRow?> getById(String id) async => _rows[id];
 
   @override
