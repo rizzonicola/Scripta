@@ -225,7 +225,7 @@ Future<void> _tapSecuritySwitch(WidgetTester tester) async {
 }
 
 /// La conferma si abilita solo dopo i 5 secondi di attesa
-/// obbligata dall'apertura del dialog.
+/// obbligata dal primo frame del dialog visibile.
 Future<void> _confirmDisable(WidgetTester tester, String action) async {
   await tester.pump(const Duration(seconds: 5));
   await tester.tap(find.text(action));
@@ -304,7 +304,22 @@ void main() {
       find.textContaining('every http:// connection, present and future'),
       findsOneWidget,
     );
-    expect(find.text('Also know'), findsOneWidget);
+    expect(find.text('Also worth knowing'), findsOneWidget);
+    // Dettaglio secondario attenuato: titolo sezione e blocco
+    // reindirizzamento in onSurfaceVariant, a differenza delle
+    // conseguenze principali in onSurface.
+    final dialogTheme = Theme.of(tester.element(find.byType(AlertDialog)));
+    final detailTitle = tester.widget<Text>(find.text('Also worth knowing'));
+    expect(detailTitle.style?.color, dialogTheme.colorScheme.onSurfaceVariant);
+    final redirectText = tester.widget<Text>(
+      find.textContaining('A redirect to https:// does not protect you'),
+    );
+    final redirectSpans = (redirectText.textSpan! as TextSpan).children!
+        .cast<TextSpan>();
+    expect(redirectSpans, hasLength(2));
+    for (final span in redirectSpans) {
+      expect(span.style?.color, dialogTheme.colorScheme.onSurfaceVariant);
+    }
     expect(
       find.textContaining('A redirect to https:// does not protect you'),
       findsOneWidget,
@@ -387,6 +402,23 @@ void main() {
         .label;
     expect(waitLabel, contains('Wait 5 seconds'));
     expect(waitLabel, isNot(contains('(5s)')));
+    // Countdown disabilitato leggibile ma inattivo: alpha 0,68.
+    final dialogTheme = Theme.of(tester.element(find.byType(AlertDialog)));
+    final disabledColor = confirmButton('$_disableActionEn (5s)')
+        .style!
+        .foregroundColor!
+        .resolve({WidgetState.disabled});
+    expect(
+      disabledColor,
+      dialogTheme.colorScheme.error.withValues(alpha: 0.68),
+    );
+    // Nessun annuncio di prontezza in attesa.
+    expect(
+      find.bySemanticsLabel(
+        'Wait finished: Turn off and allow public HTTP is now available.',
+      ),
+      findsNothing,
+    );
 
     // Toccare la conferma disabilitata non fa nulla.
     await tester.tap(find.text('$_disableActionEn (5s)'));
@@ -405,8 +437,15 @@ void main() {
       waitLabel,
     );
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    expect(
+      find.bySemanticsLabel(
+        'Wait finished: Turn off and allow public HTTP is now available.',
+      ),
+      findsNothing,
+    );
 
-    // Oltre i 5s: abilitata, countdown sparito, switch ancora
+    // Oltre i 5s dal primo frame: abilitata, countdown sparito,
+    // switch ancora
     // attivo finché non si conferma davvero.
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text(_disableActionEn), findsOneWidget);
@@ -415,6 +454,18 @@ void main() {
       tester.getSemantics(find.text(_disableActionEn)).label,
       contains(_disableActionEn),
     );
+    // Unico annuncio allo scadere: una sola liveRegion con il
+    // messaggio di prontezza, senza ripetizioni col tempo.
+    final readyAnnouncement = find.bySemanticsLabel(
+      'Wait finished: Turn off and allow public HTTP is now available.',
+    );
+    expect(readyAnnouncement, findsOneWidget);
+    expect(
+      tester.getSemantics(readyAnnouncement).flagsCollection.isLiveRegion,
+      isTrue,
+    );
+    await tester.pump(const Duration(seconds: 3));
+    expect(readyAnnouncement, findsOneWidget);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
 
     // Annulla dopo l'attesa: niente cambia. Riapertura: timer da
@@ -876,6 +927,7 @@ void main() {
         l10n.blockUnencryptedHttpDisableAction,
         l10n.blockUnencryptedHttpDisableActionWait(5),
         l10n.blockUnencryptedHttpDisableWaitSemantics,
+        l10n.blockUnencryptedHttpDisableReadySemantics,
         l10n.httpBlockedBySettingHintTitle,
         l10n.httpBlockedBySettingHintMessage,
         l10n.connectedHttpBlockedTitle,
@@ -906,6 +958,22 @@ void main() {
     expect(
       lookupAppLocalizations(const Locale('fr')).httpAmbiguousFormMessage,
       contains('même avec le réglage de sécurité désactivé'),
+    );
+    // Titolo dettaglio secondario coerente nelle tre lingue.
+    expect(
+      lookupAppLocalizations(const Locale('it'))
+          .blockUnencryptedHttpDisableDetailTitle,
+      'Da sapere inoltre',
+    );
+    expect(
+      lookupAppLocalizations(const Locale('en'))
+          .blockUnencryptedHttpDisableDetailTitle,
+      'Also worth knowing',
+    );
+    expect(
+      lookupAppLocalizations(const Locale('fr'))
+          .blockUnencryptedHttpDisableDetailTitle,
+      'À savoir également',
     );
     // Azione dialog IT dichiarata per effetto, esatta.
     expect(

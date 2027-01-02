@@ -991,14 +991,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// (reindirizzamento https che non protegge la richiesta già
   /// inviata). Annulla è l'azione primaria con autofocus, sempre
   /// premibile subito; la conferma (TextButton danger nominato per
-  /// effetto, target 48dp) resta disabilitata per 5 secondi
-  /// dall'apertura, con countdown visivo nel pulsante. Per lo
-  /// screen reader l'etichetta in attesa è statica (attendi 5
-  /// secondi, leggi gli avvisi): nessun annuncio ripetuto a ogni
-  /// secondo, cambia una sola volta quando la conferma si abilita,
-  /// senza spostare il focus. Chiudere e riaprire fa ripartire il
-  /// timer da capo: nessuna scorciatoia, lo switch resta attivo
-  /// finché non si conferma. Contenuto scorrevole a textScale alto.
+  /// effetto, target 48dp) resta disabilitata per 5 secondi dal
+  /// primo frame del dialog visibile, con countdown visivo nel
+  /// pulsante (alpha 0,68 da disabilitato: leggibile, ma inattivo).
+  /// Per lo screen reader l'etichetta in attesa è statica (attendi
+  /// 5 secondi, leggi gli avvisi): nessun annuncio a ogni secondo,
+  /// un solo annuncio liveRegion allo scadere, quando la conferma
+  /// si abilita, senza spostare il focus. Chiudere e riaprire fa
+  /// ripartire il timer da capo: nessuna scorciatoia, lo switch
+  /// resta attivo finché non si conferma. Contenuto scorrevole a
+  /// textScale alto.
   Future<bool> _confirmDisableBlockUnencryptedHttp(
     AppLocalizations l10n,
   ) async {
@@ -1032,119 +1034,155 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       ],
     );
     // Countdown locale a questa apertura: nuovo a ogni dialog.
+    // Parte solo dopo il primo frame del dialog visibile (mai
+    // prima di showDialog): i 5 secondi sono pieni di lettura.
     final secondsLeft = ValueNotifier<int>(5);
-    final countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (secondsLeft.value > 0) secondsLeft.value--;
-      if (secondsLeft.value == 0) timer.cancel();
-    });
+    Timer? countdown;
+    var countdownStarted = false;
+    void startCountdownAfterFirstFrame(BuildContext dialogContext) {
+      if (countdownStarted) return;
+      countdownStarted = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Dialog già chiuso prima del primo frame: niente timer.
+        if (!dialogContext.mounted) return;
+        countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
+          if (secondsLeft.value > 0) secondsLeft.value--;
+          if (secondsLeft.value == 0) timer.cancel();
+        });
+      });
+    }
+
     try {
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          // scrollable: a 320dp/textScale alto titolo+contenuto
-          // scorrono e le azioni restano visibili, senza overflow.
-          scrollable: true,
-          icon: Icon(
-            Icons.warning_amber_rounded,
-            color: Theme.of(dialogContext).dangerColor,
-          ),
-          title: Text(l10n.blockUnencryptedHttpDisableTitle),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildWarningBox(
-                theme,
-                title: l10n.blockUnencryptedHttpDisableClearTextTitle,
-                message: l10n.blockUnencryptedHttpDisableClearTextMessage,
-                color: theme.dangerColor,
-                liveRegion: false,
-                emphasized: true,
+        builder: (dialogContext) {
+          startCountdownAfterFirstFrame(dialogContext);
+          return AlertDialog(
+            // scrollable: a 320dp/textScale alto titolo+contenuto
+            // scorrono e le azioni restano visibili, senza overflow.
+            scrollable: true,
+            icon: Icon(
+              Icons.warning_amber_rounded,
+              color: Theme.of(dialogContext).dangerColor,
+            ),
+            title: Text(l10n.blockUnencryptedHttpDisableTitle),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildWarningBox(
+                  theme,
+                  title: l10n.blockUnencryptedHttpDisableClearTextTitle,
+                  message: l10n.blockUnencryptedHttpDisableClearTextMessage,
+                  color: theme.dangerColor,
+                  liveRegion: false,
+                  emphasized: true,
+                ),
+                const SizedBox(height: 16),
+                consequence(
+                  Icons.gpp_bad_outlined,
+                  l10n.blockUnencryptedHttpDisableImpersonationTitle,
+                  l10n.blockUnencryptedHttpDisableImpersonationMessage,
+                ),
+                const SizedBox(height: 12),
+                consequence(
+                  Icons.public_outlined,
+                  l10n.blockUnencryptedHttpDisableScopeTitle,
+                  l10n.blockUnencryptedHttpDisableScopeMessage,
+                ),
+                const SizedBox(height: 16),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
+                Text(
+                  l10n.blockUnencryptedHttpDisableDetailTitle,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text:
+                            '${l10n.blockUnencryptedHttpDisableRedirectTitle}\n',
+                        // Dettaglio secondario attenuato rispetto
+                        // alle conseguenze principali (onSurface):
+                        // titolo e messaggio in onSurfaceVariant.
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      TextSpan(
+                        text: l10n.blockUnencryptedHttpDisableRedirectMessage,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              FilledButton(
+                autofocus: true,
+                style: _dialogFilledButtonStyle(),
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text(l10n.cancel),
               ),
-              const SizedBox(height: 16),
-              consequence(
-                Icons.gpp_bad_outlined,
-                l10n.blockUnencryptedHttpDisableImpersonationTitle,
-                l10n.blockUnencryptedHttpDisableImpersonationMessage,
-              ),
-              const SizedBox(height: 12),
-              consequence(
-                Icons.public_outlined,
-                l10n.blockUnencryptedHttpDisableScopeTitle,
-                l10n.blockUnencryptedHttpDisableScopeMessage,
-              ),
-              const SizedBox(height: 16),
-              const Divider(height: 1),
-              const SizedBox(height: 12),
-              Text(
-                l10n.blockUnencryptedHttpDisableDetailTitle,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              // Unico annuncio screen reader, allo scadere: la
+              // liveRegion (azione a dimensione zero, fuori dal
+              // pulsante per non alterarne etichetta e layout)
+              // passa da vuota al messaggio una sola volta; in
+              // attesa resta vuota, nessuna raffica ogni secondo.
+              ValueListenableBuilder<int>(
+                valueListenable: secondsLeft,
+                builder: (context, left, _) => Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: left == 0
+                      ? l10n.blockUnencryptedHttpDisableReadySemantics
+                      : '',
+                  child: const SizedBox.shrink(),
                 ),
               ),
-              const SizedBox(height: 4),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text:
-                          '${l10n.blockUnencryptedHttpDisableRedirectTitle}\n',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                        fontWeight: FontWeight.bold,
-                      ),
+              ValueListenableBuilder<int>(
+                valueListenable: secondsLeft,
+                builder: (context, left, _) {
+                  final ready = left == 0;
+                  final danger = Theme.of(dialogContext).dangerColor;
+                  return TextButton(
+                    style: _dialogTextButtonStyle(
+                      foregroundColor: danger,
+                      // Leggibile ma chiaramente inattivo.
+                      disabledForegroundColor: danger.withValues(alpha: 0.68),
                     ),
-                    TextSpan(
-                      text: l10n.blockUnencryptedHttpDisableRedirectMessage,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
+                    onPressed: ready
+                        ? () => Navigator.of(dialogContext).pop(true)
+                        : null,
+                    child: Text(
+                      ready
+                          ? l10n.blockUnencryptedHttpDisableAction
+                          : l10n.blockUnencryptedHttpDisableActionWait(left),
+                      // Etichetta statica in attesa: il countdown
+                      // visivo non viene annunciato ogni secondo.
+                      semanticsLabel: ready
+                          ? null
+                          : l10n.blockUnencryptedHttpDisableWaitSemantics,
+                      textAlign: TextAlign.center,
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
             ],
-          ),
-          actions: [
-            FilledButton(
-              autofocus: true,
-              style: _dialogFilledButtonStyle(),
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(l10n.cancel),
-            ),
-            ValueListenableBuilder<int>(
-              valueListenable: secondsLeft,
-              builder: (context, left, _) {
-                final ready = left == 0;
-                final danger = Theme.of(dialogContext).dangerColor;
-                return TextButton(
-                  style: _dialogTextButtonStyle(
-                    foregroundColor: danger,
-                    disabledForegroundColor: danger.withValues(alpha: 0.45),
-                  ),
-                  onPressed: ready
-                      ? () => Navigator.of(dialogContext).pop(true)
-                      : null,
-                  child: Text(
-                    ready
-                        ? l10n.blockUnencryptedHttpDisableAction
-                        : l10n.blockUnencryptedHttpDisableActionWait(left),
-                    // Etichetta statica in attesa: il countdown
-                    // visivo non viene annunciato ogni secondo.
-                    semanticsLabel: ready
-                        ? null
-                        : l10n.blockUnencryptedHttpDisableWaitSemantics,
-                    textAlign: TextAlign.center,
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
+          );
+        },
       );
       return confirmed == true && mounted;
     } finally {
-      countdown.cancel();
+      countdown?.cancel();
       secondsLeft.dispose();
     }
   }

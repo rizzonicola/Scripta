@@ -471,7 +471,7 @@ class AppLocalizationsIt extends AppLocalizations {
       'Disattiva e permetti HTTP pubblico';
 
   @override
-  String get blockUnencryptedHttpDisableDetailTitle => 'Da sapere anche';
+  String get blockUnencryptedHttpDisableDetailTitle => 'Da sapere inoltre';
 
   @override
   String blockUnencryptedHttpDisableActionWait(int seconds) {
@@ -481,6 +481,10 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String get blockUnencryptedHttpDisableWaitSemantics =>
       'Disattiva e permetti HTTP pubblico. Attendi 5 secondi: leggi gli avvisi, poi conferma.';
+
+  @override
+  String get blockUnencryptedHttpDisableReadySemantics =>
+      'Attesa terminata: Disattiva e permetti HTTP pubblico è ora disponibile.';
 
   @override
   String get httpBlockedBySettingHintTitle =>

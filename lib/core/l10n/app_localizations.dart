@@ -933,7 +933,7 @@ abstract class AppLocalizations {
   /// No description provided for @blockUnencryptedHttpDisableDetailTitle.
   ///
   /// In en, this message translates to:
-  /// **'Also know'**
+  /// **'Also worth knowing'**
   String get blockUnencryptedHttpDisableDetailTitle;
 
   /// No description provided for @blockUnencryptedHttpDisableActionWait.
@@ -947,6 +947,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Turn off and allow public HTTP. Wait 5 seconds: read the warnings, then confirm.'**
   String get blockUnencryptedHttpDisableWaitSemantics;
+
+  /// No description provided for @blockUnencryptedHttpDisableReadySemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait finished: Turn off and allow public HTTP is now available.'**
+  String get blockUnencryptedHttpDisableReadySemantics;
 
   /// No description provided for @httpBlockedBySettingHintTitle.
   ///

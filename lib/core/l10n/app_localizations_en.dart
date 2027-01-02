@@ -469,7 +469,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Turn off and allow public HTTP';
 
   @override
-  String get blockUnencryptedHttpDisableDetailTitle => 'Also know';
+  String get blockUnencryptedHttpDisableDetailTitle => 'Also worth knowing';
 
   @override
   String blockUnencryptedHttpDisableActionWait(int seconds) {
@@ -479,6 +479,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get blockUnencryptedHttpDisableWaitSemantics =>
       'Turn off and allow public HTTP. Wait 5 seconds: read the warnings, then confirm.';
+
+  @override
+  String get blockUnencryptedHttpDisableReadySemantics =>
+      'Wait finished: Turn off and allow public HTTP is now available.';
 
   @override
   String get httpBlockedBySettingHintTitle =>
