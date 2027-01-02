@@ -552,11 +552,12 @@ class AttachmentTransferService {
     if (download == null) return;
     final ids = await _collectDownloadIds();
     if (ids.isEmpty) return;
-    final queue = List<String>.of(ids);
+    // Indice invece di removeAt(0): niente shift O(n) per elemento.
+    var next = 0;
     Future<void> worker() async {
-      while (queue.isNotEmpty) {
+      while (next < ids.length) {
         if (_disposed || gen != _generation) return;
-        final id = queue.removeAt(0);
+        final id = ids[next++];
         _downloadQueue.remove(id);
         // Come il worker backend: un errore pre-job su un id (DAO,
         // store) non deve uccidere il worker e abbandonare gli id
@@ -598,8 +599,8 @@ class AttachmentTransferService {
       _onChanged?.call();
       return;
     }
-    if (await _store.exists(row.sha256) &&
-        await _store.length(row.sha256) == row.sizeBytes &&
+    // Solo length (null per assente/symlink come exists) + sniff.
+    if (await _store.length(row.sha256) == row.sizeBytes &&
         await _store.sniffStoredMime(row.sha256) == row.mime) {
       _clearProgress(id);
       return;
@@ -1009,11 +1010,12 @@ class AttachmentTransferService {
   Future<void> _runDownloads(int gen) async {
     final ids = await _collectDownloadIds();
     if (ids.isEmpty) return;
-    final queue = List<String>.of(ids);
+    // Indice invece di removeAt(0): niente shift O(n) per elemento.
+    var next = 0;
     Future<void> worker() async {
-      while (queue.isNotEmpty) {
+      while (next < ids.length) {
         if (_disposed || gen != _generation) return;
-        final id = queue.removeAt(0);
+        final id = ids[next++];
         _downloadQueue.remove(id);
         try {
           await _downloadOne(id, gen);

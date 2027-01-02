@@ -1413,11 +1413,11 @@ void main() {
       if (manifestMoved &&
           !mutated &&
           request.method == 'PROPFIND' &&
-          request.url.path.contains('/notes') &&
-            request.headers['depth'] == '1') {
+          request.url.path.contains('/notes')) {
         mutated = true;
-        // Sostituzione estranea tra MOVE nota e listing
-        // fingerprint: stessa dimensione, byte diversi.
+        // Sostituzione estranea tra MOVE nota e rilevazione
+        // fingerprint (stat mirato per pochi path): stessa
+        // dimensione, byte diversi.
         server.seedFile([
           ...baseSegments,
           'notes',

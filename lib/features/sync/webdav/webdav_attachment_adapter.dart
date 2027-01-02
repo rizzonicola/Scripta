@@ -159,7 +159,9 @@ class WebDavAttachmentAdapter {
   /// verificato ingest/promozione, e l'upload dichiara Content-Length.
   Future<bool> hasLocalBlob(AttachmentRow row) async {
     if (!isValidSha256(row.sha256)) return false;
-    if (!await store.exists(row.sha256)) return false;
+    // Solo length: restituisce null per blob assente o symlink
+    // (stessi controlli di exists), quindi exists+length pagava due
+    // volte link-check e stat per allegato a ogni giro.
     return await store.length(row.sha256) == row.sizeBytes;
   }
 

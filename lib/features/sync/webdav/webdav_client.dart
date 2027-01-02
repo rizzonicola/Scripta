@@ -55,13 +55,31 @@ const int kWebDavContentTypeMaxLength = 256;
 const int kWebDavQuotaMaxBytes = 1 << 62;
 const Duration kWebDavDefaultTimeout = Duration(seconds: 30);
 
+final RegExp _appPasswordGroupsPattern = RegExp(
+  r'^[A-Za-z0-9]{4,}( [A-Za-z0-9]{4,})+$',
+);
+final RegExp _urlInMessagePattern = RegExp(r'[a-z][a-z0-9+.-]*://\S+');
+final RegExp _singleQuotedPattern = RegExp(r"'[^']*'");
+final RegExp _doubleQuotedPattern = RegExp(r'"[^"]*"');
+final RegExp _slashTokenPattern = RegExp(r'\S*/\S*');
+final RegExp _tlsWordPattern = RegExp(
+  r'(?<![a-z0-9._-])'
+  r'(?:handshake|certificate|tls(?:v?\d+(?:\.\d+)?)?|ssl\d*)'
+  r'(?![a-z0-9.-])',
+);
+final RegExp _propstatOkPattern = RegExp(r'^HTTP/\d\.\d 200( |$)');
+final RegExp _httpDatePattern = RegExp(
+  r'^[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) '
+  r'(\d{2}):(\d{2}):(\d{2}) GMT$',
+);
+
 /// Normalizza una app password incollata con spazi di raggruppamento
 /// (Nextcloud le mostra a gruppi: `abcd efgh ijkl …`, §9). Solo se
 /// l'intera stringa è gruppi alfanumerici separati da singoli spazi:
 /// una password generica con spazi e simboli resta intatta.
 String normalizeWebDavAppPassword(String raw) {
   final trimmed = raw.trim();
-  if (RegExp(r'^[A-Za-z0-9]{4,}( [A-Za-z0-9]{4,})+$').hasMatch(trimmed)) {
+  if (_appPasswordGroupsPattern.hasMatch(trimmed)) {
     return trimmed.replaceAll(' ', '');
   }
   return trimmed;
@@ -309,6 +327,13 @@ class WebDavClient {
   final Duration timeout;
   final Random _random = Random.secure();
 
+  /// Segmenti della base, calcolati una volta: prima erano
+  /// ri-derivati a ogni richiesta e a ogni href di un PROPFIND
+  /// (fino a decine di migliaia di entry per listing).
+  late final List<String> _baseSegments = _base.pathSegments
+      .where((s) => s.isNotEmpty)
+      .toList();
+
   /// Host per la UI (identità = host + cartella, §9): mai l'URL completo
   /// nei log; questo è solo per mostrarlo all'utente che l'ha configurato.
   String get host => _base.host;
@@ -337,9 +362,8 @@ class WebDavClient {
         throw const WebDavException(WebDavErrorKind.invalidConfig);
       }
     }
-    final baseSegments = _base.pathSegments.where((s) => s.isNotEmpty);
     return _buildUri(_base, [
-      ...baseSegments,
+      ..._baseSegments,
       ...segments,
     ], collection: collection);
   }
@@ -430,22 +454,18 @@ class WebDavClient {
     if (uriAt >= 0) message = message.substring(0, uriAt);
     message = message
         // URL completi (host/path possono contenere tls/ssl/certificate).
-        .replaceAll(RegExp(r'[a-z][a-z0-9+.-]*://\S+'), ' ')
+        .replaceAll(_urlInMessagePattern, ' ')
         // Stringhe quotate: host lookup, nomi file, realm ecc.
-        .replaceAll(RegExp(r"'[^']*'"), ' ')
-        .replaceAll(RegExp(r'"[^"]*"'), ' ')
+        .replaceAll(_singleQuotedPattern, ' ')
+        .replaceAll(_doubleQuotedPattern, ' ')
         // Token con slash: path (anche senza schema), non parole.
-        .replaceAll(RegExp(r'\S*/\S*'), ' ');
+        .replaceAll(_slashTokenPattern, ' ');
     // Parola intera, non sottostringa di un hostname/token più lungo:
     // i caratteri adiacenti non possono essere quelli di un host o di
     // un identificatore (lettere, cifre, '.', '-', '_'). Sono ammesse
     // le forme versionate tlsv1.2/ssl3 e i composti con '_' dopo la
     // parola chiave (certificate_verify_failed).
-    return RegExp(
-      r'(?<![a-z0-9._-])'
-      r'(?:handshake|certificate|tls(?:v?\d+(?:\.\d+)?)?|ssl\d*)'
-      r'(?![a-z0-9.-])',
-    ).hasMatch(message);
+    return _tlsWordPattern.hasMatch(message);
   }
 
   static WebDavException _fromResponse(
@@ -812,7 +832,7 @@ class WebDavClient {
     for (final propstat in response.childElements) {
       if (propstat.name.local != 'propstat') continue;
       final status = childText(propstat, 'status') ?? '';
-      if (!RegExp(r'^HTTP/\d\.\d 200( |$)').hasMatch(status)) continue;
+      if (!_propstatOkPattern.hasMatch(status)) continue;
       for (final child in propstat.childElements) {
         if (child.name.local == 'prop') prop = child;
       }
@@ -891,7 +911,7 @@ class WebDavClient {
     } on FormatException {
       return null;
     }
-    final baseSegments = _base.pathSegments.where((s) => s.isNotEmpty).toList();
+    final baseSegments = _baseSegments;
     final pathSegments = decoded.where((s) => s.isNotEmpty).toList();
     if (pathSegments.length < baseSegments.length) return null;
     for (var i = 0; i < baseSegments.length; i++) {
@@ -924,10 +944,7 @@ class WebDavClient {
   }
 
   static DateTime? _parseHttpDate(String value) {
-    final match = RegExp(
-      r'^[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) '
-      r'(\d{2}):(\d{2}):(\d{2}) GMT$',
-    ).firstMatch(value);
+    final match = _httpDatePattern.firstMatch(value);
     if (match == null) return null;
     const months = {
       'Jan': 1,

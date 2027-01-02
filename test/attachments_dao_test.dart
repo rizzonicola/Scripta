@@ -129,6 +129,27 @@ void main() {
     expect(await dao.dirtyIds(), contains('b'));
   });
 
+  test('markUploadedIfCurrentBatch: condizionale per riga, un commit', () async {
+    final dao = AttachmentsDao();
+    await dao.insert(_att('a', uploadState: 1));
+    await dao.insert(_att('b', uploadState: 1, sha: 'b' * 64));
+    await dao.insert(_att('c', uploadState: 1, sha: 'c' * 64));
+    await dao.markSynced([(await dao.getById('a'))!]);
+    final marked = await dao.markUploadedIfCurrentBatch(
+      {'a': _sha, 'b': 'f' * 64, 'c': 'c' * 64, 'missing': _sha},
+      markDirty: false,
+    );
+    // b ha sha diverso (versione nuova): intatta. missing: no-op.
+    expect(marked, 2);
+    expect((await dao.getById('a'))!.uploadState, 0);
+    expect((await dao.getById('b'))!.uploadState, 1);
+    expect((await dao.getById('c'))!.uploadState, 0);
+    // markDirty false: a resta pulita, c resta com'era (dirty da insert).
+    expect(await dao.dirtyIds(), containsAll(['b', 'c']));
+    expect(await dao.dirtyIds(), isNot(contains('a')));
+    expect(await dao.markUploadedIfCurrentBatch(const {}), 0);
+  });
+
   test('markSynced non azzera una riga modificata durante il round-trip', () async {
     final dao = AttachmentsDao();
     await dao.insert(_att('a', updatedAt: 1000));

@@ -134,11 +134,13 @@ String _canonicalJson(Object? value) {
 /// onesta di "contenuti noti a chi cancella" (§6.6) senza una colonna
 /// dedicata: la cascata locale ha già tombstonato i discendenti dirty,
 /// qui si registra l'insieme perché il merge forzi anche quelli remoti.
-Map<
-  String,
-  ({List<String> folders, List<String> notes, List<String> attachments})
->
-tombstoneDescendants({
+typedef TombstoneDescendants =
+    Map<
+      String,
+      ({List<String> folders, List<String> notes, List<String> attachments})
+    >;
+
+TombstoneDescendants tombstoneDescendants({
   required List<FolderRow> folders,
   required List<NoteRow> notes,
   required List<AttachmentRow> attachments,
@@ -205,12 +207,20 @@ localMergeInput({
   /// Hash/dimensioni precalcolati per id nota (memo del giro): senza,
   /// ogni ri-pianificazione ri-codifica e ri-hasha tutti i contenuti.
   Map<String, ({String hash, int size})>? noteContentHashes,
+
+  /// Discendenti tombstone precalcolati sullo stesso snapshot locale
+  /// (cache del giro): senza, ogni ri-pianificazione ripete la DFS
+  /// per ogni cartella tombstone. Lo snapshot è immutabile per il
+  /// giro, quindi il riuso è esatto, semantica completa invariata.
+  TombstoneDescendants? precomputedDescendants,
 }) {
-  final descendants = tombstoneDescendants(
-    folders: folders,
-    notes: notes,
-    attachments: attachments,
-  );
+  final descendants =
+      precomputedDescendants ??
+      tombstoneDescendants(
+        folders: folders,
+        notes: notes,
+        attachments: attachments,
+      );
   return (
     folders: [
       for (final r in folders)
@@ -336,6 +346,73 @@ WebDavManifest resultingManifest({
           data: sanitizeOrderingData(snapshot.ordering!.data),
         ),
 );
+
+/// Encode del manifest risultante con riuso per piano identico: il
+/// dry-run pre-applicazione e la scrittura finale dello stesso piano
+/// condividono byte e generation, senza ri-validare/ri-codificare/
+/// ri-hashare l'intero manifest. La chiave è l'identità dello
+/// snapshot del piano più vault/prev/generation/generatedAt
+/// effettivi: un piano ri-pianificato è un altro snapshot e
+/// ri-codifica. Con `generatedAt == 0` l'encode usa l'orologio del
+/// momento, quindi non è deterministico e non si riusa mai.
+class ResultingManifestEncodeCache {
+  WebDavManifestSnapshot? _snapshot;
+  String? _vaultId;
+  String? _prevHash;
+  int? _generation;
+  int? _generatedAt;
+  List<int>? _bytes;
+
+  ({List<int> bytes, int generation}) encode(
+    WebDavManifestSnapshot snapshot, {
+    required String vaultId,
+    required String? prevHash,
+    required int minGeneration,
+    required int nowMillis,
+  }) {
+    // Generation 0 = primo manifest: la forma valida è generation 1
+    // senza prev. Il planner incrementa da 0 a 1 se scrive; se il
+    // piano è no-op su cartella vuota si scrive comunque il
+    // manifest iniziale.
+    var generation = snapshot.generation < 1 ? 1 : snapshot.generation;
+    if (generation < minGeneration) generation = minGeneration;
+    final generatedAt = snapshot.generatedAt > 0
+        ? snapshot.generatedAt
+        : nowMillis;
+    final cached = _bytes;
+    if (cached != null &&
+        snapshot.generatedAt > 0 &&
+        identical(_snapshot, snapshot) &&
+        _vaultId == vaultId &&
+        _prevHash == prevHash &&
+        _generation == generation &&
+        _generatedAt == generatedAt) {
+      return (bytes: cached, generation: generation);
+    }
+    final adjusted = WebDavManifestSnapshot(
+      generation: generation,
+      generatedAt: generatedAt,
+      folders: snapshot.folders,
+      notes: snapshot.notes,
+      attachments: snapshot.attachments,
+      ordering: snapshot.ordering,
+    );
+    final bytes = resultingManifest(
+      snapshot: adjusted,
+      vaultId: vaultId,
+      prevManifestSha256: generation == 1 ? null : prevHash,
+    ).encode();
+    if (snapshot.generatedAt > 0) {
+      _snapshot = snapshot;
+      _vaultId = vaultId;
+      _prevHash = prevHash;
+      _generation = generation;
+      _generatedAt = generatedAt;
+      _bytes = bytes;
+    }
+    return (bytes: bytes, generation: generation);
+  }
+}
 
 NoteChangeDto noteDtoWithoutContent(NoteChangeDto d) => NoteChangeDto(
   id: d.id,

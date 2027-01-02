@@ -308,6 +308,35 @@ class AttachmentsDao {
     return changed > 0;
   }
 
+  /// Variante batch di [markUploadedIfCurrent]: stessa condizione per
+  /// riga (id + sha256 + ancora pending), ma un solo commit per tutto
+  /// l'insieme invece di un await/transazione per allegato (fine giro
+  /// WebDAV con molti blob caricati). Restituisce quante righe sono
+  /// state marcate; le righe cambiate nel frattempo restano intatte,
+  /// esattamente come nella variante singola.
+  Future<int> markUploadedIfCurrentBatch(
+    Map<String, String> sha256ById, {
+    bool markDirty = true,
+  }) async {
+    if (sha256ById.isEmpty) return 0;
+    final db = await _db;
+    final batch = db.batch();
+    for (final entry in sha256ById.entries) {
+      batch.rawUpdate(
+        'UPDATE attachments SET upload_state = 0'
+        '${markDirty ? ', dirty = 1' : ''} '
+        'WHERE id = ? AND sha256 = ? AND upload_state = 1',
+        [entry.key, entry.value],
+      );
+    }
+    final results = await batch.commit();
+    var marked = 0;
+    for (final result in results) {
+      if (result is int) marked += result;
+    }
+    return marked;
+  }
+
   /// Come [markRejected] ma solo sulla riga ancora identica a quella
   /// rifiutata (stesso sha, ancora pending): un rifiuto permanente
   /// della vecchia versione non deve condannare la nuova.

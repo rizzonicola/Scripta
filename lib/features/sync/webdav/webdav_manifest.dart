@@ -43,6 +43,9 @@ final RegExp _uuidPattern = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 );
 final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+final RegExp _orderingTokenPattern = RegExp(r'^[a-z0-9_-]{1,64}$');
+final RegExp _futureFormatPattern = RegExp(r'^\+?(\d+)(?:\.0+)?$');
+final RegExp _leadingZerosPattern = RegExp(r'^0+');
 
 /// ID valido per nomi file remoti: UUID minuscolo, charset ristretto.
 /// Un ID non validato è path traversal (§4).
@@ -574,7 +577,7 @@ class WebDavManifest {
     // Tetti strutturali PRIMA di sanitize/canonical: una mappa con
     // milioni di voci o chiavi enormi non deve essere serializzata
     // per scoprire che è fuori contratto.
-    final token = RegExp(r'^[a-z0-9_-]{1,64}$');
+    final token = _orderingTokenPattern;
     final foldersMap = data['folders'];
     if (foldersMap != null) {
       if (foldersMap is! Map || foldersMap.length > kWebDavManifestMaxFolders) {
@@ -1045,9 +1048,9 @@ int? _futureFormatOf(Object? value) {
     return value >= _saturatedFormat ? _saturatedFormat : value.toInt();
   }
   if (value is String) {
-    final match = RegExp(r'^\+?(\d+)(?:\.0+)?$').firstMatch(value.trim());
+    final match = _futureFormatPattern.firstMatch(value.trim());
     if (match == null) return null;
-    final digits = match.group(1)!.replaceFirst(RegExp(r'^0+'), '');
+    final digits = match.group(1)!.replaceFirst(_leadingZerosPattern, '');
     if (digits.isEmpty) return null; // "0", "0.0"
     if (digits.length > 18) return _saturatedFormat;
     final parsed = int.parse(digits);
