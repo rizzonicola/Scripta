@@ -36,10 +36,6 @@ class AppLocalizationsIt extends AppLocalizations {
   String get deleteFolder => 'Elimina Cartella';
 
   @override
-  String get deleteFolderConfirmation =>
-      'Sei sicuro di voler eliminare questa cartella e le relative sottocartelle?';
-
-  @override
   String deleteFolderConfirmationWithCounts(
     String name,
     int notes,
@@ -93,9 +89,6 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get edit => 'Modifica';
-
-  @override
-  String get modeReadOnly => 'Modalità Sola Lettura';
 
   @override
   String get focusMode => 'Modalità Focus';

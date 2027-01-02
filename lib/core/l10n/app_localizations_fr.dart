@@ -36,10 +36,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get deleteFolder => 'Supprimer le Dossier';
 
   @override
-  String get deleteFolderConfirmation =>
-      'Voulez-vous vraiment supprimer ce dossier et ses sous-dossiers ?';
-
-  @override
   String deleteFolderConfirmationWithCounts(
     String name,
     int notes,
@@ -93,9 +89,6 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get edit => 'Édition';
-
-  @override
-  String get modeReadOnly => 'Mode Lecture Seule';
 
   @override
   String get focusMode => 'Mode Focus';

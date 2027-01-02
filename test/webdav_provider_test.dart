@@ -114,6 +114,26 @@ class DenyingLocalNetwork extends LocalNetworkPermissionService {
   }
 }
 
+/// Gate LAN che si può armare dopo il connect: trattiene il reset
+/// nella finestra tra riverifica e azzeramento.
+class GatedLocalNetwork extends LocalNetworkPermissionService {
+  bool armed = false;
+  final Completer<void> entered = Completer<void>();
+  final Completer<void> release = Completer<void>();
+
+  @override
+  Future<LocalNetworkPermissionResult> ensureForUrl(
+    String url, {
+    required bool interactive,
+  }) async {
+    if (armed) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return LocalNetworkPermissionResult.granted;
+  }
+}
+
 class ThrowingFoldersDao extends FoldersDao {
   bool throwOnGetActive = false;
 
@@ -1594,6 +1614,114 @@ void main() {
       expect(await orderIndex(), 0);
     },
   );
+
+  test('resetOrdering WebDAV: URL salvato invalido o bundle '
+      'inutilizzabile = false senza azzerare né fare rete, motivo '
+      'tipizzato in card', () async {
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    final connectedUrl = storage.webdav!.url;
+    await FoldersDao().upsert(
+      const FolderRow(
+        id: 'folder-1',
+        name: 'Cartella',
+        parentId: null,
+        isExpanded: true,
+        orderIndex: 3,
+        updatedAt: 1000,
+        deletedAt: null,
+      ),
+    );
+    Future<int> orderIndex() async =>
+        (await FoldersDao().getActive()).single.orderIndex;
+
+    // URL invalido: la validazione precede il calcolo identità
+    // (che canonicalizzando lancerebbe nel catch generico).
+    storage.webdav = const StoredWebDavCredentials(
+      url: 'https://user:pass@cloud.example.com',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+    var requestsBefore = server.requests.length;
+    expect(await notifier.resetOrdering(), isFalse);
+    expect(await orderIndex(), 3);
+    expect(server.requests.length, requestsBefore);
+    var state = container.read(syncProvider);
+    expect(state.lastSyncMessageReason, SyncMessageReason.invalidUrl);
+    expect(state.webdavErrorKind, WebDavErrorKind.invalidConfig);
+
+    // Bundle inutilizzabile (password vuota): niente azzeramento
+    // locale senza pubblicazione possibile, errore auth tipizzato.
+    storage.webdav = StoredWebDavCredentials(
+      url: connectedUrl,
+      username: 'user',
+      appPassword: '',
+      folder: 'Scripta',
+    );
+    requestsBefore = server.requests.length;
+    expect(await notifier.resetOrdering(), isFalse);
+    expect(await orderIndex(), 3);
+    expect(server.requests.length, requestsBefore);
+    state = container.read(syncProvider);
+    expect(state.lastSyncMessageReason, SyncMessageReason.auth);
+    expect(state.webdavErrorKind, WebDavErrorKind.invalidConfig);
+    expect(state.isAuthenticated, isTrue);
+  });
+
+  test('resetOrdering WebDAV: toggle ignorato durante il reset, '
+      'azionabile dopo; secondo reset concorrente rifiutato', () async {
+    final gate = GatedLocalNetwork();
+    final container = makeContainer(localNetworkPermission: gate);
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    await FoldersDao().upsert(
+      const FolderRow(
+        id: 'folder-1',
+        name: 'Cartella',
+        parentId: null,
+        isExpanded: true,
+        orderIndex: 3,
+        updatedAt: 1000,
+        deletedAt: null,
+      ),
+    );
+
+    gate.armed = true;
+    final reset = notifier.resetOrdering();
+    await gate.entered.future;
+    // Nella finestra del gate: spegnere il toggle non deve
+    // escludere l'ordering dal giro di pubblicazione.
+    await notifier.setSyncOrdering(false);
+    expect(container.read(syncProvider).syncOrdering, isTrue);
+    expect(await notifier.resetOrdering(), isFalse);
+    gate.release.complete();
+    expect(await reset, isTrue);
+    expect((await FoldersDao().getActive()).single.orderIndex, 0);
+
+    // A reset finito il toggle torna azionabile.
+    await notifier.setSyncOrdering(false);
+    expect(container.read(syncProvider).syncOrdering, isFalse);
+  });
 
   test('startup: bundle residuo con sessione backend coerente rimosso; '
       'senza sessione (crash metà connect) conservato', () async {

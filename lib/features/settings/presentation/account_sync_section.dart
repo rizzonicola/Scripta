@@ -1494,6 +1494,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     required Widget child,
     bool enabled = true,
   }) {
+    // A busy anche i colori dicono disabilitato, non solo il tap.
+    final color = enabled
+        ? theme.colorScheme.primary
+        : theme.colorScheme.primary.withValues(alpha: 0.38);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1506,6 +1510,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         Semantics(
           container: true,
           button: true,
+          // Senza enabled TalkBack non annuncia il disabilitato a
+          // busy: onTap null da solo non basta.
+          enabled: enabled,
           expanded: expanded,
           label: title,
           onTap: enabled ? () => onChanged(!expanded) : null,
@@ -1522,7 +1529,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                       child: Text(
                         title,
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.primary,
+                          color: color,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1532,7 +1539,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
                       size: 20,
-                      color: theme.colorScheme.primary,
+                      color: color,
                     ),
                   ],
                 ),
@@ -2851,7 +2858,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               title: Text(l10n.syncOrdering),
               subtitle: Text(l10n.syncOrderingDesc),
               value: syncConfig.syncOrdering,
-              onChanged: syncConfig.isAuthenticated
+              // Durante il reset il toggle è congelato (guardia anche
+              // nel provider): spegnerlo a metà escluderebbe
+              // l'ordering dal giro che deve pubblicare il blob vuoto.
+              onChanged: syncConfig.isAuthenticated && !_resettingOrdering
                   ? (val) => notifier.setSyncOrdering(val)
                   : null,
             ),

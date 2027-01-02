@@ -121,6 +121,9 @@ class _FakeSyncNotifier extends SyncNotifier {
   bool loginThrows = false;
   Completer<void>? loginGate;
   int resetOrderingCalls = 0;
+  Completer<void>? resetOrderingGate;
+  bool resetOrderingResult = true;
+  int setSyncOrderingCalls = 0;
   int acceptFullResyncCalls = 0;
   int dismissFullResyncCalls = 0;
   int triggerSyncCalls = 0;
@@ -275,7 +278,14 @@ class _FakeSyncNotifier extends SyncNotifier {
   @override
   Future<bool> resetOrdering() async {
     resetOrderingCalls++;
-    return true;
+    if (resetOrderingGate != null) await resetOrderingGate!.future;
+    return resetOrderingResult;
+  }
+
+  @override
+  Future<void> setSyncOrdering(bool value) async {
+    setSyncOrderingCalls++;
+    state = state.copyWith(syncOrdering: value);
   }
 
   @override
@@ -2001,6 +2011,8 @@ void main() {
       matchesSemantics(
         label: 'Advanced options',
         isButton: true,
+        hasEnabledState: true,
+        isEnabled: true,
         isFocusable: true,
         hasFocusAction: true,
         hasTapAction: true,
@@ -2019,6 +2031,8 @@ void main() {
       matchesSemantics(
         label: 'Advanced options',
         isButton: true,
+        hasEnabledState: true,
+        isEnabled: true,
         isFocusable: true,
         hasFocusAction: true,
         hasTapAction: true,
@@ -2028,6 +2042,112 @@ void main() {
     );
     expect(find.text('Folder name'), findsOneWidget);
     handle.dispose();
+  });
+
+  testWidgets('sezione espandibile a busy: semantica disabilitata, '
+      'niente tap, colori attenuati', (tester) async {
+    final handle = tester.ensureSemantics();
+    await _pumpSection(
+      tester,
+      surfaceSize: const Size(800, 2400),
+      config: const SyncConfig(isSyncing: true),
+    );
+    await tester.tap(find.text('WebDAV'));
+    // Niente pumpAndSettle: a busy lo spinner anima in continuo.
+    // Due frame oltre i 200ms dello switcher: a opacità 0 la
+    // semantica del form in entrata è ancora nascosta.
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+
+    final title = find.text('Advanced options');
+    await tester.ensureVisible(title);
+    await tester.pump();
+    final titleSemantics = find.ancestor(
+      of: title,
+      matching: find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == 'Advanced options',
+      ),
+    );
+    expect(titleSemantics, findsOneWidget);
+    expect(
+      tester.getSemantics(titleSemantics),
+      matchesSemantics(
+        label: 'Advanced options',
+        isButton: true,
+        hasEnabledState: true,
+        isEnabled: false,
+        hasTapAction: false,
+        hasExpandedState: true,
+        isExpanded: false,
+      ),
+    );
+    // Colori attenuati rispetto al primary pieno dell'abilitato.
+    final theme = Theme.of(tester.element(title));
+    final text = tester.widget<Text>(title);
+    expect(text.style?.color, isNot(theme.colorScheme.primary));
+    expect(text.style?.color?.a, lessThan(1));
+
+    await tester.tap(title, warnIfMissed: false);
+    await tester.pump();
+    expect(find.text('Folder name'), findsNothing);
+    handle.dispose();
+  });
+
+  testWidgets('reset ordering in corso: switch disabilitato, esito '
+      'coerente, toggle riattivabile dopo', (tester) async {
+    final notifier = await _pumpSection(
+      tester,
+      surfaceSize: const Size(800, 2400),
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+      ),
+    );
+    notifier.resetOrderingGate = Completer<void>();
+
+    Finder orderingSwitch() => find.ancestor(
+      of: find.text('Sync ordering'),
+      matching: find.byType(SwitchListTile),
+    );
+    await tester.ensureVisible(orderingSwitch());
+    await tester.pump();
+    expect(
+      tester.widget<SwitchListTile>(orderingSwitch()).onChanged,
+      isNotNull,
+    );
+
+    final deleteOrdering = find.text('Delete positioning data');
+    await tester.ensureVisible(deleteOrdering);
+    await tester.pump();
+    await tester.tap(deleteOrdering);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.text('Delete data'));
+    await tester.pump();
+    expect(notifier.resetOrderingCalls, 1);
+
+    // Durante il reset lo switch non è azionabile.
+    expect(tester.widget<SwitchListTile>(orderingSwitch()).onChanged, isNull);
+    await tester.tap(orderingSwitch(), warnIfMissed: false);
+    await tester.pump();
+    expect(notifier.setSyncOrderingCalls, 0);
+    expect(tester.widget<SwitchListTile>(orderingSwitch()).value, isTrue);
+
+    notifier.resetOrderingGate!.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Positioning data deleted'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(orderingSwitch()).onChanged,
+      isNotNull,
+    );
+    await tester.pump(const Duration(seconds: 5));
   });
 
   for (final c in [
@@ -2110,8 +2230,22 @@ void main() {
     );
   }
 
-  testWidgets('reduce-motion: switch form e sezione espandibile istantanei, '
-      'dialog senza transizione', (tester) async {
+  // Limite dichiarato: la transizione di showDialog è del framework
+  // (DialogRoute, FadeTransition antenata dell'AlertDialog, 150ms) e
+  // non è governata dall'override MediaQuery di questo harness né da
+  // codice dell'app: non viene asserita. Qui si provano solo le
+  // animazioni che l'app controlla davvero.
+  testWidgets('senza reduce-motion lo switch form anima (200ms)',
+      (tester) async {
+    await _pumpSection(tester);
+    expect(
+      tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)).duration,
+      const Duration(milliseconds: 200),
+    );
+  });
+
+  testWidgets('reduce-motion: switch form e sezione espandibile '
+      'istantanei', (tester) async {
     await _pumpSection(tester, disableAnimations: true);
     final switcher = tester.widget<AnimatedSwitcher>(
       find.byType(AnimatedSwitcher),
@@ -2119,6 +2253,9 @@ void main() {
     expect(switcher.duration, Duration.zero);
 
     await tester.tap(find.text('WebDAV'));
+    // Durata zero: un frame per lo switch, uno per smaltire il
+    // form in uscita dall'AnimatedSwitcher. Nessuna attesa reale.
+    await tester.pump();
     await tester.pump();
     expect(find.text('Your cloud address'), findsOneWidget);
     expect(find.text('Backend Server URL'), findsNothing);
@@ -2129,39 +2266,6 @@ void main() {
     await tester.tap(advanced);
     await tester.pump();
     expect(find.text('Folder name'), findsOneWidget);
-
-    await _pumpSection(
-      tester,
-      disableAnimations: true,
-      config: const SyncConfig(
-        transport: SyncTransport.webdav,
-        username: 'mario.rossi',
-        webdavHost: 'cloud.example.com',
-        webdavFolder: 'Note',
-        isAuthenticated: true,
-        isOnline: true,
-        quotaKnown: false,
-      ),
-    );
-    final disconnect = find.text('Disconnect');
-    await tester.ensureVisible(disconnect);
-    await tester.pump();
-    await tester.tap(disconnect);
-    await tester.pump();
-    expect(find.byType(AlertDialog), findsOneWidget);
-    // Nessuna dissolvenza in corso: ogni FadeTransition del dialog
-    // è già a opacità piena dopo un solo frame.
-    final fades = tester.widgetList<FadeTransition>(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(FadeTransition),
-      ),
-    );
-    for (final fade in fades) {
-      expect(fade.opacity.value, 1);
-    }
-    await tester.tap(find.text('Cancel'));
-    await tester.pump();
-    expect(find.byType(AlertDialog), findsNothing);
   });
+
 }

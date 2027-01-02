@@ -146,12 +146,6 @@ abstract class AppLocalizations {
   /// **'Delete Folder'**
   String get deleteFolder;
 
-  /// No description provided for @deleteFolderConfirmation.
-  ///
-  /// In en, this message translates to:
-  /// **'Are you sure you want to delete this folder and its subfolders?'**
-  String get deleteFolderConfirmation;
-
   /// No description provided for @deleteFolderConfirmationWithCounts.
   ///
   /// In en, this message translates to:
@@ -251,12 +245,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Edit'**
   String get edit;
-
-  /// No description provided for @modeReadOnly.
-  ///
-  /// In en, this message translates to:
-  /// **'Read-Only Mode'**
-  String get modeReadOnly;
 
   /// No description provided for @focusMode.
   ///

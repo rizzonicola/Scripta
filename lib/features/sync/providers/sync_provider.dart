@@ -358,6 +358,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// lette in una finestra di switch non risultano mai correnti.
   String? _activeWebDavIdentity;
 
+  /// Reset del posizionamento in corso: finché è vero il toggle
+  /// [setSyncOrdering] è ignorato (la UI lo disabilita anche). Sul
+  /// WebDAV spegnerlo dopo la riverifica ma prima del giro
+  /// escluderebbe l'ordering dal manifest: locale azzerato, nessuna
+  /// pubblicazione, successo dichiarato falso.
+  bool _orderingResetInProgress = false;
+
   Object _beginTransition() {
     final token = Object();
     _transitionToken = token;
@@ -3595,6 +3602,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// il prossimo giro invia l'ordine locale corrente (l'impronta viene
   /// invalidata): le modifiche fatte mentre era disattivata non si perdono.
   Future<void> setSyncOrdering(bool value) async {
+    // Reset in corso: il toggle non cambia (vedi
+    // [_orderingResetInProgress]); a reset finito torna azionabile.
+    if (_orderingResetInProgress) return;
     state = state.copyWith(syncOrdering: value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefSyncOrdering, value);
@@ -3809,7 +3819,19 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// Azzera il posizionamento dell'account: il server svuota il blob e
   /// incrementa la versione, gli altri dispositivi lo applicano alla sync
   /// successiva. Localmente si azzerano subito cartelle, criteri e ordini.
+  /// Un solo reset alla volta e toggle congelato per tutta la durata
+  /// (vedi [_orderingResetInProgress]).
   Future<bool> resetOrdering() async {
+    if (_orderingResetInProgress) return false;
+    _orderingResetInProgress = true;
+    try {
+      return await _resetOrdering();
+    } finally {
+      _orderingResetInProgress = false;
+    }
+  }
+
+  Future<bool> _resetOrdering() async {
     if (!state.isAuthenticated) return false;
     if (state.isWebDav) {
       // Toggle posizionamento spento: il giro NON pubblicherebbe il
@@ -3833,15 +3855,36 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             !_isCurrentSession(generation) ||
             !state.isAuthenticated ||
             !state.isWebDav ||
-            !state.syncOrdering ||
-            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+            !state.syncOrdering) {
           return false;
         }
+        // Validazione PRIMA del confronto identità, come in
+        // _checkWebDavConnection: _webDavIdentity canonicalizza
+        // l'URL e su un URL salvato invalido lancerebbe, finendo
+        // nel catch generico senza motivo invalidUrl in card.
+        // Anche isUsable prima dell'azzeramento: un bundle con
+        // password vuota non pubblicherebbe mai il blob vuoto.
         final urlProblem = _savedUrlProblem(credentials.url);
         if (urlProblem != null) {
           if (_isCurrentSession(generation) && !_inTransition) {
             _reportInvalidSavedUrl(urlProblem);
           }
+          return false;
+        }
+        if (!credentials.isUsable) {
+          if (_isCurrentSession(generation) && !_inTransition && mounted) {
+            state = state.copyWith(
+              webdavErrorKind: () => WebDavErrorKind.invalidConfig,
+              webdavConnectError: () => null,
+              lastError: () => null,
+              lastSyncMessage: () => null,
+              lastSyncMessageKind: () => SyncMessageKind.error,
+              lastSyncMessageReason: () => SyncMessageReason.auth,
+            );
+          }
+          return false;
+        }
+        if (_activeWebDavIdentity != _webDavIdentity(credentials)) {
           return false;
         }
         if (!await _localNetworkGate(interactive: true, url: credentials.url)) {

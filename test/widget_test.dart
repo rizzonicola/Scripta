@@ -71,15 +71,15 @@ void main() {
   test('AppLocalizations loads translations for it, en, fr', () async {
     final enL10n = await AppLocalizations.delegate.load(const Locale('en'));
     expect(enL10n.appName, 'Scripta');
-    expect(enL10n.modeReadOnly, 'Read-Only Mode');
+    expect(enL10n.settings, 'Settings');
 
     final itL10n = await AppLocalizations.delegate.load(const Locale('it'));
     expect(itL10n.appName, 'Scripta');
-    expect(itL10n.modeReadOnly, 'Modalità Sola Lettura');
+    expect(itL10n.settings, 'Impostazioni');
 
     final frL10n = await AppLocalizations.delegate.load(const Locale('fr'));
     expect(frL10n.appName, 'Scripta');
-    expect(frL10n.modeReadOnly, 'Mode Lecture Seule');
+    expect(frL10n.settings, 'Paramètres');
   });
 
   testWidgets(
