@@ -715,53 +715,68 @@ class WebDavClient {
 
   /// Pre-scan a eventi di un 207 grande: tetti strutturali con abort
   /// rapido ([WebDavErrorKind.invalidResponse]) appena uno è superato,
-  /// senza costruire il DOM. Conta anche commenti/PI/dichiarazione
-  /// (attributi e lunghezza) e rifiuta DOCTYPE ovunque compaia: non
-  /// sono un canale per aggirare i tetti. I documenti accettati
-  /// proseguono sul DOM invariato. Errori di parsing XML nel
-  /// pre-scan = stessa invalidResponse del DOM.
+  /// senza costruire il DOM. Ogni evento che diventerebbe un nodo DOM
+  /// (elemento, testo, CDATA, commento, PI) conta nello stesso budget
+  /// [kWebDavXmlMaxStartElements]: milioni di CDATA/testo piccoli
+  /// gonfierebbero il DOM come gli elementi, e il CDATA spezza anche i
+  /// nodi testo. Nomi elemento/attributo e valori attributo hanno lo
+  /// stesso tetto di lunghezza singola del testo (nei 207 reali gli
+  /// attributi sono quasi solo xmlns). Rifiuta DOCTYPE ovunque
+  /// compaia. I documenti accettati proseguono sul DOM invariato.
+  /// Errori di parsing XML nel pre-scan = stessa invalidResponse del
+  /// DOM.
   static void _preScanMultiStatus(String text) {
     const invalid = WebDavException(WebDavErrorKind.invalidResponse);
-    var startElements = 0;
+    var nodes = 0;
     var attributesTotal = 0;
     var depth = 0;
-    void countAttributes(int count) {
-      if (count > kWebDavXmlMaxAttributesPerElement) throw invalid;
-      attributesTotal += count;
-      if (attributesTotal > kWebDavXmlMaxAttributesTotal) throw invalid;
+    void countNode() {
+      nodes++;
+      if (nodes > kWebDavXmlMaxStartElements) throw invalid;
     }
 
     void checkNodeLength(int length) {
       if (length > kWebDavXmlMaxTextNodeLength) throw invalid;
     }
 
+    void countAttributes(List<XmlEventAttribute> attributes) {
+      if (attributes.length > kWebDavXmlMaxAttributesPerElement) {
+        throw invalid;
+      }
+      attributesTotal += attributes.length;
+      if (attributesTotal > kWebDavXmlMaxAttributesTotal) throw invalid;
+      for (final attribute in attributes) {
+        checkNodeLength(attribute.name.length);
+        checkNodeLength(attribute.value.length);
+      }
+    }
+
     try {
       for (final event in parseEvents(text)) {
         switch (event) {
           case XmlStartElementEvent():
-            startElements++;
-            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            countNode();
             if (depth + 1 > kWebDavXmlMaxDepth) throw invalid;
-            countAttributes(event.attributes.length);
+            checkNodeLength(event.name.length);
+            countAttributes(event.attributes);
             if (!event.isSelfClosing) depth++;
           case XmlEndElementEvent():
+            checkNodeLength(event.name.length);
             if (depth > 0) depth--;
           case XmlTextEvent():
+            countNode();
             checkNodeLength(event.value.length);
           case XmlCDATAEvent():
+            countNode();
             checkNodeLength(event.value.length);
           case XmlCommentEvent():
-            // Conteggio nel budget elementi: milioni di commenti
-            // piccoli gonfierebbero il DOM come gli elementi.
-            startElements++;
-            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            countNode();
             checkNodeLength(event.value.length);
           case XmlProcessingEvent():
-            startElements++;
-            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            countNode();
             checkNodeLength(event.target.length + event.value.length);
           case XmlDeclarationEvent():
-            countAttributes(event.attributes.length);
+            countAttributes(event.attributes);
           case XmlDoctypeEvent():
             throw invalid;
           default:

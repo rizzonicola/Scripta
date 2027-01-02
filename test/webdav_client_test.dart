@@ -722,6 +722,69 @@ void main() {
       },
     );
 
+    test(
+      'pre-scan sopra 512KiB: CDATA/testo piccoli contano nel budget nodi',
+      () async {
+        // Amplificazione DOM senza elementi: prima i CDATA/testo
+        // controllavano solo la lunghezza singola, quindi 700k+ nodi
+        // minuscoli passavano tutti i tetti e gonfiavano il DOM.
+        for (final body in [
+          multistatus('<![CDATA[x]]>' * 700001),
+          // Il CDATA spezza anche i nodi testo: 400k coppie
+          // testo+CDATA vuoto = 800k nodi da pochi MB.
+          multistatus('x<![CDATA[]]>' * 400000),
+        ]) {
+          expect(body.length, greaterThan(512 * 1024));
+          await expectLater(
+            propfindWithBody(body),
+            throwsA(
+              isA<WebDavException>().having(
+                (e) => e.kind,
+                'kind',
+                WebDavErrorKind.invalidResponse,
+              ),
+            ),
+          );
+        }
+        // Caso legittimo sopra soglia: pochi CDATA/testo passano e
+        // la risposta valida si parsa come sempre.
+        final pad = '<pad/>' * 100000;
+        final body = multistatus(
+          '${response('/remote.php/dav/files/user/Scripta/notes/ok.md')}'
+          '<x>testo<![CDATA[ok]]></x>$pad',
+        );
+        expect(body.length, greaterThan(512 * 1024));
+        final entries = await propfindWithBody(body);
+        expect(entries.single.segments, ['notes', 'ok.md']);
+      },
+    );
+
+    test(
+      'pre-scan sopra 512KiB: nomi/valori attributo enormi rifiutati',
+      () async {
+        final pad = '<pad/>' * 100000;
+        String big(String hostile) => multistatus('$hostile$pad');
+        final huge = 'v' * (64 * 1024 + 1);
+        for (final body in [
+          big('<x a="$huge"/>'),
+          big('<x ${'a' * (64 * 1024 + 1)}="v"/>'),
+          big('<${'x' * (64 * 1024 + 1)}/>'),
+        ]) {
+          expect(body.length, greaterThan(512 * 1024));
+          await expectLater(
+            propfindWithBody(body),
+            throwsA(
+              isA<WebDavException>().having(
+                (e) => e.kind,
+                'kind',
+                WebDavErrorKind.invalidResponse,
+              ),
+            ),
+          );
+        }
+      },
+    );
+
     test('pre-scan sopra 512KiB: fixture grandi Nextcloud/WsgiDAV invariate', () async {
       String entries({
         required bool quotedETag,
