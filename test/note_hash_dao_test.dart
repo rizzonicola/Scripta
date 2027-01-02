@@ -44,6 +44,60 @@ void main() {
       expect(row.toMap(), isNot(contains(noteContentBytesColumn)));
     });
 
+    test('copyWith: cambio contenuto azzera impronta non esplicita', () {
+      final fp = computeNoteContentFingerprint('vecchio');
+      final row = _note(
+        'a',
+        content: 'vecchio',
+        contentHash: fp.hash,
+        contentBytes: fp.bytes,
+      );
+      expect(row.fingerprint, fp);
+
+      // Contenuto cambiato senza impronta esplicita: niente valore ben
+      // formato ma stantio del vecchio contenuto.
+      final changed = row.copyWith(content: 'nuovo contenuto');
+      expect(changed.content, 'nuovo contenuto');
+      expect(changed.contentHash, isNull);
+      expect(changed.contentBytes, isNull);
+      expect(changed.fingerprint, isNull);
+
+      // Contenuto invariato (metadati soli, o stesso valore esplicito):
+      // l'impronta attuale si conserva.
+      expect(row.copyWith(title: 'altro').fingerprint, fp);
+      expect(row.copyWith(content: 'vecchio').fingerprint, fp);
+
+      // Impronta esplicita con contenuto cambiato: vince quella passata.
+      final fpNew = computeNoteContentFingerprint('nuovo contenuto');
+      final explicit = row.copyWith(
+        content: 'nuovo contenuto',
+        contentHash: fpNew.hash,
+        contentBytes: fpNew.bytes,
+      );
+      expect(explicit.fingerprint, fpNew);
+
+      // Solo metà impronta esplicita: l'altra metà non sopravvive dal
+      // vecchio contenuto, quindi fingerprint resta null.
+      final halfHash = row.copyWith(
+        content: 'nuovo contenuto',
+        contentHash: fpNew.hash,
+      );
+      expect(halfHash.contentHash, fpNew.hash);
+      expect(halfHash.contentBytes, isNull);
+      expect(halfHash.fingerprint, isNull);
+      final halfBytes = row.copyWith(
+        content: 'nuovo contenuto',
+        contentBytes: fpNew.bytes,
+      );
+      expect(halfBytes.contentHash, isNull);
+      expect(halfBytes.contentBytes, fpNew.bytes);
+      expect(halfBytes.fingerprint, isNull);
+
+      // Null esplicito azzera anche a contenuto invariato.
+      final cleared = row.copyWith(contentHash: null, contentBytes: null);
+      expect(cleared.fingerprint, isNull);
+    });
+
     test(
       'fromMap legge le colonne se presenti, null se assenti o malformate',
       () {

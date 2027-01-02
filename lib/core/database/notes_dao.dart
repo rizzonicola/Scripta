@@ -87,6 +87,18 @@ class NoteRow {
     'deleted_at': deletedAt,
   };
 
+  /// Copia con i campi indicati sostituiti.
+  ///
+  /// L'impronta è derivata dal contenuto, quindi non deve mai sopravvivere
+  /// a un cambio di contenuto come valore ben formato ma stantio: se
+  /// [content] differisce dal contenuto attuale, [contentHash] e
+  /// [contentBytes] non passati esplicitamente diventano null ("in dubbio:
+  /// ricalcola"), ciascuno per conto proprio — passare solo uno dei due
+  /// non conserva l'altro dal vecchio contenuto. Se il contenuto è
+  /// invariato (non passato, o passato con lo stesso valore) l'impronta
+  /// attuale si conserva; un valore passato esplicitamente, incluso null,
+  /// vince sempre, anche con contenuto cambiato: è il chiamante a
+  /// dichiarare che quell'impronta corrisponde al nuovo contenuto.
   NoteRow copyWith({
     String? title,
     String? content,
@@ -100,6 +112,7 @@ class NoteRow {
     Object? contentHash = _unset,
     Object? contentBytes = _unset,
   }) {
+    final contentChanged = content != null && content != this.content;
     return NoteRow(
       id: id,
       title: title ?? this.title,
@@ -116,10 +129,10 @@ class NoteRow {
           ? this.deletedAt
           : deletedAt as int?,
       contentHash: identical(contentHash, _unset)
-          ? this.contentHash
+          ? (contentChanged ? null : this.contentHash)
           : contentHash as String?,
       contentBytes: identical(contentBytes, _unset)
-          ? this.contentBytes
+          ? (contentChanged ? null : this.contentBytes)
           : contentBytes as int?,
     );
   }
