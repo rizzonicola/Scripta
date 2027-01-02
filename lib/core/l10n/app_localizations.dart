@@ -1385,6 +1385,60 @@ abstract class AppLocalizations {
   /// **'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a WebDAV server on your LAN.'**
   String get webdav_connect_error_localNetworkPermissionDenied;
 
+  /// No description provided for @webdav_connect_error_localStateUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended to protect your data: the local sync state for this connection is unreadable or was written by a newer version of Scripta. Nothing was adopted or deleted automatically.'**
+  String get webdav_connect_error_localStateUnreadable;
+
+  /// No description provided for @webdav_connect_error_localStateInconsistent.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended to protect your data: the local sync state for this connection is incomplete. Nothing was adopted or deleted automatically.'**
+  String get webdav_connect_error_localStateInconsistent;
+
+  /// No description provided for @webdav_connect_error_remoteStateRegressed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync suspended to protect your data: the library in the cloud folder looks older than, or different from, the one this device last synced with (for example after a server restore from backup). Nothing was adopted or deleted automatically.'**
+  String get webdav_connect_error_remoteStateRegressed;
+
+  /// No description provided for @webdavStateRecoveryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recover sync state'**
+  String get webdavStateRecoveryTitle;
+
+  /// No description provided for @webdavStateRecoveryMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'You can reset only this device\'s sync state for this connection and sync again as if it were the first time. Your notes and attachments are not deleted.'**
+  String get webdavStateRecoveryMessage;
+
+  /// No description provided for @webdavStateRecoveryAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset sync state and retry'**
+  String get webdavStateRecoveryAction;
+
+  /// No description provided for @webdavStateRecoveryConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset the local sync state?'**
+  String get webdavStateRecoveryConfirmTitle;
+
+  /// No description provided for @webdavStateRecoveryConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the sync state stored on this device for this connection will be reset. Notes and attachments on this device and in the cloud folder are not deleted.\n\nThe next sync will merge both sides as a first sync: conflict copies may be created, and items deleted elsewhere may reappear. If the merge would delete many items, Scripta will still ask for confirmation first.'**
+  String get webdavStateRecoveryConfirmMessage;
+
+  /// No description provided for @webdavStateRecoveryConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset sync state'**
+  String get webdavStateRecoveryConfirmAction;
+
   /// No description provided for @logoutAllDevices.
   ///
   /// In en, this message translates to:

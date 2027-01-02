@@ -2766,9 +2766,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         credentials,
         dao: _syncMetaDao,
       ).load();
+      if (webDavState.vaultId == null && webDavState.base.isNotEmpty) {
+        // Stessa guardia del runner: base senza identità libreria
+        // non si adotta in silenzio nemmeno in anteprima.
+        throw const WebDavConnectException(
+          WebDavConnectError.localStateInconsistent,
+        );
+      }
       localVaultId = webDavState.vaultId;
     } on FormatException {
-      throw const WebDavException(WebDavErrorKind.validation);
+      // Stato corrotto/futuro: errore tipizzato con recupero
+      // esplicito, mai anteprima "come primo sync" silenziosa.
+      throw const WebDavConnectException(
+        WebDavConnectError.localStateUnreadable,
+      );
     }
     // Stato dello storage, non inferenza UI: probe senza segreti
     // (chiave dedicata, valore costante) così anche il PRIMO
@@ -2974,6 +2985,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// Ritorna true se il collegamento è attivo; l'esito del primo sync è
   /// in [SyncConfig.lastSyncMessageKind] (come il login backend).
   /// Annullamento = dati e sessione precedente intatti.
+  ///
+  /// [confirmStateRecovery]: stato locale bloccato (corrotto/futuro/
+  /// incoerente) scoperto in anteprima per QUESTA identità. True =
+  /// l'utente ha confermato il reset del solo stato base locale e il
+  /// collegamento prosegue con una nuova anteprima; false = annulla
+  /// senza toccare nulla. Senza callback il blocco resta un errore
+  /// tipizzato, mai un reset automatico.
   Future<bool> connectWebDav({
     required String url,
     required String username,
@@ -2981,6 +2999,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     String folder = 'Scripta',
     Future<bool> Function(WebDavConnectPreview preview)? confirmPreview,
     AccountSwitchConfirmation? confirmAccountSwitch,
+    Future<bool> Function(WebDavConnectError error)? confirmStateRecovery,
   }) async {
     await initialized;
     if (!mounted) return false;
@@ -3028,7 +3047,36 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         folder: target.folder,
       ).normalized();
       _validateWebDavTarget(target, credentials);
-      final preview = await _buildWebDavPreview(target, credentials);
+      late WebDavConnectPreview preview;
+      try {
+        preview = await _buildWebDavPreview(target, credentials);
+      } on WebDavConnectException catch (e) {
+        // Stato locale bloccato per questa identità (tipico
+        // ricollegamento dopo disconnessione con stato corrotto):
+        // senza conferma esplicita di recupero si annulla senza
+        // toccare nulla; con conferma si azzera SOLO lo stato base
+        // di questa identità e si ricostruisce l'anteprima, che
+        // resta soggetta alle sue conferme. Una sola volta: un
+        // secondo blocco è un errore, non un loop di reset.
+        if (!e.error.requiresStateRecovery || confirmStateRecovery == null) {
+          rethrow;
+        }
+        if (!_isCurrentSession(generation)) return false;
+        if (!await confirmStateRecovery(e.error)) {
+          _abortWebDavConnect(generation, wasAuthenticated);
+          return false;
+        }
+        if (!_isCurrentSession(generation)) return false;
+        await _withSessionWriteLock(() async {
+          if (!_isCurrentSession(generation)) return;
+          await WebDavStateStore.forCredentials(
+            credentials,
+            dao: _syncMetaDao,
+          ).reset();
+        });
+        if (!_isCurrentSession(generation)) return false;
+        preview = await _buildWebDavPreview(target, credentials);
+      }
       if (!_isCurrentSession(generation)) return false;
       if (preview.manifestMissingWithFiles) {
         throw const WebDavConnectException(
@@ -3308,6 +3356,100 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     } finally {
       _endTransition(transition, drain: false);
     }
+  }
+
+  /// Recupero esplicito da un blocco di integrità dello stato
+  /// ([WebDavConnectError.requiresStateRecovery]): azzera SOLO lo
+  /// stato base/identità sync locale della connessione WebDAV
+  /// attiva — mai note, allegati o tombstone locali, mai dati
+  /// remoti — e riparte con un giro manuale come primo sync verso
+  /// l'identità remota corrente. La guardia cancellazioni di massa
+  /// resta attiva su quel giro (finestra cumulativa intatta;
+  /// un'eventuale accettazione precedente viene scartata, perché
+  /// copriva eliminazioni pianificate con la vecchia base).
+  ///
+  /// Da chiamare solo dopo conferma esplicita dell'utente (dialog
+  /// UI): qui non si chiede nulla e senza connessione WebDAV attiva,
+  /// con un giro in volo o in transizione non si tocca nulla.
+  /// Ritorna l'esito del giro di ripartenza; un fallimento del reset
+  /// è un esito false con messaggio tipizzato, mai un'eccezione.
+  Future<bool> resetWebDavSyncStateForRecovery() async {
+    await initialized;
+    if (!mounted ||
+        !state.isWebDav ||
+        !state.isAuthenticated ||
+        _inTransition ||
+        state.isSyncing ||
+        _roundsInFlight > 0) {
+      return false;
+    }
+    final generation = _sessionGeneration;
+    final transition = _beginTransition();
+    var resetDone = false;
+    try {
+      final credentials = await _secureStorage.getWebDavCredentials();
+      if (credentials == null ||
+          !credentials.isUsable ||
+          !_isCurrentSession(generation) ||
+          _activeWebDavIdentity != _webDavIdentity(credentials)) {
+        return false;
+      }
+      // Sotto il lock di sessione, come le scritture credenziali:
+      // un disconnect/connect concorrente non deve interleaveare
+      // con l'azzeramento. Riverifica identità dentro il lock.
+      await _withSessionWriteLock(() async {
+        if (!_isCurrentSession(generation) ||
+            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+          return;
+        }
+        await WebDavStateStore.forCredentials(
+          credentials,
+          dao: _syncMetaDao,
+        ).reset();
+        resetDone = true;
+      });
+      if (!resetDone || !_isCurrentSession(generation)) return false;
+      // Nessuna adozione vault "già approvata" deve sopravvivere al
+      // reset: il giro di ripartenza adotta l'identità remota
+      // corrente perché la base è vuota, non per un via libera
+      // precedente. Accettazione massa scartata, finestra no.
+      _webDavVaultAdoptionApproved = false;
+      _clearFullResyncGate();
+      if (mounted) {
+        state = state.copyWith(
+          webdavErrorKind: () => null,
+          webdavConnectError: () => null,
+          lastError: () => null,
+          lastSyncMessage: () => null,
+          lastSyncMessageKind: () => null,
+          lastSyncMessageReason: () => null,
+        );
+      }
+    } catch (_) {
+      // Reset fallito (DB/storage): stato e blocco restano com'erano,
+      // l'azione di recupero resta disponibile per riprovare.
+      if (_isCurrentSession(generation) && mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          lastError: () => null,
+          lastSyncMessage: () => null,
+          lastSyncMessageKind: () => SyncMessageKind.error,
+          lastSyncMessageReason: () => SyncMessageReason.localError,
+        );
+      }
+      return false;
+    } finally {
+      // Drain assorbito: il giro manuale qui sotto copre anche i
+      // trigger accodati durante la transizione.
+      _endTransition(transition, drain: false);
+    }
+    if (!_isCurrentSession(generation) || !state.isAuthenticated) {
+      return false;
+    }
+    // Primo sync verso l'identità remota corrente: manuale, così
+    // sblocca anche un eventuale auth-blocked e il prompt LAN è
+    // lecito. Guardia massa e conferme esistenti restano attive.
+    return triggerSync(manual: true);
   }
 
   Future<void> setSyncOnAppLaunch(bool value) async {

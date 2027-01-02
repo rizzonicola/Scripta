@@ -217,8 +217,23 @@ class WebDavSyncRunner {
       state = await stateStore.load();
     } on FormatException {
       // Stato locale corrotto/futuro: stop senza toccare nulla, mai
-      // trattarlo come vuoto (perderebbe vault e anti-regressione).
-      throw const WebDavException(WebDavErrorKind.validation);
+      // trattarlo come vuoto (perderebbe vault e anti-regressione) e
+      // mai sovrascriverlo (un downgrade non deve distruggere lo
+      // stato di una versione più recente). Errore tipizzato con via
+      // di recupero esplicita: reset confermato del solo stato base.
+      throw const WebDavConnectException(
+        WebDavConnectError.localStateUnreadable,
+      );
+    }
+    if (state.vaultId == null && state.base.isNotEmpty) {
+      // Storia di sync senza identità della libreria: adottare il
+      // vault remoto in silenzio mescolerebbe la base di una libreria
+      // ignota con quella corrente. Blocco con recupero esplicito,
+      // prima di qualsiasi riparazione locale o richiesta di rete.
+      // Base vuota senza vault è invece il normale primo sync.
+      throw const WebDavConnectException(
+        WebDavConnectError.localStateInconsistent,
+      );
     }
 
     _checkCurrent();
@@ -348,6 +363,16 @@ class WebDavSyncRunner {
     final root = await _propfindRoot();
     _checkCurrent();
     final folderExists = root != null;
+    if (!folderExists &&
+        (state.manifestHash != null || state.base.isNotEmpty)) {
+      // Cartella sparita dopo un sync riuscito (ripristino server da
+      // backup, cartella cancellata): regressione, non primo sync.
+      // Blocco PRIMA di ricreare le collection: nessuna scrittura
+      // remota finché l'utente non conferma il recupero.
+      throw const WebDavConnectException(
+        WebDavConnectError.remoteStateRegressed,
+      );
+    }
     if (!folderExists) {
       await client.ensureCollection(const ['notes']);
       await client.ensureCollection(const ['attachments']);
@@ -367,6 +392,21 @@ class WebDavSyncRunner {
     _checkCurrent();
     final manifest = fetch.manifest;
     final manifestCreated = manifest == null;
+    if (manifestCreated &&
+        !fetch.mainUnreadable &&
+        (state.manifestHash != null || state.base.isNotEmpty)) {
+      // Manifest (e prev) spariti dopo un sync riuscito: la libreria
+      // remota è regredita a prima del primo sync. Ricreare il
+      // manifest in silenzio azzererebbe generation e catena prev
+      // per ogni altro dispositivo: blocco con recupero esplicito.
+      // La ripresa di un primo sync interrotto ha stato base vuoto e
+      // nessun manifest visto, quindi non passa di qui. Manifest
+      // presente ma illeggibile resta manifestUnreadable sotto: il
+      // reset locale non riparerebbe un manifest remoto corrotto.
+      throw const WebDavConnectException(
+        WebDavConnectError.remoteStateRegressed,
+      );
+    }
     if (manifestCreated && remoteFiles.isNotEmpty) {
       // Manifest assente ma file presenti: stop (§6.2), mai automatico.
       // Unica eccezione: ripresa di un primo sync interrotto dopo gli
@@ -1291,6 +1331,11 @@ class WebDavSyncRunner {
       kind == WebDavErrorKind.checksumMismatch ||
       kind == WebDavErrorKind.validation;
 
+  /// Guardia anti-regressione/fork: ogni rifiuto è
+  /// [WebDavConnectError.remoteStateRegressed], così la UI offre il
+  /// recupero esplicito (reset confermato dello stato base) invece
+  /// di un errore generico senza via d'uscita. Mai rollback
+  /// silenzioso dello stato base per far passare il giro.
   Future<void> _guardAntiRegression(
     WebDavSyncState state,
     _ManifestFetch fetch,
@@ -1303,7 +1348,9 @@ class WebDavSyncRunner {
             manifest.generation == seenGeneration - 1)) {
       // Il prev è per costruzione una generazione indietro: recuperarlo
       // quando il principale è illeggibile non è una regressione.
-      throw const WebDavException(WebDavErrorKind.checksumMismatch);
+      throw const WebDavConnectException(
+        WebDavConnectError.remoteStateRegressed,
+      );
     }
     // Recovery da prev fatto da un peer: il nuovo main ha
     // prev = prev del main corrotto (che questo dispositivo aveva
@@ -1322,7 +1369,9 @@ class WebDavSyncRunner {
           !peerRecovery) {
         // Stessa generazione, contenuto diverso e catena non da
         // recovery: fork o riscrittura.
-        throw const WebDavException(WebDavErrorKind.checksumMismatch);
+        throw const WebDavConnectException(
+          WebDavConnectError.remoteStateRegressed,
+        );
       }
       final seenGeneratedAt = state.manifestGeneratedAt;
       if (seenGeneratedAt != null &&
@@ -1334,7 +1383,9 @@ class WebDavSyncRunner {
         // può essere indietro rispetto a chi aveva visto il main
         // corrotto. La catena prev già verificata è la prova, il
         // timestamp non deve bloccare la convergenza per sempre.
-        throw const WebDavException(WebDavErrorKind.checksumMismatch);
+        throw const WebDavConnectException(
+          WebDavConnectError.remoteStateRegressed,
+        );
       }
     }
     // Solo +1: +2 è anche la normale progressione di un peer che ha
@@ -1361,7 +1412,9 @@ class WebDavSyncRunner {
       // stesso vault, generazione precedente, e ancorato al prev del
       // main visto (è il recovery). Solo allora si converge.
       if (!await _isPeerRecoveryChain(state, manifest)) {
-        throw const WebDavException(WebDavErrorKind.checksumMismatch);
+        throw const WebDavConnectException(
+          WebDavConnectError.remoteStateRegressed,
+        );
       }
     }
   }

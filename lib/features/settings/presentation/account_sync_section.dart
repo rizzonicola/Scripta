@@ -14,7 +14,8 @@ import '../../../core/utils/server_url.dart';
 import '../../sync/models/sync_config.dart';
 import '../../sync/providers/sync_provider.dart';
 import '../../sync/webdav/webdav_client.dart' show isValidWebDavFolderName;
-import '../../sync/webdav/webdav_errors.dart' show WebDavErrorKind;
+import '../../sync/webdav/webdav_errors.dart'
+    show WebDavConnectErrorRecovery, WebDavErrorKind;
 import 'settings_section_header.dart';
 
 /// Fasi leggibili del collegamento WebDAV mostrate sulla CTA.
@@ -101,6 +102,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   bool _loggingOutAll = false;
   bool _resettingOrdering = false;
   bool _acceptingFullResync = false;
+  bool _resettingWebDavState = false;
 
   @override
   void initState() {
@@ -305,9 +307,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     if (!confirmed) return;
 
     setState(() => _resettingOrdering = true);
-    final ok = await ref.read(syncProvider.notifier).resetOrdering();
+    var ok = false;
+    try {
+      ok = await ref.read(syncProvider.notifier).resetOrdering();
+    } catch (_) {
+      ok = false;
+    } finally {
+      // Busy sempre rilasciato, anche su eccezione.
+      if (mounted) setState(() => _resettingOrdering = false);
+    }
     if (!mounted || !context.mounted) return;
-    setState(() => _resettingOrdering = false);
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -331,9 +340,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     if (!confirmed) return;
 
     setState(() => _loggingOutAll = true);
-    final revoked = await ref.read(syncProvider.notifier).logoutAllDevices();
+    var revoked = false;
+    try {
+      revoked = await ref.read(syncProvider.notifier).logoutAllDevices();
+    } catch (_) {
+      revoked = false;
+    } finally {
+      // Busy sempre rilasciato, anche su eccezione.
+      if (mounted) setState(() => _loggingOutAll = false);
+    }
     if (!mounted || !context.mounted) return;
-    setState(() => _loggingOutAll = false);
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -440,11 +456,20 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                       ? null
                       : () async {
                           setState(() => _acceptingFullResync = true);
-                          final ok = await ref
-                              .read(syncProvider.notifier)
-                              .acceptPendingFullResync();
+                          var ok = false;
+                          try {
+                            ok = await ref
+                                .read(syncProvider.notifier)
+                                .acceptPendingFullResync();
+                          } catch (_) {
+                            ok = false;
+                          } finally {
+                            // Busy sempre rilasciato, anche su eccezione.
+                            if (mounted) {
+                              setState(() => _acceptingFullResync = false);
+                            }
+                          }
                           if (!mounted || !context.mounted) return;
-                          setState(() => _acceptingFullResync = false);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
@@ -460,6 +485,130 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Riquadro di recupero per un blocco di integrità dello stato
+  /// WebDAV (stato locale corrotto/futuro/incoerente, libreria
+  /// remota regredita): la causa è nel messaggio della card, qui
+  /// l'unica via d'uscita esplicita. Stessa anatomia del riquadro
+  /// full_resync; nessuna azione automatica.
+  Widget _buildWebDavStateRecovery(
+    BuildContext context,
+    ThemeData theme,
+    AppLocalizations l10n,
+    SyncConfig syncConfig,
+  ) {
+    final busy =
+        _resettingWebDavState || _disconnectingWebDav || syncConfig.isSyncing;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.warningColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+          border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: theme.warningColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    l10n.webdavStateRecoveryTitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.warningColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.webdavStateRecoveryMessage,
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              style: _dialogFilledButtonStyle(
+                backgroundColor: theme.dangerColor,
+                foregroundColor: theme.colorScheme.onError,
+              ),
+              onPressed: busy
+                  ? null
+                  : () => _confirmWebDavStateRecoveryAction(l10n),
+              child: _resettingWebDavState
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.onError,
+                      ),
+                    )
+                  : Text(l10n.webdavStateRecoveryAction),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Conferma del reset di recupero: dichiara cosa viene azzerato
+  /// (solo stato sync locale), cosa no (note/allegati ovunque) e i
+  /// rischi del primo sync successivo (copie di conflitto,
+  /// resurrezioni, guardia massa ancora attiva). Annullare non
+  /// tocca nulla. Usata sia dalla card (già connessi) sia dal
+  /// flusso di collegamento (stato bloccato scoperto in anteprima).
+  Future<bool> _confirmWebDavStateRecovery(AppLocalizations l10n) async {
+    if (!mounted) return false;
+    return _confirmDestructiveAction(
+      context,
+      l10n,
+      title: l10n.webdavStateRecoveryConfirmTitle,
+      message: l10n.webdavStateRecoveryConfirmMessage,
+      action: l10n.webdavStateRecoveryConfirmAction,
+    );
+  }
+
+  /// Azione di recupero dalla card: dialog di conferma, poi reset
+  /// del solo stato base e giro di ripartenza nel provider. Busy
+  /// sempre rilasciato anche su eccezione; niente doppi tap.
+  Future<void> _confirmWebDavStateRecoveryAction(AppLocalizations l10n) async {
+    if (_resettingWebDavState) return;
+    final confirmed = await _confirmWebDavStateRecovery(l10n);
+    if (!confirmed || !mounted) return;
+    setState(() => _resettingWebDavState = true);
+    var ok = false;
+    try {
+      ok = await ref
+          .read(syncProvider.notifier)
+          .resetWebDavSyncStateForRecovery();
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _resettingWebDavState = false);
+    }
+    if (!mounted) return;
+    // Guardia massa scattata sul giro di ripartenza: il riquadro di
+    // conferma spiega già tutto, niente snackbar fuorviante.
+    if (ref.read(syncProvider.notifier).pendingFullResync != null) return;
+    final detail = ok ? null : _cardMessage(l10n, ref.read(syncProvider))?.text;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? l10n.syncSuccess : detail ?? l10n.syncFailed),
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -931,6 +1080,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               _buildFullResyncConfirmation(context, theme, l10n, pending),
             ],
 
+            // Blocco di integrità dello stato WebDAV: azione di
+            // recupero esplicita, solo da connessi (l'identità su
+            // cui azzerare la base è quella attiva). Da non connessi
+            // lo stesso dialog compare nel flusso di collegamento.
+            if (syncConfig.isWebDav &&
+                syncConfig.isAuthenticated &&
+                (syncConfig.webdavConnectError?.requiresStateRecovery ??
+                    false)) ...[
+              const SizedBox(height: 10),
+              _buildWebDavStateRecovery(context, theme, l10n, syncConfig),
+            ],
+
             const SizedBox(height: 16),
             const Divider(height: 1),
             const SizedBox(height: 16),
@@ -1117,7 +1278,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
-                    onPressed: _disconnectingWebDav
+                    onPressed: (_disconnectingWebDav || _resettingWebDavState)
                         ? null
                         : () => _confirmDisconnectWebDav(l10n),
                     style: TextButton.styleFrom(
@@ -1580,6 +1741,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       l10n.webdav_connect_error_accountSwitchConfirmationRequired,
     WebDavConnectError.localNetworkPermissionDenied =>
       l10n.webdav_connect_error_localNetworkPermissionDenied,
+    WebDavConnectError.localStateUnreadable =>
+      l10n.webdav_connect_error_localStateUnreadable,
+    WebDavConnectError.localStateInconsistent =>
+      l10n.webdav_connect_error_localStateInconsistent,
+    WebDavConnectError.remoteStateRegressed =>
+      l10n.webdav_connect_error_remoteStateRegressed,
   };
 
   String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {
@@ -1935,6 +2102,9 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     BuildContext context,
     AppLocalizations l10n,
   ) async {
+    // Niente doppi tap: un secondo flusso concorrente mostrerebbe
+    // dialog sovrapposti e due collegamenti in gara.
+    if (_webDavBusy) return;
     final validated = _validateWebDavForm(l10n);
     if (validated == null) return;
     final url = validated.url;
@@ -1963,41 +2133,62 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     _webDavWaitRemaining = const Duration(seconds: 15);
     _startWebDavWaitTimer();
     var cancelledByUser = false;
-    // Un solo flusso provider: risoluzione e anteprima interne, il
-    // dialog con i conteggi è la callback confirmPreview; la fase
-    // passa a "sincronizzazione" solo dopo la conferma.
-    final success = await ref
-        .read(syncProvider.notifier)
-        .connectWebDav(
-          url: url,
-          username: username,
-          password: password,
-          folder: folder,
-          confirmPreview: (preview) async {
-            _suspendWebDavWaitTimer();
-            final confirmed = await _confirmWebDavPreview(l10n, preview);
-            _resumeWebDavWaitTimer();
-            cancelledByUser = !confirmed;
-            if (confirmed && mounted) {
-              setState(() => _webDavPhase = _WebDavPhase.syncing);
-            }
-            return confirmed;
-          },
-          confirmAccountSwitch: (info) async {
-            _suspendWebDavWaitTimer();
-            final confirmed = await _confirmAccountSwitchWipe(l10n, info);
-            _resumeWebDavWaitTimer();
-            cancelledByUser = !confirmed;
-            return confirmed;
-          },
-        );
-    _webDavWaitTimer?.cancel();
+    var success = false;
+    try {
+      // Un solo flusso provider: risoluzione e anteprima interne, il
+      // dialog con i conteggi è la callback confirmPreview; la fase
+      // passa a "sincronizzazione" solo dopo la conferma.
+      success = await ref
+          .read(syncProvider.notifier)
+          .connectWebDav(
+            url: url,
+            username: username,
+            password: password,
+            folder: folder,
+            confirmPreview: (preview) async {
+              _suspendWebDavWaitTimer();
+              final confirmed = await _confirmWebDavPreview(l10n, preview);
+              _resumeWebDavWaitTimer();
+              cancelledByUser = !confirmed;
+              if (confirmed && mounted) {
+                setState(() => _webDavPhase = _WebDavPhase.syncing);
+              }
+              return confirmed;
+            },
+            confirmAccountSwitch: (info) async {
+              _suspendWebDavWaitTimer();
+              final confirmed = await _confirmAccountSwitchWipe(l10n, info);
+              _resumeWebDavWaitTimer();
+              cancelledByUser = !confirmed;
+              return confirmed;
+            },
+            // Stato locale bloccato scoperto in anteprima: stesso
+            // dialog di recupero della card; annullare non tocca
+            // nulla e chiude il collegamento.
+            confirmStateRecovery: (error) async {
+              _suspendWebDavWaitTimer();
+              final confirmed = await _confirmWebDavStateRecovery(l10n);
+              _resumeWebDavWaitTimer();
+              cancelledByUser = !confirmed;
+              return confirmed;
+            },
+          );
+    } catch (_) {
+      // Il provider traduce gli errori attesi in esito false; qui
+      // finisce solo l'inatteso: campi conservati, messaggio
+      // tipizzato/generico sotto, busy rilasciato nel finally.
+      success = false;
+    } finally {
+      _webDavWaitTimer?.cancel();
+      if (mounted) {
+        setState(() {
+          _webDavBusy = false;
+          _webDavPhase = null;
+          _webDavLongWait = false;
+        });
+      }
+    }
     if (!mounted || !context.mounted) return;
-    setState(() {
-      _webDavBusy = false;
-      _webDavPhase = null;
-      _webDavLongWait = false;
-    });
 
     if (success) {
       TextInput.finishAutofillContext();
@@ -2029,6 +2220,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// intatte ovunque, si dimenticano solo le credenziali), poi si resta
   /// sul form WebDAV da non connessi.
   Future<void> _confirmDisconnectWebDav(AppLocalizations l10n) async {
+    if (_disconnectingWebDav || _resettingWebDavState) return;
     final theme = Theme.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2084,6 +2276,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// Disconnetti backend: stessa conferma danger del WebDAV, niente
   /// logout immediato al tocco.
   Future<void> _confirmDisconnectBackend(AppLocalizations l10n) async {
+    if (_disconnectingBackend) return;
     final theme = Theme.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2109,12 +2302,27 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
     if (confirmed != true || !mounted) return;
     setState(() => _disconnectingBackend = true);
+    var disconnected = false;
     try {
       await ref.read(syncProvider.notifier).logout();
+      disconnected = true;
+    } catch (_) {
+      disconnected = false;
     } finally {
+      // Busy sempre rilasciato, anche su eccezione.
       if (mounted) setState(() => _disconnectingBackend = false);
     }
     if (!mounted) return;
+    if (!disconnected) {
+      // Stato/form invariati: l'utente può riprovare.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.syncFailed),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     setState(() {
       _transportChosenByUser = true;
       _selectedTransport = SyncTransport.backend;

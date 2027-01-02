@@ -179,6 +179,20 @@ String webDavErrorMessage(Object error) {
         'Accesso alla rete locale negato: consenti a Scripta di '
             'accedere ai dispositivi sulla rete locale per raggiungere '
             'un server WebDAV in LAN.',
+      WebDavConnectError.localStateUnreadable =>
+        'Sincronizzazione sospesa per proteggere i dati: lo stato di '
+            'sincronizzazione locale è illeggibile o di una versione '
+            'più recente. Nulla è stato adottato o cancellato in '
+            'automatico.',
+      WebDavConnectError.localStateInconsistent =>
+        'Sincronizzazione sospesa per proteggere i dati: lo stato di '
+            'sincronizzazione locale è incompleto. Nulla è stato '
+            'adottato o cancellato in automatico.',
+      WebDavConnectError.remoteStateRegressed =>
+        'Sincronizzazione sospesa per proteggere i dati: la libreria '
+            'nella cartella cloud sembra più vecchia o diversa da '
+            'quella sincronizzata da questo dispositivo. Nulla è '
+            'stato adottato o cancellato in automatico.',
     };
   }
   if (error is WebDavException) {

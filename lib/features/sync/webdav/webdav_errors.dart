@@ -247,6 +247,38 @@ enum WebDavConnectError {
   /// Permesso Android di rete locale negato: senza, il sistema lascia
   /// in timeout ogni connessione verso un server WebDAV in LAN.
   localNetworkPermissionDenied,
+
+  /// Stato base locale illeggibile o scritto da una versione futura
+  /// (`v` superiore): sync bloccata, nessuna adozione/cancellazione
+  /// automatica. Via d'uscita solo esplicita: reset del solo stato
+  /// base/identità sync locale, con conferma.
+  localStateUnreadable,
+
+  /// Stato base locale incoerente: storia di sync presente ma identità
+  /// della libreria (`vault_id`) assente. Senza identità non si può
+  /// distinguere la libreria giusta da una estranea: blocco con la
+  /// stessa via di recupero esplicita di [localStateUnreadable].
+  localStateInconsistent,
+
+  /// Libreria remota regredita o divergente rispetto a quella vista
+  /// all'ultimo sync (generation indietro, fork a pari generation,
+  /// manifest sparito dopo un sync riuscito: tipico ripristino del
+  /// server da backup). Mai rollback silenzioso dello stato base:
+  /// blocco con recupero esplicito come sopra.
+  remoteStateRegressed,
+}
+
+extension WebDavConnectErrorRecovery on WebDavConnectError {
+  /// Vero per i blocchi di integrità dello stato che l'utente può
+  /// risolvere solo con il reset esplicito dello stato base locale
+  /// (dialog di conferma): la UI mostra l'azione di recupero solo
+  /// per questi, mai per gli altri errori di collegamento.
+  bool get requiresStateRecovery => switch (this) {
+    WebDavConnectError.localStateUnreadable ||
+    WebDavConnectError.localStateInconsistent ||
+    WebDavConnectError.remoteStateRegressed => true,
+    _ => false,
+  };
 }
 
 class WebDavConnectException implements Exception {

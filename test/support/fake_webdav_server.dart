@@ -74,6 +74,16 @@ class FakeWebDavServer {
     _nodes[_key(segments)] = _Node.collection();
   }
 
+  /// Rimuove un nodo (e, con [tree], tutto il sottoalbero): simula
+  /// manifest/cartella spariti lato server (ripristino da backup).
+  void removePath(List<String> segments, {bool tree = false}) {
+    final key = _key(segments);
+    _nodes.remove(key);
+    if (tree) {
+      _nodes.removeWhere((k, _) => k.startsWith('$key/'));
+    }
+  }
+
   List<int>? fileBytes(List<String> segments) => _nodes[_key(segments)]?.bytes;
 
   bool exists(List<String> segments) => _nodes.containsKey(_key(segments));

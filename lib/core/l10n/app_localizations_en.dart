@@ -753,6 +753,38 @@ class AppLocalizationsEn extends AppLocalizations {
       'Local network access denied. Allow Scripta to access devices on your local network (Settings, Apps, Scripta, Permissions, Nearby devices) to reach a WebDAV server on your LAN.';
 
   @override
+  String get webdav_connect_error_localStateUnreadable =>
+      'Sync suspended to protect your data: the local sync state for this connection is unreadable or was written by a newer version of Scripta. Nothing was adopted or deleted automatically.';
+
+  @override
+  String get webdav_connect_error_localStateInconsistent =>
+      'Sync suspended to protect your data: the local sync state for this connection is incomplete. Nothing was adopted or deleted automatically.';
+
+  @override
+  String get webdav_connect_error_remoteStateRegressed =>
+      'Sync suspended to protect your data: the library in the cloud folder looks older than, or different from, the one this device last synced with (for example after a server restore from backup). Nothing was adopted or deleted automatically.';
+
+  @override
+  String get webdavStateRecoveryTitle => 'Recover sync state';
+
+  @override
+  String get webdavStateRecoveryMessage =>
+      'You can reset only this device\'s sync state for this connection and sync again as if it were the first time. Your notes and attachments are not deleted.';
+
+  @override
+  String get webdavStateRecoveryAction => 'Reset sync state and retry';
+
+  @override
+  String get webdavStateRecoveryConfirmTitle => 'Reset the local sync state?';
+
+  @override
+  String get webdavStateRecoveryConfirmMessage =>
+      'Only the sync state stored on this device for this connection will be reset. Notes and attachments on this device and in the cloud folder are not deleted.\n\nThe next sync will merge both sides as a first sync: conflict copies may be created, and items deleted elsewhere may reappear. If the merge would delete many items, Scripta will still ask for confirmation first.';
+
+  @override
+  String get webdavStateRecoveryConfirmAction => 'Reset sync state';
+
+  @override
   String get logoutAllDevices => 'Sign out of all devices';
 
   @override

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -1575,4 +1576,244 @@ void main() {
     expect(storage.webdav, isNotNull, reason: 'bundle conservato');
     expect(container.read(syncProvider).isAuthenticated, isFalse);
   });
+
+  // --- Recupero stato (batch 5) -------------------------------------
+
+  Future<void> replaceRawWebDavState(String raw) async {
+    final db = await AppDatabase.instance.db;
+    final rows = await db.query('sync_meta');
+    final row = rows.firstWhere(
+      (r) => (r['key'] as String).endsWith(':state'),
+    );
+    await db.update(
+      'sync_meta',
+      {'value': raw},
+      where: 'key = ?',
+      whereArgs: [row['key']],
+    );
+  }
+
+  Future<String?> rawWebDavState() async {
+    final db = await AppDatabase.instance.db;
+    final rows = await db.query('sync_meta');
+    for (final row in rows) {
+      if ((row['key'] as String).endsWith(':state')) {
+        return row['value'] as String;
+      }
+    }
+    return null;
+  }
+
+  Future<SyncNotifier> connectOk(ProviderContainer container) async {
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    final ok = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+    );
+    expect(ok, isTrue);
+    return notifier;
+  }
+
+  test(
+    'ricollegamento con stato corrotto: annullo intatto, conferma recupera',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      final container = makeContainer();
+      final notifier = await connectOk(container);
+      await notifier.disconnectWebDav();
+      await replaceRawWebDavState('{"v":2,"vault_id":"futuro"}');
+
+      // Senza callback di recupero: errore tipizzato, niente reset.
+      final refused = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      );
+      expect(refused, isFalse);
+      expect(
+        container.read(syncProvider).webdavConnectError,
+        WebDavConnectError.localStateUnreadable,
+      );
+      expect(await rawWebDavState(), '{"v":2,"vault_id":"futuro"}');
+      expect(container.read(syncProvider).isAuthenticated, isFalse);
+      expect(container.read(syncProvider).isSyncing, isFalse);
+
+      // Annullamento del dialog di recupero: nulla cambia.
+      WebDavConnectError? asked;
+      final cancelled = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+        confirmStateRecovery: (error) async {
+          asked = error;
+          return false;
+        },
+      );
+      expect(cancelled, isFalse);
+      expect(asked, WebDavConnectError.localStateUnreadable);
+      expect(await rawWebDavState(), '{"v":2,"vault_id":"futuro"}');
+      expect(container.read(syncProvider).isAuthenticated, isFalse);
+      expect((await NotesDao().getActive()).single.content, 'locale');
+
+      // Conferma: reset solo stato base, anteprima e primo sync.
+      final recovered = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+        confirmStateRecovery: (_) async => true,
+      );
+      expect(recovered, isTrue);
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+      expect(container.read(syncProvider).webdavConnectError, isNull);
+      expect((await NotesDao().getActive()).single.content, 'locale');
+      expect(await rawWebDavState(), contains('"v":1'));
+    },
+  );
+
+  test(
+    'regressione remota da connesso: blocco tipizzato e reset recupera',
+    () async {
+      await NotesDao().upsert(note(2, 'v1'));
+      final container = makeContainer();
+      final notifier = await connectOk(container); // gen 1
+      final gen1Manifest = server.fileBytes([
+        ...baseSegments,
+        'manifest.json',
+      ])!;
+      final gen1Note = server.fileBytes([
+        ...baseSegments,
+        'notes',
+        '${note(2, '').id}.md',
+      ])!;
+      await NotesDao().upsert(
+        NoteRow(
+          id: note(2, '').id,
+          title: 'Nota 2',
+          content: 'v2',
+          folderId: null,
+          isFavorite: false,
+          isPinned: false,
+          orderIndex: 0,
+          createdAt: 1000,
+          updatedAt: 5000,
+          deletedAt: null,
+        ),
+      );
+      expect(await notifier.triggerSync(), isTrue); // gen 2
+
+      // Ripristino server da backup gen 1.
+      server.seedFile([...baseSegments, 'manifest.json'], gen1Manifest);
+      server.seedFile(
+        [...baseSegments, 'notes', '${note(2, '').id}.md'],
+        gen1Note,
+      );
+      server.removePath([...baseSegments, 'manifest.prev.json']);
+      server.requests.clear();
+
+      expect(await notifier.triggerSync(), isFalse);
+      final blocked = container.read(syncProvider);
+      expect(
+        blocked.webdavConnectError,
+        WebDavConnectError.remoteStateRegressed,
+      );
+      expect(blocked.isSyncing, isFalse);
+      expect(blocked.isAuthenticated, isTrue);
+      expect(
+        server.requests.where(
+          (r) => const {'PUT', 'DELETE', 'MOVE'}.contains(r.method),
+        ),
+        isEmpty,
+      );
+      expect((await NotesDao().getActive()).single.content, 'v2');
+
+      // Recupero esplicito: primo sync, nessuna versione persa.
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isTrue);
+      expect(container.read(syncProvider).webdavConnectError, isNull);
+      final contents = (await NotesDao().getActive())
+          .map((n) => n.content)
+          .toSet();
+      expect(contents, containsAll(<String>['v1', 'v2']));
+    },
+  );
+
+  test('reset recupero da non connesso: nessun effetto', () async {
+    await NotesDao().upsert(note(2, 'locale'));
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
+    expect((await NotesDao().getActive()).single.content, 'locale');
+    expect(server.requests, isEmpty);
+  });
+
+  test(
+    'guardia massa attiva sul giro dopo il reset di recupero',
+    () async {
+      for (var i = 0; i < 12; i++) {
+        await NotesDao().upsert(note(100 + i, 'N$i'));
+      }
+      final container = makeContainer();
+      final notifier = await connectOk(container);
+
+      // Altro dispositivo cancella tutto: manifest tombstone gen+1.
+      final seen = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      final emptied = WebDavManifest(
+        vaultId: seen.vaultId,
+        generation: seen.generation + 1,
+        prevManifestSha256: null,
+        generatedAt: seen.generatedAt + 100000,
+        folders: seen.folders,
+        notes: [
+          for (final n in seen.notes)
+            WebDavManifestNote(
+              note: NoteChangeDto(
+                id: n.note.id,
+                title: n.note.title,
+                content: n.note.content,
+                folderId: n.note.folderId,
+                isFavorite: n.note.isFavorite,
+                isPinned: n.note.isPinned,
+                orderIndex: n.note.orderIndex,
+                createdAt: n.note.createdAt,
+                updatedAt: seen.generatedAt + 90000,
+                deletedAt: seen.generatedAt + 90000,
+              ),
+              contentUpdatedAt: n.contentUpdatedAt,
+              sha256: n.sha256,
+              size: n.size,
+            ),
+        ],
+        attachments: seen.attachments,
+        ordering: seen.ordering,
+      );
+      // prev coerente con la catena vista: il blocco deve essere la
+      // guardia massa, non l'anti-regressione.
+      final chained = WebDavManifest(
+        vaultId: emptied.vaultId,
+        generation: emptied.generation,
+        prevManifestSha256: sha256
+            .convert(server.fileBytes([...baseSegments, 'manifest.json'])!)
+            .toString(),
+        generatedAt: emptied.generatedAt,
+        folders: emptied.folders,
+        notes: emptied.notes,
+        attachments: emptied.attachments,
+        ordering: emptied.ordering,
+      );
+      server.seedFile([...baseSegments, 'manifest.json'], chained.encode());
+
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
+      expect(notifier.pendingFullResync, isNotNull);
+      expect(await NotesDao().getActive(), hasLength(12));
+      expect(container.read(syncProvider).isSyncing, isFalse);
+    },
+  );
 }

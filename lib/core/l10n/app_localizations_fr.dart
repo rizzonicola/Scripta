@@ -763,6 +763,39 @@ class AppLocalizationsFr extends AppLocalizations {
       'Accès au réseau local refusé. Autorisez Scripta à accéder aux appareils de votre réseau local (Paramètres, Applications, Scripta, Autorisations, Appareils à proximité) pour joindre un serveur WebDAV sur votre LAN.';
 
   @override
+  String get webdav_connect_error_localStateUnreadable =>
+      'Synchronisation suspendue pour protéger vos données : l\'état de synchronisation local de cette connexion est illisible ou a été écrit par une version plus récente de Scripta. Rien n\'a été adopté ni supprimé automatiquement.';
+
+  @override
+  String get webdav_connect_error_localStateInconsistent =>
+      'Synchronisation suspendue pour protéger vos données : l\'état de synchronisation local de cette connexion est incomplet. Rien n\'a été adopté ni supprimé automatiquement.';
+
+  @override
+  String get webdav_connect_error_remoteStateRegressed =>
+      'Synchronisation suspendue pour protéger vos données : la bibliothèque du dossier cloud semble plus ancienne ou différente de celle synchronisée par cet appareil (par exemple après une restauration du serveur depuis une sauvegarde). Rien n\'a été adopté ni supprimé automatiquement.';
+
+  @override
+  String get webdavStateRecoveryTitle => 'Récupérer l\'état de synchronisation';
+
+  @override
+  String get webdavStateRecoveryMessage =>
+      'Vous pouvez réinitialiser uniquement l\'état de synchronisation de cet appareil pour cette connexion et synchroniser à nouveau comme la première fois. Vos notes et pièces jointes ne sont pas supprimées.';
+
+  @override
+  String get webdavStateRecoveryAction => 'Réinitialiser l\'état et réessayer';
+
+  @override
+  String get webdavStateRecoveryConfirmTitle =>
+      'Réinitialiser l\'état de synchronisation local ?';
+
+  @override
+  String get webdavStateRecoveryConfirmMessage =>
+      'Seul l\'état de synchronisation enregistré sur cet appareil pour cette connexion sera réinitialisé. Les notes et pièces jointes sur cet appareil et dans le dossier cloud ne sont pas supprimées.\n\nLa prochaine synchronisation fusionnera les deux côtés comme une première synchronisation : des copies de conflit peuvent être créées et des éléments supprimés ailleurs peuvent réapparaître. Si la fusion devait supprimer de nombreux éléments, Scripta demandera quand même d\'abord une confirmation.';
+
+  @override
+  String get webdavStateRecoveryConfirmAction => 'Réinitialiser l\'état';
+
+  @override
   String get logoutAllDevices => 'Se déconnecter de tous les appareils';
 
   @override

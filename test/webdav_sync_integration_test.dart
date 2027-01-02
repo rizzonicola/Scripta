@@ -972,13 +972,15 @@ void main() {
       );
       server.seedFile([...baseSegments, 'manifest.prev.json'], forkGen1Bytes);
       server.seedFile([...baseSegments, 'manifest.json'], forkGen2.encode());
+      // Fork = blocco di integrità con recupero esplicito, non un
+      // checksum generico senza via d'uscita.
       await expectLater(
         b.sync(server),
         throwsA(
-          isA<WebDavException>().having(
-            (e) => e.kind,
-            'kind',
-            WebDavErrorKind.checksumMismatch,
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.remoteStateRegressed,
           ),
         ),
       );
@@ -1833,5 +1835,294 @@ void main() {
       expect(webDavErrorMessage(e), isNot(contains('app-password')));
       expect(webDavErrorMessage(e), isNot(contains('cloud.example.com')));
     }
+  });
+
+  // --- Recupero stato (batch 5) -------------------------------------
+  // Blocco tipizzato senza scritture distruttive + reset esplicito
+  // del solo stato base come unica via d'uscita.
+
+  Future<void> replaceRawState(Device device, String raw) {
+    return device.on(() async {
+      final db = await AppDatabase.instance.db;
+      final rows = await db.query('sync_meta');
+      final row = rows.firstWhere(
+        (r) => (r['key'] as String).endsWith(':state'),
+      );
+      await db.update(
+        'sync_meta',
+        {'value': raw},
+        where: 'key = ?',
+        whereArgs: [row['key']],
+      );
+    });
+  }
+
+  Future<String?> rawState(Device device) {
+    return device.on(() async {
+      final db = await AppDatabase.instance.db;
+      final rows = await db.query('sync_meta');
+      for (final row in rows) {
+        if ((row['key'] as String).endsWith(':state')) {
+          return row['value'] as String;
+        }
+      }
+      return null;
+    });
+  }
+
+  bool hasRemoteWrites() => server.requests.any(
+    (r) => const {'PUT', 'DELETE', 'MOVE', 'MKCOL'}.contains(r.method),
+  );
+
+  test('stato futuro v:2: blocco tipizzato, nessuna scrittura', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    final manifestBefore = server.fileBytes([...baseSegments, 'manifest.json']);
+    await replaceRawState(a, '{"v":2,"vault_id":"vault-futuro"}');
+    server.requests.clear();
+
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.localStateUnreadable,
+        ),
+      ),
+    );
+    // Né rete né sovrascrittura dello stato futuro, note intatte.
+    expect(server.requests, isEmpty);
+    expect(await rawState(a), '{"v":2,"vault_id":"vault-futuro"}');
+    expect(
+      server.fileBytes([...baseSegments, 'manifest.json']),
+      manifestBefore,
+    );
+    await a.on(() async {
+      expect((await NotesDao().getActive()).single.content, 'v1');
+    });
+  });
+
+  test(
+    'stato corrotto: blocco tipizzato, recupero esplicito sblocca',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      await replaceRawState(a, '{rotto');
+      server.requests.clear();
+
+      await expectLater(
+        a.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateUnreadable,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+      expect(await rawState(a), '{rotto');
+
+      // Reset esplicito del solo stato base: il giro riparte come
+      // primo sync verso l'identità remota corrente e converge.
+      await a.on(() => WebDavStateStore.forCredentials(credentials).reset());
+      await a.sync(server);
+      await a.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'v1');
+        final state = await WebDavStateStore.forCredentials(credentials).load();
+        expect(state.vaultId, isNotNull);
+        expect(state.base, isNotEmpty);
+      });
+    },
+  );
+
+  test('generation regredita (backup): bloccata, recupero sblocca', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server); // gen 1
+    final gen1Manifest = server.fileBytes([...baseSegments, 'manifest.json'])!;
+    final gen1Note = server.fileBytes([
+      ...baseSegments,
+      'notes',
+      '${uuid(2)}.md',
+    ])!;
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server); // gen 2
+    await b.sync(server); // B ha visto gen 2 / v2
+
+    // Ripristino server da backup: manifest e nota tornano a gen 1.
+    server.seedFile([...baseSegments, 'manifest.json'], gen1Manifest);
+    server.seedFile([...baseSegments, 'notes', '${uuid(2)}.md'], gen1Note);
+    server.removePath([...baseSegments, 'manifest.prev.json']);
+    server.requests.clear();
+
+    await expectLater(
+      b.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.remoteStateRegressed,
+        ),
+      ),
+    );
+    // Nessuna scrittura remota, base locale non rollbackata, v2 intatta.
+    expect(hasRemoteWrites(), isFalse);
+    expect(server.fileBytes([...baseSegments, 'manifest.json']), gen1Manifest);
+    await b.on(() async {
+      expect((await NotesDao().getActive()).single.content, 'v2');
+      final state = await WebDavStateStore.forCredentials(credentials).load();
+      expect(state.manifestGeneration, 2);
+    });
+
+    // Recupero esplicito: primo sync verso la libreria ripristinata;
+    // la versione locale diversa non viene persa in silenzio.
+    await b.on(() => WebDavStateStore.forCredentials(credentials).reset());
+    await b.sync(server);
+    await b.on(() async {
+      final contents = (await NotesDao().getActive())
+          .map((n) => n.content)
+          .toSet();
+      expect(contents, containsAll(<String>['v1', 'v2']));
+    });
+  });
+
+  test('manifest sparito dopo sync: regressione, non primo sync', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    server.removePath([...baseSegments, 'manifest.json']);
+    server.removePath([...baseSegments, 'manifest.prev.json']);
+    server.requests.clear();
+
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.remoteStateRegressed,
+        ),
+      ),
+    );
+    expect(hasRemoteWrites(), isFalse);
+    expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
+  });
+
+  test('cartella sparita dopo sync: regressione senza ricrearla', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    server.removePath(baseSegments, tree: true);
+    server.requests.clear();
+
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.remoteStateRegressed,
+        ),
+      ),
+    );
+    expect(hasRemoteWrites(), isFalse);
+    expect(server.exists(baseSegments), isFalse);
+  });
+
+  test(
+    'vaultId null con base non vuota: bloccato; base vuota normale',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      // Stato incoerente: base presente, identità libreria rimossa.
+      await a.on(() async {
+        final store = WebDavStateStore.forCredentials(credentials);
+        final state = await store.load();
+        expect(state.base, isNotEmpty);
+        state.vaultId = null;
+        await store.save(state);
+      });
+      server.requests.clear();
+      await expectLater(
+        a.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+
+      // Base vuota senza vault = primo sync normale (dispositivo nuovo).
+      final downloaded = await b.sync(server);
+      expect(downloaded.downloaded, 1);
+    },
+  );
+
+  test('reset recupero: note/allegati intatti, guardia massa attiva', () async {
+    // Libreria con 12 note + allegato sincronizzati da A, visti da B.
+    final bytes = pdfBytes(100);
+    await a.on(() async {
+      for (var i = 0; i < 12; i++) {
+        await NotesDao().upsert(note(100 + i, title: 'N$i'));
+      }
+      await a.store.ingestStream(
+        source: Stream.value(bytes),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(
+        AttachmentRow(
+          id: uuid(7),
+          name: 'doc.pdf',
+          folderId: null,
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+          uploadState: 1,
+        ),
+      );
+    });
+    await a.sync(server);
+    await b.sync(server);
+
+    // A cancella tutte le note e sincronizza: manifest con tombstone.
+    await a.on(() async {
+      for (var i = 0; i < 12; i++) {
+        await NotesDao().upsert(
+          note(100 + i, title: 'N$i', updatedAt: 9000, deletedAt: 9000),
+        );
+      }
+    });
+    await a.sync(server);
+
+    // Reset di recupero su B: solo stato base azzerato, dati intatti.
+    await b.on(() async {
+      await WebDavStateStore.forCredentials(credentials).reset();
+      expect(await NotesDao().getActive(), hasLength(12));
+      expect(await AttachmentsDao().getAllActive(), hasLength(1));
+      final state = await WebDavStateStore.forCredentials(credentials).load();
+      expect(state.isEmpty, isTrue);
+    });
+
+    // Guardia massa attiva al giro successivo: senza conferma il
+    // giro si blocca e nulla viene cancellato in locale.
+    await expectLater(
+      b.sync(server, confirmMass: (_) async => false),
+      throwsA(isA<WebDavMassDeletionBlocked>()),
+    );
+    await b.on(() async {
+      expect(await NotesDao().getActive(), hasLength(12));
+      expect(await AttachmentsDao().getAllActive(), hasLength(1));
+    });
   });
 }

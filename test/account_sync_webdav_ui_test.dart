@@ -108,8 +108,14 @@ class _FakeSyncNotifier extends SyncNotifier {
 
   int previewCalls = 0;
   int connectCalls = 0;
+  bool connectThrows = false;
   int disconnectCalls = 0;
   bool disconnectResult = true;
+  bool disconnectThrows = false;
+  int resetStateCalls = 0;
+  bool resetStateResult = true;
+  bool resetStateThrows = false;
+  Completer<void>? resetStateGate;
   int logoutCalls = 0;
   WebDavConnectPreview? confirmedPreview;
   WebDavConnectPreview? previewOverride;
@@ -158,8 +164,10 @@ class _FakeSyncNotifier extends SyncNotifier {
     String folder = 'Scripta',
     Future<bool> Function(WebDavConnectPreview preview)? confirmPreview,
     AccountSwitchConfirmation? confirmAccountSwitch,
+    Future<bool> Function(WebDavConnectError error)? confirmStateRecovery,
   }) async {
     connectCalls++;
+    if (connectThrows) throw StateError('connect esplosa');
     if (connectGate != null) await connectGate!.future;
     final preview = await previewWebDavConnection(
       url: url,
@@ -190,8 +198,23 @@ class _FakeSyncNotifier extends SyncNotifier {
   }
 
   @override
+  Future<bool> resetWebDavSyncStateForRecovery() async {
+    resetStateCalls++;
+    if (resetStateGate != null) await resetStateGate!.future;
+    if (resetStateThrows) throw StateError('reset esploso');
+    if (resetStateResult) {
+      state = state.copyWith(
+        webdavConnectError: () => null,
+        lastSyncMessageKind: () => SyncMessageKind.success,
+      );
+    }
+    return resetStateResult;
+  }
+
+  @override
   Future<bool> disconnectWebDav() async {
     disconnectCalls++;
+    if (disconnectThrows) throw StateError('disconnect esplosa');
     if (!disconnectResult) return false;
     state = state.copyWith(isAuthenticated: false, isOnline: false);
     return true;
@@ -1524,4 +1547,207 @@ void main() {
       );
     },
   );
+
+  // --- Recupero stato + busy (batch 5) -------------------------------
+
+  SyncConfig recoveryConfig() => const SyncConfig(
+    transport: SyncTransport.webdav,
+    username: 'mario.rossi',
+    webdavHost: 'cloud.example.com',
+    webdavFolder: 'Note',
+    isAuthenticated: true,
+    isOnline: true,
+    quotaKnown: false,
+    webdavConnectError: WebDavConnectError.remoteStateRegressed,
+    lastSyncMessageKind: SyncMessageKind.error,
+  );
+
+  testWidgets(
+    'blocco regressione: causa, box recupero, annullo non tocca nulla',
+    (tester) async {
+      final notifier = await _pumpSection(tester, config: recoveryConfig());
+
+      expect(find.textContaining('Sync suspended to protect your data'),
+          findsOneWidget);
+      expect(find.text('Recover sync state'), findsOneWidget);
+      final action = find.text('Reset sync state and retry');
+      expect(action, findsOneWidget);
+
+      await tester.ensureVisible(action);
+      await tester.pump();
+      await tester.tap(action);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Dialog dichiara ambito e rischi.
+      expect(find.text('Reset the local sync state?'), findsOneWidget);
+      expect(
+        find.textContaining('Only the sync state stored on this device'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('conflict copies may be created'),
+          findsOneWidget);
+      expect(find.textContaining('deleted elsewhere may reappear'),
+          findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.resetStateCalls, 0);
+      // Box ancora presente, pulsante di nuovo premibile.
+      expect(find.text('Reset sync state and retry'), findsOneWidget);
+      final button = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('Reset sync state and retry'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(button.onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'recupero confermato: busy blocca doppi tap, poi successo',
+    (tester) async {
+      final notifier = await _pumpSection(tester, config: recoveryConfig());
+      notifier.resetStateGate = Completer<void>();
+
+      final action = find.text('Reset sync state and retry');
+      await tester.ensureVisible(action);
+      await tester.pump();
+      await tester.tap(action);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Reset sync state'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.resetStateCalls, 1);
+
+      // Durante il recupero: spinner, azione e disconnect disabilitati.
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      final disconnect = tester.widget<TextButton>(
+        find.ancestor(
+          of: find.text('Disconnect'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      expect(disconnect.onPressed, isNull);
+
+      notifier.resetStateGate!.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.resetStateCalls, 1);
+      // Box sparito (errore azzerato dal fake), snackbar successo.
+      expect(find.text('Recover sync state'), findsNothing);
+      expect(
+        find.textContaining('Synchronization completed'),
+        findsWidgets,
+      );
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets('recupero con eccezione: busy rilasciato, riprovabile',
+      (tester) async {
+    final notifier = await _pumpSection(tester, config: recoveryConfig());
+    notifier.resetStateThrows = true;
+
+    final action = find.text('Reset sync state and retry');
+    await tester.ensureVisible(action);
+    await tester.pump();
+    await tester.tap(action);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Reset sync state'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(notifier.resetStateCalls, 1);
+    final button = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Reset sync state and retry'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(button.onPressed, isNotNull);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('disconnect con eccezione: busy rilasciato', (tester) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+      ),
+    );
+    notifier.disconnectThrows = true;
+    await tester.ensureVisible(find.text('Disconnect'));
+    await tester.pump();
+    await tester.tap(find.text('Disconnect'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Disconnect'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(notifier.disconnectCalls, 1);
+    expect(find.textContaining('Disconnect failed'), findsOneWidget);
+    final button = tester.widget<TextButton>(
+      find.ancestor(
+        of: find.text('Disconnect'),
+        matching: find.byType(TextButton),
+      ),
+    );
+    expect(button.onPressed, isNotNull);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('connect con eccezione: busy rilasciato, campi conservati',
+      (tester) async {
+    final notifier = await _pumpSection(tester);
+    notifier.connectThrows = true;
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://cloud.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'app-password');
+    await tester.pump();
+
+    final cta = find.ancestor(
+      of: find.text('Connect and sync'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Send and check'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(notifier.connectCalls, 1);
+    // Busy rilasciato: CTA di nuovo premibile, campi intatti.
+    final button = tester.widget<FilledButton>(cta);
+    expect(button.onPressed, isNotNull);
+    final texts = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .map((f) => f.controller?.text)
+        .toList();
+    expect(texts, contains('https://cloud.example.com'));
+    expect(texts, contains('mario.rossi'));
+    await tester.pump(const Duration(seconds: 5));
+  });
 }

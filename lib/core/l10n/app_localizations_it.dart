@@ -760,6 +760,40 @@ class AppLocalizationsIt extends AppLocalizations {
       'Accesso alla rete locale negato. Consenti a Scripta di accedere ai dispositivi sulla rete locale (Impostazioni, App, Scripta, Autorizzazioni, Dispositivi nelle vicinanze) per raggiungere un server WebDAV in LAN.';
 
   @override
+  String get webdav_connect_error_localStateUnreadable =>
+      'Sincronizzazione sospesa per proteggere i dati: lo stato di sincronizzazione locale di questa connessione è illeggibile o è stato scritto da una versione più recente di Scripta. Nulla è stato adottato o cancellato in automatico.';
+
+  @override
+  String get webdav_connect_error_localStateInconsistent =>
+      'Sincronizzazione sospesa per proteggere i dati: lo stato di sincronizzazione locale di questa connessione è incompleto. Nulla è stato adottato o cancellato in automatico.';
+
+  @override
+  String get webdav_connect_error_remoteStateRegressed =>
+      'Sincronizzazione sospesa per proteggere i dati: la libreria nella cartella cloud sembra più vecchia o diversa da quella sincronizzata da questo dispositivo (ad esempio dopo un ripristino del server da backup). Nulla è stato adottato o cancellato in automatico.';
+
+  @override
+  String get webdavStateRecoveryTitle =>
+      'Recupera lo stato di sincronizzazione';
+
+  @override
+  String get webdavStateRecoveryMessage =>
+      'Puoi azzerare solo lo stato di sincronizzazione di questo dispositivo per questa connessione e sincronizzare di nuovo come la prima volta. Note e allegati non vengono cancellati.';
+
+  @override
+  String get webdavStateRecoveryAction => 'Azzera lo stato e riprova';
+
+  @override
+  String get webdavStateRecoveryConfirmTitle =>
+      'Azzerare lo stato di sincronizzazione locale?';
+
+  @override
+  String get webdavStateRecoveryConfirmMessage =>
+      'Verrà azzerato solo lo stato di sincronizzazione salvato su questo dispositivo per questa connessione. Note e allegati su questo dispositivo e nella cartella cloud non vengono cancellati.\n\nLa prossima sincronizzazione unirà i due lati come un primo sync: possono nascere copie di conflitto ed elementi cancellati altrove possono ricomparire. Se l\'unione dovesse cancellare molti elementi, Scripta chiederà comunque prima una conferma.';
+
+  @override
+  String get webdavStateRecoveryConfirmAction => 'Azzera lo stato';
+
+  @override
   String get logoutAllDevices => 'Esci da tutti i dispositivi';
 
   @override
