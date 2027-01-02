@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import '../../../core/database/attachments_dao.dart';
 import '../../../core/database/folders_dao.dart';
+import '../../../core/database/note_content_hash.dart';
 import '../../../core/database/notes_dao.dart';
 import '../models/sync_models.dart';
 import 'webdav_etag.dart';
@@ -40,6 +41,24 @@ NoteChangeDto noteRowToDto(NoteRow r, {bool includeContent = true}) =>
       updatedAt: r.updatedAt,
       deletedAt: r.deletedAt,
     );
+
+/// Metadati nota -> DTO planner SENZA contenuto: `content` è vuoto e
+/// il planner non deve decidere su di esso (fanno fede hash/dimensione
+/// dell'impronta persistita o ricalcolata nel fallback per-nota).
+/// Il contenuto vero si carica pigro solo per le note che il piano
+/// deve caricare/applicare/preservare/marcare pulite.
+NoteChangeDto noteMetaToDto(NoteMetaRow r) => NoteChangeDto(
+  id: r.id,
+  title: r.title,
+  content: '',
+  folderId: r.folderId,
+  isFavorite: r.isFavorite,
+  isPinned: r.isPinned,
+  orderIndex: r.orderIndex,
+  createdAt: r.createdAt,
+  updatedAt: r.updatedAt,
+  deletedAt: r.deletedAt,
+);
 
 AttachmentChangeDto attachmentRowToDto(AttachmentRow r) => AttachmentChangeDto(
   id: r.id,
@@ -97,15 +116,20 @@ AttachmentRow attachmentDtoToRow(
   uploadState: uploadState,
 );
 
+/// Delega al contratto core dell'impronta: la sync non reimplementa
+/// mai il calcolo, così hash persistito e hash ricalcolato non possono
+/// divergere per formula.
 String noteContentHash(String content) =>
-    sha256.convert(utf8.encode(content)).toString();
+    computeNoteContentFingerprint(content).hash;
 
-/// Hash+dimensione con UNA sola codifica UTF-8: il runner li calcola una
-/// volta per giro e li riusa in ogni ri-pianificazione (memoizzazione),
-/// invece di ri-hashare ogni nota a ogni piano.
+/// Hash+dimensione con UNA sola codifica UTF-8 (contratto core): il
+/// runner li calcola una volta per giro e li riusa in ogni
+/// ri-pianificazione (memoizzazione), invece di ri-hashare ogni nota
+/// a ogni piano. Nel percorso a metadati arriva dall'impronta salvata
+/// e questo calcolo resta solo per il fallback per-nota/per-giro.
 ({String hash, int size}) noteContentHashAndSize(String content) {
-  final bytes = utf8.encode(content);
-  return (hash: sha256.convert(bytes).toString(), size: bytes.length);
+  final fingerprint = computeNoteContentFingerprint(content);
+  return (hash: fingerprint.hash, size: fingerprint.bytes);
 }
 
 /// Hash canonico di un blob ordering (stessa forma sanificata del
@@ -142,6 +166,28 @@ TombstoneDescendants tombstoneDescendants({
   required List<FolderRow> folders,
   required List<NoteRow> notes,
   required List<AttachmentRow> attachments,
+}) => _tombstoneDescendants(
+  folders: folders,
+  noteLinks: [for (final n in notes) (id: n.id, folderId: n.folderId)],
+  attachments: attachments,
+);
+
+/// Come [tombstoneDescendants], dai soli metadati nota (percorso
+/// impronta: nessun contenuto caricato per la cascata).
+TombstoneDescendants tombstoneDescendantsFromMeta({
+  required List<FolderRow> folders,
+  required List<NoteMetaRow> notes,
+  required List<AttachmentRow> attachments,
+}) => _tombstoneDescendants(
+  folders: folders,
+  noteLinks: [for (final n in notes) (id: n.id, folderId: n.folderId)],
+  attachments: attachments,
+);
+
+TombstoneDescendants _tombstoneDescendants({
+  required List<FolderRow> folders,
+  required List<({String id, String? folderId})> noteLinks,
+  required List<AttachmentRow> attachments,
 }) {
   final childrenOf = <String, List<String>>{};
   for (final f in folders) {
@@ -149,7 +195,7 @@ TombstoneDescendants tombstoneDescendants({
     if (parent != null) (childrenOf[parent] ??= []).add(f.id);
   }
   final notesOf = <String, List<String>>{};
-  for (final n in notes) {
+  for (final n in noteLinks) {
     final folder = n.folderId;
     if (folder != null) (notesOf[folder] ??= []).add(n.id);
   }
@@ -219,6 +265,118 @@ localMergeInput({
         notes: notes,
         attachments: attachments,
       );
+  return _localMergeInput(
+    folders: folders,
+    notes: [
+      for (final r in notes)
+        () {
+          final memo =
+              noteContentHashes?[r.id] ?? noteContentHashAndSize(r.content);
+          return (
+            dto: noteRowToDto(r),
+            dirty: dirtyNoteIds.contains(r.id),
+            hash: memo.hash,
+            size: memo.size,
+            updatedAt: r.updatedAt,
+          );
+        }(),
+    ],
+    attachments: attachments,
+    dirtyFolderIds: dirtyFolderIds,
+    dirtyAttachmentIds: dirtyAttachmentIds,
+    hasLocalBlob: hasLocalBlob,
+    base: base,
+    descendants: descendants,
+  );
+}
+
+/// Input locale per il planner dai soli metadati + impronta salvata:
+/// nessun contenuto caricato, `dto.content` vuoto per ogni nota e il
+/// planner decide su [WebDavLocalNote.contentHash]/
+/// [WebDavLocalNote.contentSizeBytes] (impronta persistita, o
+/// ricalcolata dal runner nel fallback per-nota quando l'impronta è
+/// assente/malformata e passata in [noteFingerprints]).
+///
+/// Ogni nota DEVE avere un'impronta nota (salvata ben formata o in
+/// [noteFingerprints]): senza, si lancia invece di inventare un hash
+/// (un hash del vuoto farebbe saltare/svuotare una nota vera). In
+/// dubbio il chiamante carica il contenuto e ricalcola, mai salta.
+({
+  List<WebDavLocalFolder> folders,
+  List<WebDavLocalNote> notes,
+  List<WebDavLocalAttachment> attachments,
+})
+localMergeInputFromMeta({
+  required List<FolderRow> folders,
+  required List<NoteMetaRow> notes,
+  required List<AttachmentRow> attachments,
+  required Set<String> dirtyFolderIds,
+  required Set<String> dirtyAttachmentIds,
+  required bool Function(AttachmentRow row) hasLocalBlob,
+  required WebDavBaseState base,
+
+  /// Impronte ricalcolate dal contenuto per le note la cui impronta
+  /// salvata era assente/malformata (fallback per-nota del runner).
+  Map<String, NoteContentFingerprint> noteFingerprints = const {},
+
+  /// Discendenti tombstone precalcolati sullo stesso snapshot locale
+  /// (cache del giro), come in [localMergeInput].
+  TombstoneDescendants? precomputedDescendants,
+}) {
+  final descendants =
+      precomputedDescendants ??
+      tombstoneDescendantsFromMeta(
+        folders: folders,
+        notes: notes,
+        attachments: attachments,
+      );
+  return _localMergeInput(
+    folders: folders,
+    notes: [
+      for (final r in notes)
+        () {
+          final fingerprint = noteFingerprints[r.id] ?? r.fingerprint;
+          if (fingerprint == null) {
+            throw StateError(
+              'impronta nota assente/malformata senza fallback: ${r.id}',
+            );
+          }
+          return (
+            dto: noteMetaToDto(r),
+            dirty: r.dirty,
+            hash: fingerprint.hash,
+            size: fingerprint.bytes,
+            updatedAt: r.updatedAt,
+          );
+        }(),
+    ],
+    attachments: attachments,
+    dirtyFolderIds: dirtyFolderIds,
+    dirtyAttachmentIds: dirtyAttachmentIds,
+    hasLocalBlob: hasLocalBlob,
+    base: base,
+    descendants: descendants,
+  );
+}
+
+({
+  List<WebDavLocalFolder> folders,
+  List<WebDavLocalNote> notes,
+  List<WebDavLocalAttachment> attachments,
+})
+_localMergeInput({
+  required List<FolderRow> folders,
+  required List<
+    ({NoteChangeDto dto, bool dirty, String hash, int size, int updatedAt})
+  >
+  notes,
+  required List<AttachmentRow> attachments,
+  required Set<String> dirtyFolderIds,
+  required Set<String> dirtyAttachmentIds,
+  required bool Function(AttachmentRow row) hasLocalBlob,
+  required WebDavBaseState base,
+  required TombstoneDescendants descendants,
+}) {
   return (
     folders: [
       for (final r in folders)
@@ -233,23 +391,20 @@ localMergeInput({
     notes: [
       for (final r in notes)
         () {
-          final memo =
-              noteContentHashes?[r.id] ?? noteContentHashAndSize(r.content);
-          final hash = memo.hash;
-          final baseNote = base.notes[r.id];
+          final baseNote = base.notes[r.dto.id];
           // contentUpdatedAt derivato (§5, contratto planner): se il
           // contenuto è quello base, il timestamp di testo è quello base
           // (un pin non lo sposta); altrimenti è l'updatedAt della riga.
           final contentUpdatedAt =
-              baseNote != null && baseNote.contentHash == hash
+              baseNote != null && baseNote.contentHash == r.hash
               ? baseNote.contentUpdatedAt
               : r.updatedAt;
           return WebDavLocalNote(
-            dto: noteRowToDto(r),
-            dirty: dirtyNoteIds.contains(r.id),
-            contentHash: hash,
+            dto: r.dto,
+            dirty: r.dirty,
+            contentHash: r.hash,
             contentUpdatedAt: contentUpdatedAt,
-            contentSizeBytes: memo.size,
+            contentSizeBytes: r.size,
           );
         }(),
     ],

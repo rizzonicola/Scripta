@@ -256,11 +256,15 @@ class WebDavLocalFolder {
   });
 }
 
-/// Nota locale. [dto.content] è il contenuto vero.
+/// Nota locale. [dto.content] può essere VUOTO (percorso metadati +
+/// impronta salvata: il contenuto non è stato caricato) e il planner
+/// non deve mai decidere su di esso; quando è presente è il contenuto
+/// vero, ma resta solo un trasporto per l'integratore.
 ///
 /// [contentHash] è lo sha256 esadecimale dei byte UTF-8 del contenuto,
-/// calcolato dall'integratore (il planner non hasha: resta puro e O(n)
-/// senza rileggere i contenuti). [contentSizeBytes] è la lunghezza UTF-8.
+/// fornito dall'integratore dall'impronta persistita o ricalcolato nel
+/// fallback per-nota (il planner non hasha: resta puro e O(n) senza
+/// rileggere i contenuti). [contentSizeBytes] è la lunghezza UTF-8.
 /// [contentUpdatedAt] è il timestamp dell'ultimo edit di TESTO, separato da
 /// `dto.updatedAt` (metadati: pin/preferito/ordine/titolo/cartella) così un
 /// pin non può uccidere un edit concorrente (§5). Finché il DB locale non
