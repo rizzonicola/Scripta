@@ -669,6 +669,13 @@ class SyncApiService {
       attachments: attachments,
     );
     final requestBody = await _encodeSyncBody(payload);
+    // Riverifica subito prima dell'invio: la serializzazione di un
+    // payload voluminoso passa da un isolate (await lungo), e
+    // riattivare la restrizione in quella finestra deve fermare
+    // questa richiesta, non solo le successive. _cleanUrl rilegge
+    // il callback corrente e lancia il motivo tipizzato dello
+    // switch; la forma normalizzata non cambia.
+    _cleanUrl(baseUrl);
 
     final response = await _postWithProgressTimeout(
       uri,

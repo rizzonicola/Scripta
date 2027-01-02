@@ -26,7 +26,11 @@ enum _WebDavPhase { checking, syncing }
 /// indirizzo fuori allowlist (possibile internet pubblico) = rosso,
 /// oppure bloccato dall'impostazione se la restrizione è attiva.
 /// https e loopback = nessun avviso.
-enum _HttpWarningKind { none, lan, public, blocked }
+/// [rejected]: forma host ambigua/invalida fuori allowlist
+/// (`3232235521`, `192.168.001.1`): rifiutata sempre, anche a
+/// restrizione spenta — mai "bloccata dallo switch" (suggerirebbe
+/// di spegnerlo) né "pubblica ammessa".
+enum _HttpWarningKind { none, lan, public, blocked, rejected }
 
 class AccountSyncSection extends ConsumerStatefulWidget {
   const AccountSyncSection({super.key});
@@ -667,9 +671,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     required String message,
     required Color color,
     IconData icon = Icons.warning_amber_rounded,
+    // Nei dialog niente liveRegion: il dialog annuncia già titolo e
+    // contenuto, e più riquadri live in fila (dialog di
+    // disattivazione) farebbero leggere tutto a raffica.
+    bool liveRegion = true,
   }) {
     return Semantics(
-      liveRegion: true,
+      liveRegion: liveRegion,
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -716,6 +724,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     String text, {
     required bool restrictHttpToLocalNetwork,
   }) {
+    // Forma rifiutata sempre, in entrambe le posizioni dello switch.
+    if (isHttpAmbiguousHostForm(text)) return _HttpWarningKind.rejected;
     if (isHttpOutsideLocalAllowlist(text)) {
       return restrictHttpToLocalNetwork
           ? _HttpWarningKind.blocked
@@ -758,6 +768,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     required _HttpWarningKind kind,
     bool webDav = false,
     bool connected = false,
+    bool liveRegion = true,
   }) {
     return switch (kind) {
       _HttpWarningKind.none => null,
@@ -770,6 +781,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             ? l10n.webdavLanHttpWarningMessage
             : l10n.lanHttpWarningMessage,
         color: theme.warningColor,
+        liveRegion: liveRegion,
       ),
       _HttpWarningKind.public => _buildWarningBox(
         theme,
@@ -781,6 +793,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             : l10n.publicHttpWarningMessage,
         color: theme.dangerColor,
         icon: Icons.gpp_bad_outlined,
+        liveRegion: liveRegion,
       ),
       _HttpWarningKind.blocked => _buildWarningBox(
         theme,
@@ -792,6 +805,15 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             : l10n.httpBlockedBySettingHintMessage,
         color: theme.dangerColor,
         icon: Icons.gpp_bad_outlined,
+        liveRegion: liveRegion,
+      ),
+      _HttpWarningKind.rejected => _buildWarningBox(
+        theme,
+        title: l10n.httpAmbiguousFormTitle,
+        message: l10n.httpAmbiguousFormMessage,
+        color: theme.dangerColor,
+        icon: Icons.gpp_bad_outlined,
+        liveRegion: liveRegion,
       ),
     };
   }
@@ -967,6 +989,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       title: title,
       message: message,
       color: theme.dangerColor,
+      liveRegion: false,
     );
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2173,6 +2196,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       l10n,
       kind: warningKind,
       webDav: true,
+      liveRegion: false,
     );
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2272,6 +2296,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ],
       ),
     );
+    final previewWarningKind = _httpWarningKindForHost(
+      preview.host,
+      isUnencryptedHttp: preview.isUnencryptedHttp,
+      restrictHttpToLocalNetwork: ref
+          .read(syncProvider)
+          .restrictHttpToLocalNetwork,
+    );
+    // Pubblico/bloccato: stessa coerenza degli altri dialog gravi,
+    // Annulla prominente con autofocus e conferma danger.
+    final public =
+        previewWarningKind == _HttpWarningKind.public ||
+        previewWarningKind == _HttpWarningKind.blocked;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -2347,17 +2383,15 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                 warningLine(l10n.webdavPreviewAccountSwitch),
               if (preview.memoryOnlyCredentials)
                 warningLine(l10n.webdavPreviewMemoryOnly),
-              // Matrice http: LAN ambra, nome/pubblico rosso (qui la
-              // restrizione è spenta o l'anteprima non esisterebbe).
+              // Matrice http: LAN ambra, nome/pubblico rosso,
+              // bloccato se la restrizione è stata riattivata dopo
+              // il probe (il collegamento verrà rifiutato).
               if (_buildHttpWarning(
                     theme,
                     l10n,
-                    kind: _httpWarningKindForHost(
-                      preview.host,
-                      isUnencryptedHttp: preview.isUnencryptedHttp,
-                      restrictHttpToLocalNetwork: false,
-                    ),
+                    kind: previewWarningKind,
                     webDav: true,
+                    liveRegion: false,
                   )
                   case final previewWarning?) ...[
                 const SizedBox(height: 12),
@@ -2366,18 +2400,34 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            style: _dialogTextButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            style: _dialogFilledButtonStyle(),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.webdavConnectAction),
-          ),
-        ],
+        actions: public
+            ? [
+                FilledButton(
+                  autofocus: true,
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                TextButton(
+                  style: _dialogTextButtonStyle(
+                    foregroundColor: Theme.of(dialogContext).dangerColor,
+                  ),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.webdavConnectAction),
+                ),
+              ]
+            : [
+                TextButton(
+                  style: _dialogTextButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(l10n.cancel),
+                ),
+                FilledButton(
+                  style: _dialogFilledButtonStyle(),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(l10n.webdavConnectAction),
+                ),
+              ],
       ),
     );
     return confirmed == true && mounted;

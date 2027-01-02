@@ -70,7 +70,18 @@ String cleanServerUrl(
       uri.host.isEmpty) {
     throw const ServerUrlException(ServerUrlProblem.scheme);
   }
-  if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+  // Userinfo sempre rifiutata, anche vuota (`http://@host`): Uri
+  // rende userInfo '' sia senza `@` sia con `@` e niente prima, ma
+  // l'`@` nell'autorità è comunque una componente che altri parser
+  // possono leggere diversamente. L'`@` nel path resta lecito.
+  final authorityStart = url.indexOf('://');
+  final authority = authorityStart < 0
+      ? ''
+      : url.substring(authorityStart + 3).split(RegExp(r'[/?#]')).first;
+  if (uri.userInfo.isNotEmpty ||
+      authority.contains('@') ||
+      uri.hasQuery ||
+      uri.hasFragment) {
     throw const ServerUrlException(ServerUrlProblem.components);
   }
   // Uri.tryParse accetta una porta oltre il range degli int e un
@@ -177,6 +188,24 @@ bool isValidHttpOutsideLocalAllowlistUrl(String url) {
   } on ServerUrlException {
     return false;
   }
+}
+
+/// True se [url] è http con host fuori dall'allowlist locale in una
+/// forma che [cleanServerUrl] rifiuta SEMPRE, anche con la
+/// restrizione disattivata: forme numeriche ambigue
+/// (`3232235521`, `192.168.001.1`, `192.168.1`, `0x7f000001`), nomi
+/// invalidi, zone IPv6. La UI deve dirlo come forma rifiutata, mai
+/// come "bloccato dallo switch" (suggerirebbe di spegnerlo) né come
+/// pubblico ammesso a restrizione spenta. Solo la forma dell'host:
+/// userinfo/query/fragment/porta su un host valido restano alla
+/// validazione completa.
+bool isHttpAmbiguousHostForm(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return false;
+  final host = _normalizeHost(uri.host);
+  return host.isNotEmpty &&
+      _classifyHost(host) == _HostKind.other &&
+      !_isAllowedOutsideHost(host);
 }
 
 /// Forma ammessa fuori dall'allowlist con l'opt-in: nome di server

@@ -416,7 +416,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpOnDesc =>
-      'Attiva: http:// verso nomi di server e indirizzi pubblici è bloccato, sia per il server Scripta sia per WebDAV. Restano ammessi solo https://, loopback e indirizzi numerici privati locali o VPN (e nomi locali come nas.local); http:// locale non cifrato mostra comunque avvisi.';
+      'Attiva: http:// verso nomi di server e indirizzi pubblici è bloccato, sia per il server Scripta sia per WebDAV. Restano ammessi solo https://, loopback e indirizzi numerici privati locali o VPN (e nomi locali come nas.local, nas.home.arpa e nas.ts.net); http:// locale non cifrato mostra comunque avvisi.';
 
   @override
   String get blockUnencryptedHttpOffDesc =>
@@ -481,6 +481,14 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String get httpBlockedBySettingHintMessage =>
       'L\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, quindi questo indirizzo verrà rifiutato. Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto, solo se accetti che credenziali e note viaggino in chiaro su internet.';
+
+  @override
+  String get httpAmbiguousFormTitle =>
+      'Questa forma di indirizzo è sempre rifiutata';
+
+  @override
+  String get httpAmbiguousFormMessage =>
+      'Questo indirizzo http:// usa una forma host numerica ambigua o invalida (ad esempio 3232235521 o 192.168.001.1) che sistemi diversi possono leggere come indirizzi diversi. Scripta la rifiuta sempre, anche con l\'impostazione di sicurezza disattivata. Usa https://, un nome di server o un indirizzo numerico canonico come 192.168.1.1.';
 
   @override
   String get connectedHttpBlockedTitle =>

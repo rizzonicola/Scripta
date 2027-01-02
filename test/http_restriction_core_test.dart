@@ -5,7 +5,7 @@
 // attiva. UI/dialog/l10n dello switch hanno i loro widget test
 // separati.
 
-import 'dart:async' show unawaited;
+import 'dart:async' show Completer, unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -27,10 +27,12 @@ import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
 import 'package:scripta/features/sync/models/sync_models.dart'
-    show UserSettingsDto;
+    show NoteChangeDto, UserSettingsDto;
 import 'package:scripta/features/sync/providers/sync_settings_gateway.dart'
     show SyncSettingsPushOutcome;
 import 'package:scripta/features/sync/webdav/webdav_client.dart';
+import 'package:scripta/features/sync/webdav/webdav_connect.dart'
+    show resolveWebDavTarget;
 import 'package:scripta/features/sync/webdav/webdav_errors.dart'
     show WebDavErrorKind, WebDavException;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -126,6 +128,54 @@ void main() {
           reason: url,
         );
         expect(isValidHttpOutsideLocalAllowlistUrl(url), isFalse, reason: url);
+      }
+    });
+
+    test('userinfo vuota rifiutata sempre; @ nel path lecito', () {
+      for (final url in [
+        'http://@notes.example.com',
+        'https://@notes.example.com',
+        'http://@192.168.1.10:8080',
+        'http://@127.0.0.1:8080',
+      ]) {
+        for (final allow in [false, true]) {
+          expect(
+            () => cleanServerUrl(url, allowHttpOutsideLocalAllowlist: allow),
+            throwsA(
+              isA<ServerUrlException>().having(
+                (e) => e.problem,
+                'problem',
+                ServerUrlProblem.components,
+              ),
+            ),
+            reason: '$url allow=$allow',
+          );
+        }
+      }
+      expect(
+        cleanServerUrl('https://notes.example.com/@mario'),
+        'https://notes.example.com/@mario',
+      );
+    });
+
+    test('forma host ambigua: classificazione per la UI', () {
+      for (final url in [
+        'http://3232235521:8080',
+        'http://192.168.001.1:8080',
+        'http://192.168.1:8080',
+        'http://0x7f000001:8080',
+      ]) {
+        expect(isHttpAmbiguousHostForm(url), isTrue, reason: url);
+      }
+      for (final url in [
+        'http://notes.example.com',
+        'http://8.8.8.8:8080',
+        'http://192.168.1.10:8080',
+        'http://nas.local:8080',
+        'https://3232235521:8080',
+        'http://127.0.0.1:8080',
+      ]) {
+        expect(isHttpAmbiguousHostForm(url), isFalse, reason: url);
       }
     });
 
@@ -359,6 +409,53 @@ void main() {
       expect(seen, hasLength(1));
     });
 
+    test('sync payload voluminoso: riattivazione durante encode '
+        'isolate ferma la richiesta prima dell\'invio', () async {
+      var allow = true;
+      var seen = 0;
+      final api = SyncApiService(
+        MockClient((request) async {
+          seen++;
+          return http.Response('{}', 200);
+        }),
+        const SyncTimeouts(),
+        () => allow,
+      );
+      final note = NoteChangeDto(
+        id: 'n1',
+        title: 'grande',
+        content: 'x' * (SyncApiService.isolateJsonThreshold + 1),
+        folderId: null,
+        isFavorite: false,
+        isPinned: false,
+        orderIndex: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        deletedAt: null,
+      );
+      // La chiamata valida l'URL e sospende sull'encode in isolate:
+      // il flip sincrono qui sotto avviene in quella finestra.
+      final pending = api.sync(
+        baseUrl: 'http://notes.example.com',
+        token: 'token',
+        lastSyncedAt: 0,
+        folders: const [],
+        notes: [note],
+      );
+      allow = false;
+      await expectLater(
+        pending,
+        throwsA(
+          isA<SyncApiException>().having(
+            (e) => e.code,
+            'code',
+            SyncApiException.httpBlockedBySettingCode,
+          ),
+        ),
+      );
+      expect(seen, 0, reason: 'nessuna richiesta dopo il flip in encode');
+    });
+
     test('redirect Cloudflare http->https: mai seguito, una sola '
         'richiesta, credenziali non reinviate', () async {
       final seen = <http.Request>[];
@@ -505,6 +602,60 @@ void main() {
       },
     );
 
+    test('costruzione client a restrizione attiva: blocco tipizzato '
+        'fatale; ambiguo resta invalidConfig', () {
+      final server = FakeWebDavServer();
+      expect(
+        () => WebDavClient(
+          baseUrl: baseUrl,
+          username: 'user',
+          password: 'app-password',
+          httpClient: server.client,
+          allowHttpOutsideLocalAllowlist: () => false,
+        ),
+        blocked,
+      );
+      expect(
+        () => WebDavClient(
+          baseUrl: 'http://3232235521/dav',
+          username: 'user',
+          password: 'app-password',
+          httpClient: server.client,
+          allowHttpOutsideLocalAllowlist: () => true,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.invalidConfig,
+          ),
+        ),
+      );
+    });
+
+    test('flip a fine probe del primo candidato: costruzione del '
+        'secondo bloccata tipizzata, successo precedente scartato', () async {
+      final server = FakeWebDavServer()..seedCollection(baseSegments);
+      var allow = true;
+      // Ultima richiesta del probe Nextcloud (PROPFIND attachments):
+      // da lì il candidato è un successo, ma il flip deve impedire
+      // di completare la risoluzione con quel successo.
+      server.intercept = (request) {
+        if (request.url.path.endsWith('/attachments/')) allow = false;
+        return null;
+      };
+      await expectLater(
+        resolveWebDavTarget(
+          url: 'http://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          httpClientFactory: () => server.client,
+          allowHttpOutsideLocalAllowlist: () => allow,
+        ),
+        blocked,
+      );
+    });
+
     test('riattivazione durante upload allegato WebDAV: il PUT temp '
         'in volo finisce, MOVE e cleanup non partono', () async {
       final server = FakeWebDavServer()
@@ -548,6 +699,7 @@ void main() {
     List<String> resolverAddresses = ['192.168.1.10'];
     var failFirstSync503 = false;
     var flipRestrictionOnFirstSync = false;
+    void Function()? onResolve;
     const channel = MethodChannel('io.github.scripta/local_network');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -623,6 +775,7 @@ void main() {
                 isAndroid: true,
                 resolver: (host) async {
                   resolved.add(host);
+                  onResolve?.call();
                   return [
                     for (final a in resolverAddresses) InternetAddress(a),
                   ];
@@ -644,6 +797,7 @@ void main() {
       resolverAddresses = ['192.168.1.10'];
       failFirstSync503 = false;
       flipRestrictionOnFirstSync = false;
+      onResolve = null;
       messenger.setMockMethodCallHandler(channel, (_) async => true);
       AppDatabase.ensureFactoryInitialized();
       await AppDatabase.instance.close();
@@ -659,6 +813,31 @@ void main() {
       await AppDatabase.instance.close();
       AppDatabase.debugDatabasePathOverride = null;
       if (await tmp.exists()) await tmp.delete(recursive: true);
+    });
+
+    test('toggle durante init: la pref stantia non sovrascrive la '
+        'riattivazione (niente fail-open)', () async {
+      SharedPreferences.setMockInitialValues({
+        'scripta_sync_on_launch': false,
+        'scripta_restrict_http_to_local_network': false,
+      });
+      // Init bloccata sulla lettura sessione, dopo aver letto la
+      // pref (spenta): in quella finestra l'utente riattiva.
+      storage.sessionGate = Completer<void>();
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await notifier.setRestrictHttpToLocalNetwork(true);
+      expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+      storage.sessionGate!.complete();
+      await notifier.initialized;
+      expect(
+        container.read(syncProvider).restrictHttpToLocalNetwork,
+        isTrue,
+        reason: 'init non deve ripristinare la pref stantia spenta',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('scripta_restrict_http_to_local_network'), isTrue);
     });
 
     test('sessione http pubblico: riattivare la restrizione ferma la '
@@ -1056,6 +1235,76 @@ void main() {
       await notifier.setRestrictHttpToLocalNetwork(false);
       expect(await notifier.triggerSync(manual: true), isTrue);
     });
+
+    test('WebDAV flip durante conferma anteprima: nessun salvataggio, '
+        'nessun collegamento, errore tipizzato', () async {
+      SharedPreferences.setMockInitialValues({
+        'scripta_sync_on_launch': false,
+        'scripta_restrict_http_to_local_network': false,
+      });
+      webdavServer.seedCollection([
+        'remote.php',
+        'dav',
+        'files',
+        'user',
+        'Scripta',
+      ]);
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'http://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async {
+            // Probe già riuscito: riattivare ora deve fermare la
+            // fase distruttiva (wipe/salvataggio), non solo il sync.
+            await notifier.setRestrictHttpToLocalNetwork(true);
+            return true;
+          },
+        ),
+        isFalse,
+      );
+      final state = container.read(syncProvider);
+      expect(state.isAuthenticated, isFalse);
+      expect(storage.webdav, isNull, reason: 'bundle non salvato');
+      expect(state.webdavConnectError, WebDavConnectError.httpBlockedBySetting);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpBlockedBySetting,
+      );
+    });
+
+    test('WebDAV flip tra gate e costruzione client del giro: motivo '
+        'tipizzato, non internalError, sessione conservata', () async {
+      final container = await connectWebDavPublicHttp();
+      final notifier = container.read(syncProvider.notifier);
+      // Permesso negato al controllo: il gate risolve il nome
+      // (locale) e poi chiede il prompt, concesso. Il flip avviene
+      // durante la risoluzione, tra gate e costruzione del client.
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'requestPermission',
+      );
+      var flipped = false;
+      onResolve = () {
+        if (flipped) return;
+        flipped = true;
+        unawaited(notifier.setRestrictHttpToLocalNetwork(true));
+      };
+      expect(await notifier.triggerSync(manual: true), isFalse);
+      expect(webdavServer.requests, isEmpty);
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.webdavConnectError, WebDavConnectError.httpBlockedBySetting);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpBlockedBySetting,
+      );
+      expect(storage.webdav, isNotNull);
+    });
   });
 }
 
@@ -1064,10 +1313,18 @@ class _MemoryStorage extends SecureStorageService {
   StoredSession? session;
   StoredWebDavCredentials? webdav;
 
+  /// Se impostato, getSession attende: tiene l'init in volo dopo la
+  /// lettura delle pref (test toggle durante init).
+  Completer<void>? sessionGate;
+
   @override
   Future<void> saveSession(StoredSession s) async => session = s;
   @override
-  Future<StoredSession?> getSession() async => session;
+  Future<StoredSession?> getSession() async {
+    await sessionGate?.future;
+    return session;
+  }
+
   @override
   Future<String?> getServerUrl() async => session?.serverUrl;
   @override

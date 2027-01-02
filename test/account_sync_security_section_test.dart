@@ -129,6 +129,7 @@ const _hintTitleEn = 'Blocked: http:// to a server name or public address';
 const _lanWarningTitleEn = 'Unencrypted connection on the local network or VPN';
 const _publicWarningTitleEn =
     'Unencrypted HTTP: this may be the public internet';
+const _rejectedTitleEn = 'This address form is always rejected';
 const _connectedBlockedTitleEn =
     'Connection blocked by the “Block unencrypted HTTP to server names '
     'and public addresses” setting';
@@ -253,6 +254,8 @@ void main() {
     expect(find.text(_switchTitleEn), findsOneWidget);
     expect(find.textContaining('public addresses is blocked'), findsOneWidget);
     expect(find.textContaining('numeric private local'), findsOneWidget);
+    expect(find.textContaining('nas.home.arpa'), findsOneWidget);
+    expect(find.textContaining('nas.ts.net'), findsOneWidget);
     expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
     expect(find.text(_offWarningTitleEn), findsNothing);
     final tiles = tester
@@ -313,6 +316,12 @@ void main() {
     expect(find.textContaining('Only private/local'), findsNothing);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
 
+    // Riquadri del dialog senza liveRegion (il dialog annuncia già
+    // titolo/contenuto; quattro live in fila sarebbero una raffica).
+    final dialogBlockSemantics = tester.getSemantics(
+      find.text('No guarantee of the server identity'),
+    );
+    expect(dialogBlockSemantics.flagsCollection.isLiveRegion, isFalse);
     // Annulla = FilledButton autofocus, conferma = TextButton danger.
     final cancel = tester.widget<FilledButton>(
       find.ancestor(
@@ -743,6 +752,13 @@ void main() {
       // Sottotitoli: on blocca nomi+pubblici, off permette internet
       // pubblico per entrambi i trasporti.
       expect(l10n.blockUnencryptedHttpOnDesc, contains('WebDAV'));
+      expect(l10n.blockUnencryptedHttpOnDesc, contains('.home.arpa'));
+      expect(l10n.blockUnencryptedHttpOnDesc, contains('.ts.net'));
+      // Forma ambigua: rifiutata sempre, anche a switch spento, in
+      // ogni locale; mai un invito a spegnere lo switch.
+      expect(l10n.httpAmbiguousFormTitle, isNotEmpty);
+      expect(l10n.httpAmbiguousFormMessage, contains('3232235521'));
+      expect(l10n.httpAmbiguousFormMessage, contains('192.168.001.1'));
       expect(l10n.blockUnencryptedHttpOffDesc, contains('WebDAV'));
       final all = [
         l10n.blockUnencryptedHttpOnDesc,
@@ -779,6 +795,18 @@ void main() {
         expect(all, isNot(contains(fragment)), reason: entry.key);
       }
     }
+    expect(
+      lookupAppLocalizations(const Locale('en')).httpAmbiguousFormMessage,
+      contains('even with the security setting off'),
+    );
+    expect(
+      lookupAppLocalizations(const Locale('it')).httpAmbiguousFormMessage,
+      contains('anche con l\'impostazione di sicurezza disattivata'),
+    );
+    expect(
+      lookupAppLocalizations(const Locale('fr')).httpAmbiguousFormMessage,
+      contains('même avec le réglage de sécurité désactivé'),
+    );
     // Azione dialog IT dichiarata per effetto, esatta.
     expect(
       lookupAppLocalizations(const Locale('it'))
@@ -798,6 +826,7 @@ void main() {
         _lanWarningTitleEn,
         _publicWarningTitleEn,
         _hintTitleEn,
+        _rejectedTitleEn,
       ]) {
         expect(
           find.text(t),
@@ -810,6 +839,14 @@ void main() {
     await check('http://192.168.1.10:8080', _lanWarningTitleEn);
     await check('http://nas.local:8080', _lanWarningTitleEn);
     await check('http://100.100.1.2:8080', _lanWarningTitleEn);
+    // Ambiguo a restrizione attiva: forma rifiutata sempre, mai
+    // hint "bloccato" che suggerisce di spegnere lo switch.
+    await check('http://3232235521:8080', _rejectedTitleEn);
+    await check('http://192.168.001.1:8080', _rejectedTitleEn);
+    expect(
+      find.textContaining('even with the security setting off'),
+      findsOneWidget,
+    );
     await check('http://8.8.8.8:8080', _hintTitleEn);
     await check('http://nas.home:8080', _hintTitleEn);
     await check('http://[2606:4700:4700::1111]:8080', _hintTitleEn);
@@ -841,6 +878,7 @@ void main() {
         _lanWarningTitleEn,
         _publicWarningTitleEn,
         _hintTitleEn,
+        _rejectedTitleEn,
       ]) {
         expect(
           find.text(t),
@@ -850,6 +888,10 @@ void main() {
       }
     }
 
+    // Ambiguo a restrizione spenta: rifiutato sempre, mai avviso
+    // pubblico come se fosse ammesso.
+    await check('http://3232235521:8080', _rejectedTitleEn);
+    await check('http://192.168.001.1:8080', _rejectedTitleEn);
     await check('http://8.8.8.8:8080', _publicWarningTitleEn);
     await check('http://nas.home:8080', _publicWarningTitleEn);
     await check('http://[2606:4700:4700::1111]:8080', _publicWarningTitleEn);
@@ -877,6 +919,15 @@ void main() {
     await tester.pump();
     expect(find.text(_lanWarningTitleEn), findsNothing);
     expect(find.text(_publicWarningTitleEn), findsNothing);
+    // Ambiguo WebDAV a restrizione spenta: forma rifiutata sempre.
+    await tester.enterText(webDavField, 'http://3232235521/nextcloud');
+    await tester.pump();
+    expect(find.text(_rejectedTitleEn), findsOneWidget);
+    expect(find.text(_publicWarningTitleEn), findsNothing);
+    await tester.enterText(webDavField, 'http://192.168.001.1/nextcloud');
+    await tester.pump();
+    expect(find.text(_rejectedTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
   });
 
   testWidgets('matrice form WebDAV a restrizione attiva: IP pubblico '
@@ -894,6 +945,15 @@ void main() {
     await tester.pump();
     expect(find.text(_lanWarningTitleEn), findsOneWidget);
     expect(find.text(_hintTitleEn), findsNothing);
+    // Ambiguo WebDAV a restrizione attiva: mai hint "bloccato".
+    await tester.enterText(field, 'http://3232235521/nextcloud');
+    await tester.pump();
+    expect(find.text(_rejectedTitleEn), findsOneWidget);
+    expect(find.text(_hintTitleEn), findsNothing);
+    await tester.enterText(field, 'http://192.168.001.1/nextcloud');
+    await tester.pump();
+    expect(find.text(_rejectedTitleEn), findsOneWidget);
+    expect(find.text(_lanWarningTitleEn), findsNothing);
   });
 
   testWidgets('card connesso backend IP pubblico a restrizione spenta: '

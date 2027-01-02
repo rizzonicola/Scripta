@@ -417,7 +417,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpOnDesc =>
-      'Activé : http:// vers les noms de serveur et les adresses publiques est bloqué, pour le serveur Scripta comme pour WebDAV. Seuls https://, le loopback et les adresses numériques privées locales ou VPN (et les noms locaux comme nas.local) restent autorisés ; http:// local non chiffré affiche toujours des avertissements.';
+      'Activé : http:// vers les noms de serveur et les adresses publiques est bloqué, pour le serveur Scripta comme pour WebDAV. Seuls https://, le loopback et les adresses numériques privées locales ou VPN (et les noms locaux comme nas.local, nas.home.arpa et nas.ts.net) restent autorisés ; http:// local non chiffré affiche toujours des avertissements.';
 
   @override
   String get blockUnencryptedHttpOffDesc =>
@@ -482,6 +482,14 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get httpBlockedBySettingHintMessage =>
       'Le réglage « Bloquer HTTP non chiffré vers les noms de serveur et les adresses publiques » est activé, cette adresse sera donc refusée. Utilisez https:// ou une adresse privée locale numérique, ou désactivez ce réglage dans la section Sécurité ci-dessous, uniquement si vous acceptez que les identifiants et les notes circulent en clair sur Internet.';
+
+  @override
+  String get httpAmbiguousFormTitle =>
+      'Cette forme d\'adresse est toujours refusée';
+
+  @override
+  String get httpAmbiguousFormMessage =>
+      'Cette adresse http:// utilise une forme d\'hôte numérique ambiguë ou invalide (par exemple 3232235521 ou 192.168.001.1) que différents systèmes peuvent lire comme des adresses différentes. Scripta la refuse toujours, même avec le réglage de sécurité désactivé. Utilisez https://, un nom de serveur ou une adresse numérique canonique comme 192.168.1.1.';
 
   @override
   String get connectedHttpBlockedTitle =>

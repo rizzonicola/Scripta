@@ -219,7 +219,19 @@ String _cleanOrThrow(
       url,
       allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
     );
-  } on ServerUrlException {
+  } on ServerUrlException catch (e) {
+    // Rifiuto solo per restrizione attiva (forma valida fuori
+    // allowlist, es. riattivata tra gate e costruzione del client):
+    // errore tipizzato dello switch, fatale per chi lo riceve — la
+    // risoluzione candidati non deve assorbirlo come candidato
+    // fallito e completare con un successo precedente. Ambiguo o
+    // invalido resta invalidConfig anche a restrizione spenta.
+    if (e.problem == ServerUrlProblem.insecure &&
+        isValidHttpOutsideLocalAllowlistUrl(url)) {
+      throw const WebDavConnectException(
+        WebDavConnectError.httpBlockedBySetting,
+      );
+    }
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
 }

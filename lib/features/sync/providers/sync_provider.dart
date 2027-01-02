@@ -44,6 +44,7 @@ import '../../../core/utils/server_url.dart'
         ServerUrlException,
         ServerUrlProblem,
         cleanServerUrl,
+        isHttpOutsideLocalAllowlist,
         isUnencryptedHttpServerUrl;
 import '../webdav/webdav_client.dart';
 import '../webdav/webdav_connect.dart';
@@ -500,6 +501,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   }
 
   late final Future<void> initialized;
+
+  /// L'utente ha già toccato lo switch restrizione http in questa
+  /// sessione: l'init, che legge la pref all'inizio ma applica lo
+  /// stato dopo letture lunghe, non deve sovrascrivere quel toggle
+  /// con il valore stantio (fail-open se aveva riattivato la
+  /// restrizione mentre la pref su disco era ancora spenta).
+  bool _restrictHttpToggled = false;
 
   /// Attesa fra due tentativi e sorgente del jitter: sostituibili nei test.
   final Future<void> Function(Duration) _retryWait;
@@ -1400,7 +1408,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       syncOnInactivity: inactivitySync,
       inactivitySeconds: inactivitySeconds.clamp(10, 300),
       syncOrdering: orderingSync,
-      restrictHttpToLocalNetwork: restrictHttpToLocalNetwork,
+      // Toggle già fatto durante l'init: vince lo stato corrente
+      // (e la pref che il setter ha persistito), non la lettura
+      // stantia di inizio init.
+      restrictHttpToLocalNetwork: _restrictHttpToggled
+          ? state.restrictHttpToLocalNetwork
+          : restrictHttpToLocalNetwork,
       quotaExceeded: quotaExceeded,
       transport: transport,
       // serverUrl è solo backend: sul WebDAV un URL backend residuo
@@ -1847,8 +1860,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         authentication: true,
       );
     }
-    final client = _makeWebDavClient(credentials);
+    // Costruzione dentro il try, come il giro: il blocco
+    // restrizione tipizzato diventa TransferFailure di rete nel
+    // catch sotto, non un'eccezione estranea alla pump.
+    WebDavClient? client;
     try {
+      client = _makeWebDavClient(credentials);
       final adapter = WebDavAttachmentAdapter(
         client: client,
         store: _ref.read(attachmentStoreProvider),
@@ -1920,7 +1937,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // solo col gate di nuovo superato.
       throw const WebDavTransferFailure(TransferError.network);
     } finally {
-      client.close();
+      client?.close();
     }
   }
 
@@ -3307,6 +3324,17 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         if (!_isCurrentSession(generation)) return false;
         // Riverifica pre-distruttiva, subito prima di wipe/salvataggio.
         _validateWebDavTarget(target, credentials);
+        // Ri-gate restrizione: riattivarla durante probe, anteprima
+        // o conferme non deve completare collegamento, salvataggio
+        // o wipe verso http fuori allowlist. Errore tipizzato dello
+        // switch, dati e sessione precedente intatti (il throw esce
+        // prima di destructiveStarted).
+        if (state.restrictHttpToLocalNetwork &&
+            isHttpOutsideLocalAllowlist(target.url)) {
+          throw const WebDavConnectException(
+            WebDavConnectError.httpBlockedBySetting,
+          );
+        }
         if (preview.requiresAccountSwitchWipe) {
           final counts = await _localDataCounts();
           if (!_isCurrentSession(generation)) return false;
@@ -3741,6 +3769,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// errore di scrittura — anche se al riavvio varrebbe il valore
   /// su disco.
   Future<void> setRestrictHttpToLocalNetwork(bool value) async {
+    // Anche durante l'init: stato subito (ferma le nuove richieste
+    // via callback) e flag perché l'init non lo sovrascriva con la
+    // pref letta prima del toggle.
+    _restrictHttpToggled = true;
     state = state.copyWith(restrictHttpToLocalNetwork: value);
     var persisted = false;
     try {
@@ -4895,8 +4927,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
 
     for (var attempt = 1; attempt <= _maxRetryAttempts; attempt++) {
       if (!_isCurrentSession(generation)) return false;
-      final client = _makeWebDavClient(credentials);
+      // Costruzione DENTRO il try: riattivare la restrizione tra
+      // gate e costruzione la fa fallire con il motivo tipizzato
+      // dello switch, che il catch sotto riporta come tale — fuori
+      // dal try diventava internalError generico.
+      WebDavClient? client;
       try {
+        client = _makeWebDavClient(credentials);
         // Auth-blocked azzerato SOLO ora: gate LAN superato,
         // credenziali lette, client costruito e identità riverificata
         // dopo flush/deviceId, tentativo di rete imminente. Uno
@@ -5131,7 +5168,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         _rememberOnline(responded);
         return false;
       } finally {
-        client.close();
+        client?.close();
       }
     }
     return false;

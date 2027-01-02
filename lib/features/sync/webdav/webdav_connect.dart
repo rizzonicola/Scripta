@@ -271,7 +271,15 @@ String _clean(String url, {bool allowHttpOutsideLocalAllowlist = false}) {
       url,
       allowHttpOutsideLocalAllowlist: allowHttpOutsideLocalAllowlist,
     );
-  } on ServerUrlException {
+  } on ServerUrlException catch (e) {
+    // Come in costruzione client: rifiuto solo per restrizione
+    // attiva = motivo tipizzato dello switch, non invalidConfig.
+    if (e.problem == ServerUrlProblem.insecure &&
+        isValidHttpOutsideLocalAllowlistUrl(url)) {
+      throw const WebDavConnectException(
+        WebDavConnectError.httpBlockedBySetting,
+      );
+    }
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
 }

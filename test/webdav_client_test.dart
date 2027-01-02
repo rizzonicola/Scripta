@@ -45,13 +45,15 @@ void main() {
   group('configurazione e sicurezza URL', () {
     test('HTTP pubblico rifiutato, HTTPS e HTTP LAN ammessi', () {
       final server = seeded();
+      // Forma valida fuori allowlist a restrizione attiva: motivo
+      // tipizzato dello switch in costruzione, non invalidConfig.
       expect(
         () => clientFor(server, url: 'http://cloud.example.com/dav'),
         throwsA(
-          isA<WebDavException>().having(
-            (e) => e.kind,
-            'kind',
-            WebDavErrorKind.invalidConfig,
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.httpBlockedBySetting,
           ),
         ),
       );
@@ -162,9 +164,17 @@ void main() {
         'https://cloud.example.com/remote.php/dav/files/'
         'mario%40example.com/Le%20mie%20note',
       );
+      // Forma valida fuori allowlist a restrizione attiva: motivo
+      // tipizzato dello switch, non invalidConfig generico.
       expect(
         () => discoverNextcloudWebDavUrl('http://cloud.example.com', 'user'),
-        throwsA(isA<WebDavException>()),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.httpBlockedBySetting,
+          ),
+        ),
       );
       expect(
         () => discoverNextcloudWebDavUrl(

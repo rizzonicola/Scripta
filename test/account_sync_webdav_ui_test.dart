@@ -2341,6 +2341,22 @@ void main() {
       find.text('Unencrypted connection on the local network or VPN'),
       findsNothing,
     );
+    // Coerenza dialog gravi: Annulla FilledButton autofocus,
+    // conferma TextButton (non l'azione primaria).
+    final cancel = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Cancel'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(cancel.autofocus, isTrue);
+    expect(
+      find.ancestor(
+        of: find.text('Connect and sync'),
+        matching: find.byType(TextButton),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Cancel'));
     await tester.pump(const Duration(milliseconds: 300));
   });
