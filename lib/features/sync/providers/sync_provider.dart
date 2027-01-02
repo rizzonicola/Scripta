@@ -2267,14 +2267,29 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     _ => WebDavConnectError.localNetworkPermissionDenied,
   };
 
+  bool _httpBlockedBySetting(String url) =>
+      state.restrictHttpToLocalNetwork && isHttpOutsideLocalAllowlist(url);
+
   /// Ri-gate restrizione su una destinazione già risolta: se è stata
   /// riattivata dopo l'ultimo gate (probe, anteprima, dialog di
   /// conferma), l'errore tipizzato dello switch ferma il chiamante
   /// prima di qualsiasi effetto distruttivo o salvataggio.
   void _throwIfHttpBlockedBySetting(String url) {
-    if (state.restrictHttpToLocalNetwork && isHttpOutsideLocalAllowlist(url)) {
+    if (_httpBlockedBySetting(url)) {
       throw const WebDavConnectException(
         WebDavConnectError.httpBlockedBySetting,
+      );
+    }
+  }
+
+  /// Come [_throwIfHttpBlockedBySetting], ma con l'errore tipizzato
+  /// del login backend ([HttpBlockedBySettingException], quello che
+  /// `_loginErrorReason`/`_loginErrorMessage` traducono in motivo
+  /// httpBlockedBySetting).
+  void _throwIfHttpBlockedBySettingForLogin(String url) {
+    if (_httpBlockedBySetting(url)) {
+      throw const HttpBlockedBySettingException(
+        LocalNetworkPermissionResult.httpBlockedBySetting,
       );
     }
   }
@@ -2526,6 +2541,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
               return false;
             }
           }
+          // Ri-gate ripetuto subito dopo la conferma (e i conteggi):
+          // il dialog resta aperto a piacere, e riattivare la
+          // restrizione in quella finestra non deve far partire
+          // wipe o salvataggio verso http fuori allowlist. Ancora
+          // prima di destructiveStarted, quindi sessione precedente
+          // e dati intatti, watchdog riavviato dal catch. La
+          // richiesta auth è già partita (e riuscita) prima del
+          // flip: non è annullabile, il token ricevuto viene
+          // scartato senza salvarlo né usarlo.
+          _throwIfHttpBlockedBySettingForLogin(normalizedUrl);
           destructiveStarted = true;
           await _resetForAccountSwitch(newIdentity);
         } else {

@@ -1033,6 +1033,100 @@ void main() {
       expect(container.read(syncProvider).isAuthenticated, isTrue);
     });
 
+    test('login backend flip durante conferma cambio account: nessun '
+        'wipe, nessun salvataggio, sessione precedente intatta', () async {
+      SharedPreferences.setMockInitialValues({
+        'scripta_sync_on_launch': false,
+        'scripta_restrict_http_to_local_network': false,
+      });
+      storage.session = const StoredSession(
+        token: 'old-token',
+        refreshToken: 'old-refresh',
+        serverUrl: 'http://notes.example.com',
+        username: 'mario',
+        userId: 'u1',
+      );
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+      // Nota locale della sessione attiva: il wipe da cambio
+      // identità (host diverso, stesso userId del fake) la
+      // cancellerebbe.
+      await NotesDao().upsert(
+        const NoteRow(
+          id: '00000000-0000-4000-8000-000000000001',
+          title: 'Nota locale',
+          content: 'da conservare',
+          folderId: null,
+          isFavorite: false,
+          isPinned: false,
+          orderIndex: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+        ),
+      );
+      requests.clear();
+      var confirmCalled = false;
+      expect(
+        await notifier.login(
+          serverUrl: 'http://other.example.com',
+          username: 'mario',
+          password: 'password',
+          confirmAccountSwitch: (_) async {
+            confirmCalled = true;
+            // Dialog di wipe aperto (auth già riuscita): riattivare
+            // ora deve fermare wipe e salvataggio, non solo il sync
+            // successivo. La richiesta auth già partita prima del
+            // flip non è annullabile: è l'unica rete verso il nuovo
+            // host.
+            await notifier.setRestrictHttpToLocalNetwork(true);
+            return true;
+          },
+        ),
+        isFalse,
+      );
+      expect(confirmCalled, isTrue, reason: 'wipe davvero in gioco');
+      expect(
+        requests.where(
+          (r) => r.contains('http://other.example.com/api/v1/auth/login'),
+        ),
+        hasLength(1),
+        reason: 'auth pre-flip non annullabile, nessuna rete dopo',
+      );
+      expect(
+        requests.where((r) => r.contains('other.example.com')),
+        hasLength(1),
+        reason: 'nessun sync/settings verso il nuovo host',
+      );
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isFalse);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.username, 'mario', reason: 'sessione precedente intatta');
+      expect(
+        state.serverUrl,
+        contains('notes.example.com'),
+        reason: 'sessione precedente intatta',
+      );
+      expect(storage.session?.serverUrl, contains('notes.example.com'));
+      expect(
+        storage.session?.token,
+        'old-token',
+        reason: 'nuova sessione non salvata',
+      );
+      expect(
+        (await NotesDao().getActive()).map((n) => n.content),
+        contains('da conservare'),
+        reason: 'nessun wipe',
+      );
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpBlockedBySetting,
+      );
+    });
+
     test('persistenza: setter scrive la pref nuova, nuovo avvio la '
         'legge; pref vecchia ignorata', () async {
       SharedPreferences.setMockInitialValues({'scripta_sync_on_launch': false});
