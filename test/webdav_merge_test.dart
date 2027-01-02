@@ -3202,4 +3202,275 @@ void main() {
       );
     });
   });
+
+  group('tombstone/assenti esterni e ritenzione fingerprint', () {
+    WebDavBaseState noteBase() => baseWith(
+      notes: {'n1': baseNote('n1')},
+      files: {
+        'notes/n1.md': const WebDavRemoteFileFingerprint(
+          etag: 'e1',
+          sizeBytes: 5,
+          mtimeMillis: t0,
+        ),
+      },
+    );
+    WebDavBaseState attBase() => baseWith(
+      attachments: {'a1': baseAtt('a1')},
+      files: {
+        'attachments/a1.pdf': const WebDavRemoteFileFingerprint(
+          etag: 'e1',
+          sizeBytes: 100,
+          mtimeMillis: t0,
+        ),
+      },
+    );
+
+    test('nota tombstone remoto + edit esterno pari dimensione: '
+        'verifica, copia external, tombstone procede', () {
+      final provisional = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [
+          rn('n1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: noteBase(),
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + 3 * hour)],
+      );
+      expect(provisional.requiresExternalVerification, isTrue);
+      expect(
+        provisional.downloads.single.reason,
+        WebDavDownloadReason.externalVerification,
+      );
+      expect(provisional.downloads.single.expectedSha256, 'h-testo');
+      expect(provisional.postManifestFileDeletions, isEmpty);
+
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [
+          rn('n1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: noteBase(),
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + 3 * hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(p.requiresExternalVerification, isFalse);
+      expect(p.conflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.conflictCopies.single.contentHash, 'h-esterno');
+      expect(p.resultingManifest.notes.single.dto.deletedAt, isNotNull);
+      expect(
+        p.postManifestFileDeletions.map((d) => d.path),
+        contains('notes/n1.md'),
+      );
+    });
+
+    test('nota tombstone + hash verificato uguale al noto: '
+        'cancellazione normale senza copia', () {
+      final p = plan(
+        localNotes: [ln('n1')],
+        remoteNotes: [
+          rn('n1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: noteBase(),
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + 3 * hour)],
+        verifiedExternal: {'n1': 'h-testo'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(p.conflictCopies, isEmpty);
+      expect(
+        p.postManifestFileDeletions.map((d) => d.path),
+        contains('notes/n1.md'),
+      );
+    });
+
+    test('nota tombstone locale + edit esterno: tombstone vince, '
+        'copia external', () {
+      final p = plan(
+        localNotes: [
+          ln(
+            'n1',
+            dirty: true,
+            updatedAt: t0 + 2 * hour,
+            deletedAt: t0 + 2 * hour,
+          ),
+        ],
+        remoteNotes: [rn('n1')],
+        base: noteBase(),
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(p.resultingManifest.notes.single.dto.deletedAt, isNotNull);
+      expect(p.conflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.conflictCopies.single.contentHash, 'h-esterno');
+    });
+
+    test('allegato tombstone remoto + edit esterno: copia external, '
+        'tombstone procede', () {
+      final provisional = plan(
+        localAttachments: [la('a1')],
+        remoteAttachments: [
+          ra('a1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: attBase(),
+        files: [attFile('a1', etag: 'e2', mtime: t0 + 3 * hour)],
+      );
+      expect(provisional.requiresExternalVerification, isTrue);
+      expect(provisional.downloads.single.expectedSha256, 'sha-a');
+
+      final p = plan(
+        localAttachments: [la('a1')],
+        remoteAttachments: [
+          ra('a1', updatedAt: t0 + 2 * hour, deletedAt: t0 + 2 * hour),
+        ],
+        base: attBase(),
+        files: [attFile('a1', etag: 'e2', mtime: t0 + 3 * hour)],
+        verifiedExternal: {'a1': 'sha-esterno'},
+        verifiedSizes: {'a1': 100},
+      );
+      expect(p.attachmentConflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.attachmentConflictCopies.single.sha256, 'sha-esterno');
+      expect(p.resultingManifest.attachments.single.dto.deletedAt, isNotNull);
+      expect(
+        p.postManifestFileDeletions.map((d) => d.path),
+        contains('attachments/a1.pdf'),
+      );
+    });
+
+    test('allegato tombstone locale + edit esterno: tombstone vince, '
+        'copia external', () {
+      final p = plan(
+        localAttachments: [
+          la(
+            'a1',
+            dirty: true,
+            updatedAt: t0 + 2 * hour,
+            deletedAt: t0 + 2 * hour,
+          ),
+        ],
+        remoteAttachments: [ra('a1')],
+        base: attBase(),
+        files: [attFile('a1', etag: 'e2', mtime: t0 + hour)],
+        verifiedExternal: {'a1': 'sha-esterno'},
+        verifiedSizes: {'a1': 100},
+      );
+      expect(p.resultingManifest.attachments.single.dto.deletedAt, isNotNull);
+      expect(p.attachmentConflictCopies.single.loserSide, WebDavSide.external);
+      expect(p.attachmentConflictCopies.single.sha256, 'sha-esterno');
+    });
+
+    test('assenti dal manifest puliti + edit esterno: copia external, '
+        'cancellazione implicita procede', () {
+      final pn = plan(
+        localNotes: [ln('n1')],
+        base: noteBase(),
+        generatedAt: t0 + 2 * hour,
+        files: [noteFile('n1', etag: 'e2', mtime: t0 + 3 * hour)],
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(pn.conflictCopies.single.contentHash, 'h-esterno');
+      expect(pn.resultingManifest.notes.single.dto.deletedAt, isNotNull);
+      expect(
+        pn.postManifestFileDeletions.map((d) => d.path),
+        contains('notes/n1.md'),
+      );
+
+      final pa = plan(
+        localAttachments: [la('a1')],
+        base: attBase(),
+        generatedAt: t0 + 2 * hour,
+        files: [attFile('a1', etag: 'e2', mtime: t0 + 3 * hour)],
+        verifiedExternal: {'a1': 'sha-esterno'},
+        verifiedSizes: {'a1': 100},
+      );
+      expect(pa.attachmentConflictCopies.single.sha256, 'sha-esterno');
+      expect(pa.resultingManifest.attachments.single.dto.deletedAt, isNotNull);
+      expect(
+        pa.postManifestFileDeletions.map((d) => d.path),
+        contains('attachments/a1.pdf'),
+      );
+    });
+
+    test('protetto non copiabile pari dimensione: protezione non '
+        'evapora in due giri, fingerprint precedente ritenuto', () {
+      // Nessuna riga locale/remota: copia impossibile, file noto
+      // vecchio oltre grazia ma protetto.
+      final first = plan(
+        base: noteBase(),
+        files: [noteFile('n1', etag: 'e2', mtime: now - 40 * day)],
+        previousManifestPaths: {'notes/n1.md'},
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(first.postManifestFileDeletions, isEmpty);
+      expect(first.orphanFilesToReport.single.known, isTrue);
+      expect(first.nextBaseState.files['notes/n1.md']!.etag, 'e1');
+
+      // Giro dopo con la base ritenuta: ancora sospetto, ancora
+      // protetto, fingerprint ancora quello precedente.
+      final second = plan(
+        base: first.nextBaseState,
+        files: [noteFile('n1', etag: 'e2', mtime: now - 40 * day)],
+        previousManifestPaths: {'notes/n1.md'},
+      );
+      expect(second.requiresExternalVerification, isTrue);
+      final secondVerified = plan(
+        base: first.nextBaseState,
+        files: [noteFile('n1', etag: 'e2', mtime: now - 40 * day)],
+        previousManifestPaths: {'notes/n1.md'},
+        verifiedExternal: {'n1': 'h-esterno'},
+        verifiedSizes: {'n1': 5},
+      );
+      expect(secondVerified.postManifestFileDeletions, isEmpty);
+      expect(secondVerified.nextBaseState.files['notes/n1.md']!.etag, 'e1');
+    });
+
+    test('orfano noto resta noto; sconosciuto e temp mai in base', () {
+      final p = plan(
+        files: [
+          const WebDavRemoteFile(
+            path: 'notes/giovane.md',
+            etag: 'e9',
+            sizeBytes: 10,
+            mtimeMillis: now - day,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/sconosciuta.md',
+            etag: 'e8',
+            sizeBytes: 10,
+            mtimeMillis: now - day,
+          ),
+          const WebDavRemoteFile(
+            path: 'notes/n1.md.scripta-tmp-aaa',
+            etag: 'e7',
+            mtimeMillis: now - hour,
+          ),
+        ],
+        previousManifestPaths: {'notes/giovane.md'},
+      );
+      expect(p.nextBaseState.files.keys, contains('notes/giovane.md'));
+      expect(
+        p.nextBaseState.files.keys,
+        isNot(contains('notes/sconosciuta.md')),
+      );
+      expect(
+        p.nextBaseState.files.keys.where((k) => k.contains('scripta-tmp')),
+        isEmpty,
+      );
+    });
+
+    test('allegato bloccato: fingerprint precedente ritenuto', () {
+      final p = plan(
+        localAttachments: [
+          la('a1', sha: 'sha-b', dirty: true, updatedAt: t0 + 2 * hour),
+        ],
+        remoteAttachments: [ra('a1', sha: 'sha-c', updatedAt: t0 + hour)],
+        base: attBase(),
+        // File remoto assente: copia del perdente impossibile.
+        files: const [],
+      );
+      expect(p.blockedAttachmentIds, contains('a1'));
+      expect(p.nextBaseState.files['attachments/a1.pdf']!.etag, 'e1');
+    });
+  });
 }

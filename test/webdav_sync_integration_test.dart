@@ -1247,6 +1247,101 @@ void main() {
     expect(server.requests, hasLength(3));
   });
 
+
+  test(
+    'delete-vs-edit esterno nota: tombstone remoto + file editato '
+    'fuori app, copia external e cancellazione procede',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      await b.sync(server);
+      await b.on(
+        () => NotesDao().upsert(
+          note(2, content: 'v1', updatedAt: 5000, deletedAt: 5000),
+        ),
+      );
+      await b.sync(server);
+      expect(
+        server.exists([...baseSegments, 'notes', '${uuid(2)}.md']),
+        isFalse,
+      );
+      // Edit esterno dopo la cancellazione: il file ricompare diverso.
+      server.seedFile(
+        [...baseSegments, 'notes', '${uuid(2)}.md'],
+        utf8.encode('edit esterno post delete'),
+      );
+      final result = await a.sync(server);
+      expect(result.conflictCopyIds, hasLength(1));
+      await a.on(() async {
+        final contents = (await NotesDao().getActive())
+            .map((n) => n.content)
+            .toList();
+        expect(contents, ['edit esterno post delete']);
+      });
+      expect(
+        server.exists([...baseSegments, 'notes', '${uuid(2)}.md']),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'delete-vs-edit esterno allegato: tombstone remoto + blob '
+    'editato fuori app, copia external e cancellazione procede',
+    () async {
+      final v1 = pdfBytes(100);
+      final external = pdfBytes(300);
+      AttachmentRow att(List<int> bytes, int updatedAt, {int? deletedAt}) =>
+          AttachmentRow(
+            id: uuid(7),
+            name: 'doc.pdf',
+            folderId: null,
+            kind: 'pdf',
+            mime: 'application/pdf',
+            sizeBytes: bytes.length,
+            sha256: sha256.convert(bytes).toString(),
+            isFavorite: false,
+            isPinned: false,
+            createdAt: 1000,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt,
+            uploadState: 1,
+          );
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(v1),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(att(v1, 2000));
+      });
+      await a.sync(server);
+      await b.sync(server);
+      await b.on(() => AttachmentsDao().softDelete(uuid(7), 5000));
+      await b.sync(server);
+      expect(
+        server.exists([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        isFalse,
+      );
+      server.seedFile(
+        [...baseSegments, 'attachments', '${uuid(7)}.pdf'],
+        external,
+      );
+      await a.sync(server);
+      await a.on(() async {
+        final rows = await AttachmentsDao().getAllActive();
+        expect(rows, hasLength(1));
+        expect(rows.single.id, isNot(uuid(7)));
+        expect(rows.single.sha256, sha256.convert(external).toString());
+        expect(await a.store.exists(rows.single.sha256), isTrue);
+      });
+      expect(
+        server.exists([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        isFalse,
+      );
+    },
+  );
+
   test('401: errore tipizzato senza credenziali nel messaggio', () async {
     final bad = FakeWebDavServer(password: 'altra-password');
     bad.seedCollection(baseSegments);

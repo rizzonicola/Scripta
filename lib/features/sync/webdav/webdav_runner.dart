@@ -590,7 +590,13 @@ class WebDavSyncRunner {
           final verified = await _adapter.verifyExternal(
             download.path,
             attachmentId: download.entityId,
-            mime: remote?.dto.mime ?? '',
+            // Voce assente dal manifest (tombstone/assenti sospetti):
+            // il mime noto è quello della riga locale, così i byte
+            // esterni coerenti vengono preservati nello store.
+            mime:
+                remote?.dto.mime ??
+                local.attachmentsById[download.entityId]?.mime ??
+                '',
           );
           verifiedHashes[download.entityId] = verified.sha256;
           verifiedSizes[download.entityId] = verified.sizeBytes;
