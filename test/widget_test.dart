@@ -101,12 +101,22 @@ void main() {
 
       // Solo il pump dell'app intera avvia letture SQLite non attese dal clock
       // finto: si lascia smaltire l'I/O prima del controllo dei timer pendenti
-      // (che il framework esegue a fine corpo, prima dei tearDown).
+      // (che il framework esegue a fine corpo, prima dei tearDown). Le letture
+      // serializzate (refresh allegati, poi la rilettura DAO del prune
+      // posizioni PDF, non attesa) avanzano di uno stadio per pump: il
+      // completamento in tempo reale si accoda nella zona finta e solo il
+      // pump successivo emette la query seguente o cancella il timer di
+      // lock-warning sqflite da 10 s di quella finita. Un singolo
+      // runAsync+pump non basta: si interlacciano attesa reale e pump,
+      // stesso budget totale di 1 s.
       await tester.pumpWidget(const ProviderScope(child: ScriptaApp()));
       await tester.pumpAndSettle();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 1000)),
-      );
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pump();
+      }
 
       // Scripta title should be present
       expect(find.text('Scripta'), findsWidgets);
