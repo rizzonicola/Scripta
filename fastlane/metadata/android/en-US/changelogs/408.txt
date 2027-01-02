@@ -1,0 +1,5 @@
+Version 1.4.0.
+
+- Optional WebDAV sync (Beta): keep your notes in sync through your own Nextcloud or another WebDAV cloud, as an alternative to the self-hosted Scripta server. Choose the transport in Settings; notes are stored unencrypted in your cloud folder.
+- Android may now ask for local-network permission so sync can reach servers on your LAN.
+- Orphaned saved PDF reading positions are now cleaned up.
