@@ -122,7 +122,7 @@ final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
       }
       return upload(row, onProgress, beforeMove: beforeMove);
     },
-    webdavDownload: (row, onProgress) {
+    webdavDownload: (row, onProgress, {beforeMove}) {
       final download = bridge.webdavDownload;
       if (download == null) {
         throw const WebDavTransferFailure(TransferError.network);
