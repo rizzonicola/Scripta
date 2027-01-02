@@ -2034,6 +2034,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       } finally {
         client.close();
       }
+    } on WebDavConnectException catch (e) {
+      // Costruzione client o guardia per-richiesta del PROPFIND:
+      // restrizione riattivata tra gate e costruzione (o durante
+      // il prompt) è l'errore tipizzato dello switch, non un
+      // offline generico. Come il gate negato, sessione intatta.
+      if (_isCurrentSession(generation) && !_inTransition && mounted) {
+        if (e.error == WebDavConnectError.httpBlockedBySetting) {
+          _reportGateBlocked(LocalNetworkPermissionResult.httpBlockedBySetting);
+        } else {
+          state = state.copyWith(isOnline: false);
+          _rememberOnline(false);
+        }
+      }
+      return false;
     } catch (_) {
       // Solo se è ancora la stessa sessione: un fallimento vecchio
       // non deve riportare offline la sessione nuova.
@@ -2252,6 +2266,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       WebDavConnectError.httpBlockedBySetting,
     _ => WebDavConnectError.localNetworkPermissionDenied,
   };
+
+  /// Ri-gate restrizione su una destinazione già risolta: se è stata
+  /// riattivata dopo l'ultimo gate (probe, anteprima, dialog di
+  /// conferma), l'errore tipizzato dello switch ferma il chiamante
+  /// prima di qualsiasi effetto distruttivo o salvataggio.
+  void _throwIfHttpBlockedBySetting(String url) {
+    if (state.restrictHttpToLocalNetwork && isHttpOutsideLocalAllowlist(url)) {
+      throw const WebDavConnectException(
+        WebDavConnectError.httpBlockedBySetting,
+      );
+    }
+  }
 
   /// Messaggio card per gate bloccato: motivo tipizzato dedicato
   /// (permesso LAN negato o restrizione http attiva), mai
@@ -3329,12 +3355,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // o wipe verso http fuori allowlist. Errore tipizzato dello
         // switch, dati e sessione precedente intatti (il throw esce
         // prima di destructiveStarted).
-        if (state.restrictHttpToLocalNetwork &&
-            isHttpOutsideLocalAllowlist(target.url)) {
-          throw const WebDavConnectException(
-            WebDavConnectError.httpBlockedBySetting,
-          );
-        }
+        _throwIfHttpBlockedBySetting(target.url);
         if (preview.requiresAccountSwitchWipe) {
           final counts = await _localDataCounts();
           if (!_isCurrentSession(generation)) return false;
@@ -3345,6 +3366,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             if (!_isCurrentSession(generation)) return false;
             if (!confirmed) return false;
           }
+          // Ri-gate ripetuto subito dopo la conferma (e i conteggi):
+          // il dialog resta aperto a piacere, e riattivare la
+          // restrizione in quella finestra non deve far partire
+          // wipe o salvataggio. Ancora prima di destructiveStarted,
+          // quindi sessione precedente intatta e watchdog riavviato
+          // dal catch.
+          _throwIfHttpBlockedBySetting(target.url);
           destructiveStarted = true;
           // Solo reset account: i tombstone locali (puliti o dirty)
           // NON vengono reinseriti né propagati sulla nuova identità:

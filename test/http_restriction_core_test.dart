@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/services/local_network_permission_service.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
@@ -1274,6 +1275,97 @@ void main() {
         state.lastSyncMessageReason,
         SyncMessageReason.httpBlockedBySetting,
       );
+    });
+
+    test('WebDAV flip durante conferma cambio account: nessun wipe, '
+        'nessun salvataggio, sessione precedente intatta', () async {
+      final container = await connectWebDavPublicHttp();
+      final notifier = container.read(syncProvider.notifier);
+      // Nota locale della sessione attiva: il wipe da cambio
+      // identità la cancellerebbe.
+      await NotesDao().upsert(
+        const NoteRow(
+          id: '00000000-0000-4000-8000-000000000001',
+          title: 'Nota locale',
+          content: 'da conservare',
+          folderId: null,
+          isFavorite: false,
+          isPinned: false,
+          orderIndex: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+        ),
+      );
+      var confirmCalled = false;
+      expect(
+        await notifier.connectWebDav(
+          // Host diverso = identità diversa (wipe), stesso utente
+          // perché il fake server ha credenziali fisse.
+          url: 'http://other.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+          confirmAccountSwitch: (_) async {
+            confirmCalled = true;
+            // Dialog di wipe aperto: riattivare ora deve fermare
+            // wipe e salvataggio, non solo il sync successivo.
+            await notifier.setRestrictHttpToLocalNetwork(true);
+            return true;
+          },
+        ),
+        isFalse,
+      );
+      expect(confirmCalled, isTrue, reason: 'wipe davvero in gioco');
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.username, 'user', reason: 'sessione precedente intatta');
+      expect(
+        storage.webdav?.url,
+        contains('cloud.example.com'),
+        reason: 'bundle non salvato',
+      );
+      expect(
+        (await NotesDao().getActive()).map((n) => n.content),
+        contains('da conservare'),
+        reason: 'nessun wipe',
+      );
+      expect(state.webdavConnectError, WebDavConnectError.httpBlockedBySetting);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpBlockedBySetting,
+      );
+    });
+
+    test('WebDAV watchdog flip tra gate e costruzione client: motivo '
+        'tipizzato, non offline generico, sessione conservata', () async {
+      final container = await connectWebDavPublicHttp();
+      final notifier = container.read(syncProvider.notifier);
+      // Lascia assestare la pump allegati del collegamento: il suo
+      // gate automatico non deve consumare il flip né sovrascrivere
+      // il motivo dopo il check.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      webdavServer.requests.clear();
+      // Permesso negato al controllo, prompt concesso: il flip
+      // avviene durante il prompt, tra gate e costruzione del
+      // client del watchdog, che lancia l'errore tipizzato.
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'requestPermission') return false;
+        unawaited(notifier.setRestrictHttpToLocalNetwork(true));
+        return true;
+      });
+      expect(await notifier.checkConnection(manual: true), isFalse);
+      expect(webdavServer.requests, isEmpty);
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.isOnline, isFalse);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpBlockedBySetting,
+      );
+      expect(storage.webdav, isNotNull);
     });
 
     test('WebDAV flip tra gate e costruzione client del giro: motivo '
