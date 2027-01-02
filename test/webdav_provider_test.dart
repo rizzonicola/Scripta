@@ -22,6 +22,7 @@ import 'package:scripta/features/sync/models/sync_models.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
 import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
+import 'package:scripta/features/sync/webdav/webdav_state_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_webdav_server.dart';
@@ -1625,8 +1626,28 @@ void main() {
       final notifier = await connectOk(container);
       await notifier.disconnectWebDav();
       await replaceRawWebDavState('{"v":2,"vault_id":"futuro"}');
+      server.requests.clear();
 
-      // Senza callback di recupero: errore tipizzato, niente reset.
+      // Anteprima: blocco locale prima del probe, zero richieste
+      // (credenziali mai inviate, errore rete/auth non maschera).
+      await expectLater(
+        notifier.previewWebDavConnection(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+        ),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateUnreadable,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+
+      // Senza callback di recupero: errore tipizzato, niente reset,
+      // ancora zero richieste.
       final refused = await notifier.connectWebDav(
         url: 'https://cloud.example.com',
         username: 'user',
@@ -1641,8 +1662,10 @@ void main() {
       expect(await rawWebDavState(), '{"v":2,"vault_id":"futuro"}');
       expect(container.read(syncProvider).isAuthenticated, isFalse);
       expect(container.read(syncProvider).isSyncing, isFalse);
+      expect(server.requests, isEmpty);
 
-      // Annullamento del dialog di recupero: nulla cambia.
+      // Annullamento del dialog di recupero: nulla cambia, e il
+      // dialog è stato offerto senza alcuna richiesta di rete.
       WebDavConnectError? asked;
       final cancelled = await notifier.connectWebDav(
         url: 'https://cloud.example.com',
@@ -1656,6 +1679,7 @@ void main() {
       );
       expect(cancelled, isFalse);
       expect(asked, WebDavConnectError.localStateUnreadable);
+      expect(server.requests, isEmpty);
       expect(await rawWebDavState(), '{"v":2,"vault_id":"futuro"}');
       expect(container.read(syncProvider).isAuthenticated, isFalse);
       expect((await NotesDao().getActive()).single.content, 'locale');
@@ -1808,12 +1832,175 @@ void main() {
         attachments: emptied.attachments,
         ordering: emptied.ordering,
       );
+      // Blocco di recupero corrente (manifest riscritto a pari
+      // generation): il reset richiede un errore che lo giustifichi.
+      final rewritten = WebDavManifest(
+        vaultId: seen.vaultId,
+        generation: seen.generation,
+        prevManifestSha256: null,
+        generatedAt: seen.generatedAt + 50000,
+        folders: seen.folders,
+        notes: seen.notes,
+        attachments: seen.attachments,
+        ordering: seen.ordering,
+      );
+      server.seedFile([...baseSegments, 'manifest.json'], rewritten.encode());
+      expect(await notifier.triggerSync(), isFalse);
+      expect(
+        container.read(syncProvider).webdavConnectError,
+        WebDavConnectError.remoteStateRegressed,
+      );
       server.seedFile([...baseSegments, 'manifest.json'], chained.encode());
 
       expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
       expect(notifier.pendingFullResync, isNotNull);
       expect(await NotesDao().getActive(), hasLength(12));
       expect(container.read(syncProvider).isSyncing, isFalse);
+    },
+  );
+
+  test(
+    'ricollegamento con storia parziale: anteprima bloccata pre-probe, '
+    'recupero offerto e sblocca',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      final container = makeContainer();
+      final notifier = await connectOk(container);
+      await notifier.disconnectWebDav();
+      // Hash+generation senza vault, base vuota: anteprima non deve
+      // dare vaultMismatch=false né inviare credenziali.
+      await replaceRawWebDavState(
+        '{"v":1,"manifest_hash":"deadbeef","manifest_generation":5,'
+        '"base":{},"files":{}}',
+      );
+      server.requests.clear();
+      await expectLater(
+        notifier.previewWebDavConnection(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+        ),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+
+      WebDavConnectError? asked;
+      final recovered = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+        confirmStateRecovery: (error) async {
+          asked = error;
+          // Dialog offerto prima di qualsiasi richiesta.
+          expect(server.requests, isEmpty);
+          return true;
+        },
+      );
+      expect(asked, WebDavConnectError.localStateInconsistent);
+      expect(recovered, isTrue);
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+      expect((await NotesDao().getActive()).single.content, 'locale');
+    },
+  );
+
+  test(
+    'reset recupero senza blocco corrente: no-op, base sana intatta; '
+    'altre identità e settings intatti al reset vero',
+    () async {
+      await NotesDao().upsert(note(2, 'v1'));
+      final container = makeContainer();
+      final notifier = await connectOk(container);
+      final healthyRaw = await rawWebDavState();
+      expect(healthyRaw, contains('"vault_id"'));
+      server.requests.clear();
+
+      // Nessun errore di recupero corrente: niente azzeramento.
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
+      expect(await rawWebDavState(), healthyRaw);
+      expect(server.requests, isEmpty);
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+
+      // Blocco vero, poi risolto da un giro riuscito mentre il
+      // dialog sarebbe aperto: il reset tardivo resta no-op.
+      final manifest = server.fileBytes([...baseSegments, 'manifest.json'])!;
+      server.removePath([...baseSegments, 'manifest.json']);
+      server.removePath([...baseSegments, 'manifest.prev.json']);
+      expect(await notifier.triggerSync(), isFalse);
+      expect(
+        container.read(syncProvider).webdavConnectError,
+        WebDavConnectError.remoteStateRegressed,
+      );
+      server.seedFile([...baseSegments, 'manifest.json'], manifest);
+      expect(await notifier.triggerSync(), isTrue);
+      expect(container.read(syncProvider).webdavConnectError, isNull);
+      final resolvedRaw = await rawWebDavState();
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
+      expect(await rawWebDavState(), resolvedRaw);
+
+      // Reset vero: stato di altra identità e settings intatti.
+      await SyncMetaDao().setMetaValue(
+        'webdav:v1:altra-identita:state',
+        '{"v":1,"vault_id":"altra","manifest_hash":"h"}',
+      );
+      await notifier.setSyncOrdering(false);
+      server.removePath([...baseSegments, 'manifest.json']);
+      expect(await notifier.triggerSync(), isFalse);
+      expect(
+        container.read(syncProvider).webdavConnectError,
+        WebDavConnectError.remoteStateRegressed,
+      );
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isTrue);
+      expect(
+        await SyncMetaDao().getMetaValue('webdav:v1:altra-identita:state'),
+        '{"v":1,"vault_id":"altra","manifest_hash":"h"}',
+      );
+      expect(container.read(syncProvider).syncOrdering, isFalse);
+      expect((await NotesDao().getActive()).single.content, 'v1');
+    },
+  );
+
+  test(
+    'blocco recupero di altra identità da connesso: errore non offre '
+    'reset sulla base attiva',
+    () async {
+      await NotesDao().upsert(note(2, 'v1'));
+      final container = makeContainer();
+      final notifier = await connectOk(container);
+      final healthyRaw = await rawWebDavState();
+      // Stato parziale di un'altra cartella/identità candidata.
+      await WebDavStateStore.forCredentials(
+        const StoredWebDavCredentials(
+          url: 'https://cloud.example.com/remote.php/dav/files/user/Altra',
+          username: 'user',
+          appPassword: 'app-password',
+          folder: 'Altra',
+        ),
+      ).save(WebDavSyncState(vaultId: 'vault-solo'));
+      server.requests.clear();
+
+      final refused = await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        folder: 'Altra',
+        confirmPreview: (_) async => true,
+      );
+      expect(refused, isFalse);
+      expect(server.requests, isEmpty);
+      final state = container.read(syncProvider);
+      expect(state.isAuthenticated, isTrue);
+      // Nessun errore di recupero attribuito alla sessione attiva:
+      // la card non offre il reset e il provider lo rifiuta.
+      expect(state.webdavConnectError, isNull);
+      expect(await notifier.resetWebDavSyncStateForRecovery(), isFalse);
+      expect(await rawWebDavState(), healthyRaw);
     },
   );
 }

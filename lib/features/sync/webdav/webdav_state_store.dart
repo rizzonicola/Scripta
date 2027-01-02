@@ -327,8 +327,39 @@ class WebDavSyncState {
   /// (es. `notes/<id>.md`, `manifest.json`).
   final Map<String, WebDavRemoteFileState> files;
 
-  bool get isEmpty =>
-      vaultId == null && manifestHash == null && base.isEmpty && files.isEmpty;
+  /// Storia di sync presente in qualsiasi forma: identità libreria,
+  /// manifest visto (hash/prev/generation/generatedAt), base, file
+  /// visti o ordering base. Le sole capacità server NON sono storia:
+  /// non provano che un sync sia mai riuscito e non devono bloccare
+  /// un primo sync.
+  ///
+  /// Stati realmente scrivibili: lo stato si persiste solo a giro
+  /// riuscito (o backfill prev su stato già riuscito), sempre con
+  /// [vaultId] e [manifestHash] valorizzati; un primo sync interrotto
+  /// non scrive nessuna riga. Quindi storia senza vault o senza hash
+  /// manifest non è una ripresa legittima: è uno stato parziale/
+  /// corrotto ([hasPartialHistory]).
+  bool get hasSyncHistory =>
+      vaultId != null ||
+      manifestHash != null ||
+      manifestPrevHash != null ||
+      manifestGeneration != null ||
+      manifestGeneratedAt != null ||
+      base.isNotEmpty ||
+      files.isNotEmpty ||
+      ordering != null;
+
+  /// Storia presente ma incompleta: manca l'identità della libreria
+  /// o l'hash dell'ultimo manifest, che un sync riuscito scrive
+  /// sempre insieme. Adottare il vault remoto o ricreare
+  /// cartella/manifest da qui sarebbe silenzioso e irreversibile per
+  /// gli altri dispositivi: blocco con recupero esplicito. Base
+  /// vuota senza storia resta il normale primo sync (anche libreria
+  /// vuota sincronizzata ha vault+hash, base vuota ma storia sana).
+  bool get hasPartialHistory =>
+      hasSyncHistory && (vaultId == null || manifestHash == null);
+
+  bool get isEmpty => !hasSyncHistory;
 
   static String baseKey(WebDavEntityKind kind, String id) => '${kind.name}:$id';
 

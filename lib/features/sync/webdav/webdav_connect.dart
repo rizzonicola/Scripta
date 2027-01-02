@@ -386,6 +386,16 @@ String _lastSegment(String url) {
   return segments.isEmpty ? '' : segments.last;
 }
 
+/// Cartella effettiva di un URL candidato/risolto: ultimo segmento del
+/// path, o l'host per una radice DAV senza segmenti (la cartella nel
+/// bundle è identità/display, il percorso è già nell'URL). Usata sia
+/// dalla risoluzione sia dal controllo pre-probe dello stato locale
+/// per identità candidata: devono derivare la stessa identità.
+String webDavFolderForCandidateUrl(String url) {
+  final last = _lastSegment(url);
+  return last.isEmpty ? Uri.parse(url).host : last;
+}
+
 /// Risolve l'indirizzo che l'utente conosce nel percorso DAV effettivo,
 /// in sola lettura: PROPFIND/OPTIONS/GET manifest, nessuna scrittura.
 /// Un candidato è valido se la cartella esiste, oppure manca ma il
@@ -640,11 +650,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
     final remoteEmpty = manifest == null && !hasScriptaFiles && !unknown;
     return WebDavResolvedTarget(
       url: candidate,
-      // Root DAV senza segmenti: etichetta = host (la cartella nel
-      // bundle è identità/display, il percorso è già nell'URL).
-      folder: _lastSegment(candidate).isEmpty
-          ? Uri.parse(candidate).host
-          : _lastSegment(candidate),
+      folder: webDavFolderForCandidateUrl(candidate),
       folderExists: folderExists,
       manifest: manifest,
       manifestEtag: manifestEtag,

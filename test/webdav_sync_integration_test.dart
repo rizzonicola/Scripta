@@ -2125,4 +2125,249 @@ void main() {
       expect(await AttachmentsDao().getAllActive(), hasLength(1));
     });
   });
+
+  test(
+    'storia parziale senza vault: niente adozione silenziosa, reset sblocca',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'remota')));
+      await a.sync(server);
+      await b.sync(server);
+      final manifestBefore = server.fileBytes([
+        ...baseSegments,
+        'manifest.json',
+      ]);
+
+      // Hash+generation presenti, vault assente, base vuota: prima
+      // adottava il vault remoto in silenzio.
+      await replaceRawState(
+        b,
+        '{"v":1,"manifest_hash":"deadbeef","manifest_generation":5,'
+        '"base":{},"files":{}}',
+      );
+      server.requests.clear();
+      await expectLater(
+        b.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        manifestBefore,
+      );
+
+      // Idem con soli file/ordering presenti e base vuota.
+      await replaceRawState(
+        b,
+        '{"v":1,"base":{},"files":{"notes/x.md":{"s":3}},'
+        '"ordering":{"version":1,"updated_at":1,"device_id":"d1",'
+        '"data":{},"data_hash":"oh"}}',
+      );
+      server.requests.clear();
+      await expectLater(
+        b.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+
+      // Recupero esplicito: reset del solo stato, giro normale.
+      await b.on(() => WebDavStateStore.forCredentials(credentials).reset());
+      await b.sync(server);
+      await b.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'remota');
+        final state = await WebDavStateStore.forCredentials(
+          credentials,
+        ).load();
+        expect(state.hasPartialHistory, isFalse);
+        expect(state.vaultId, isNotNull);
+      });
+    },
+  );
+
+  test(
+    'vault-only/generation-only con cartella o manifest spariti: '
+    'niente ricreazione silenziosa',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+
+      // Solo vault_id + cartella sparita: prima ricreava cartella e
+      // manifest generation 1 con lo stesso vault (fork).
+      server.removePath(baseSegments, tree: true);
+      await replaceRawState(a, '{"v":1,"vault_id":"vault-solo"}');
+      server.requests.clear();
+      await expectLater(
+        a.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+      expect(server.exists(baseSegments), isFalse);
+
+      // Reset esplicito: primo sync normale, cartella ricreata.
+      await a.on(() => WebDavStateStore.forCredentials(credentials).reset());
+      await a.sync(server);
+      expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
+
+      // Solo manifest_generation + manifest sparito: niente
+      // ricreazione generation 1.
+      server.removePath([...baseSegments, 'manifest.json']);
+      server.removePath([...baseSegments, 'manifest.prev.json']);
+      await replaceRawState(a, '{"v":1,"manifest_generation":7}');
+      server.requests.clear();
+      await expectLater(
+        a.sync(server),
+        throwsA(
+          isA<WebDavConnectException>().having(
+            (e) => e.error,
+            'error',
+            WebDavConnectError.localStateInconsistent,
+          ),
+        ),
+      );
+      expect(server.requests, isEmpty);
+      expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
+
+      await a.on(() => WebDavStateStore.forCredentials(credentials).reset());
+      await a.sync(server);
+      expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
+      await a.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'v1');
+      });
+    },
+  );
+
+  test(
+    'primo sync e ripresa interrotto senza storia: normali, '
+    'cartella nuova creata',
+    () async {
+      // Ripresa di un primo sync interrotto prima del manifest:
+      // nessuna riga di stato scritta, file già caricati identici.
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await expectLater(
+        a.sync(
+          server,
+          faultHook: (step) async {
+            if (step == 'beforeManifestWrite') {
+              throw StateError('crash simulato');
+            }
+          },
+        ),
+        throwsStateError,
+      );
+      expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
+      await a.on(() async {
+        final state = await WebDavStateStore.forCredentials(
+          credentials,
+        ).load();
+        expect(state.hasSyncHistory, isFalse);
+      });
+      await a.sync(server);
+      expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
+
+      // Cartella nuova/vuota per un dispositivo senza storia.
+      server.removePath(baseSegments, tree: true);
+      await b.on(() => NotesDao().upsert(note(3, content: 'nuova')));
+      await b.sync(server);
+      expect(server.exists([...baseSegments, 'notes']), isTrue);
+      expect(server.exists([...baseSegments, 'attachments']), isTrue);
+      expect(server.exists([...baseSegments, 'manifest.json']), isTrue);
+    },
+  );
+
+  test(
+    'blocchi guardie con sottocartella assente: zero scritture remote '
+    'inclusi MKCOL, percorso normale la ricrea',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server); // gen 1
+      final gen1Manifest = server.fileBytes([
+        ...baseSegments,
+        'manifest.json',
+      ])!;
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+      );
+      await a.sync(server); // gen 2
+      final gen2Manifest = server.fileBytes([
+        ...baseSegments,
+        'manifest.json',
+      ])!;
+      final gen2Prev = server.fileBytes([
+        ...baseSegments,
+        'manifest.prev.json',
+      ])!;
+
+      Future<void> expectBlockedNoWrites(
+        WebDavConnectError error,
+      ) async {
+        server.removePath([...baseSegments, 'attachments'], tree: true);
+        server.requests.clear();
+        await expectLater(
+          a.sync(server),
+          throwsA(
+            isA<WebDavConnectException>().having((e) => e.error, 'error', error),
+          ),
+        );
+        expect(hasRemoteWrites(), isFalse);
+        expect(server.exists([...baseSegments, 'attachments']), isFalse);
+      }
+
+      // Generation regredita (backup) + sottocartella assente.
+      server.seedFile([...baseSegments, 'manifest.json'], gen1Manifest);
+      server.removePath([...baseSegments, 'manifest.prev.json']);
+      await expectBlockedNoWrites(WebDavConnectError.remoteStateRegressed);
+
+      // Vault diverso + sottocartella assente.
+      final decoded = WebDavManifest.decode(gen2Manifest);
+      final foreign = WebDavManifest(
+        vaultId: uuid(999),
+        generation: decoded.generation,
+        prevManifestSha256: decoded.prevManifestSha256,
+        generatedAt: decoded.generatedAt,
+        folders: decoded.folders,
+        notes: decoded.notes,
+        attachments: decoded.attachments,
+        ordering: decoded.ordering,
+      );
+      server.seedFile([...baseSegments, 'manifest.json'], foreign.encode());
+      server.seedFile([...baseSegments, 'manifest.prev.json'], gen2Prev);
+      await expectBlockedNoWrites(WebDavConnectError.vaultMismatch);
+
+      // Manifest sparito + sottocartella assente.
+      server.removePath([...baseSegments, 'manifest.json']);
+      server.removePath([...baseSegments, 'manifest.prev.json']);
+      await expectBlockedNoWrites(WebDavConnectError.remoteStateRegressed);
+
+      // Percorso normale: manifest ripristinato e modifica locale
+      // (un giro no-op non scrive nulla, MKCOL inclusi): la
+      // sottocartella mancante viene creata dal giro vero.
+      server.seedFile([...baseSegments, 'manifest.json'], gen2Manifest);
+      server.seedFile([...baseSegments, 'manifest.prev.json'], gen2Prev);
+      await a.on(
+        () => NotesDao().upsert(note(2, content: 'v3', updatedAt: 9000)),
+      );
+      await a.sync(server);
+      expect(server.exists([...baseSegments, 'attachments']), isTrue);
+      await a.on(() async {
+        expect((await NotesDao().getActive()).single.content, 'v3');
+      });
+    },
+  );
 }

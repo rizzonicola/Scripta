@@ -225,12 +225,15 @@ class WebDavSyncRunner {
         WebDavConnectError.localStateUnreadable,
       );
     }
-    if (state.vaultId == null && state.base.isNotEmpty) {
-      // Storia di sync senza identità della libreria: adottare il
-      // vault remoto in silenzio mescolerebbe la base di una libreria
-      // ignota con quella corrente. Blocco con recupero esplicito,
-      // prima di qualsiasi riparazione locale o richiesta di rete.
-      // Base vuota senza vault è invece il normale primo sync.
+    if (state.hasPartialHistory) {
+      // Storia di sync parziale (vault/hash manifest mancanti ma
+      // generation/base/file/ordering presenti): un sync riuscito li
+      // scrive sempre insieme e un primo sync interrotto non scrive
+      // nulla, quindi non è una ripresa legittima. Adottare il vault
+      // remoto o ricreare cartella/manifest in silenzio
+      // mescolerebbe/forkerebbe la libreria. Blocco con recupero
+      // esplicito, prima di riparazioni locali o richieste di rete.
+      // Nessuna storia = normale primo sync/ripresa.
       throw const WebDavConnectException(
         WebDavConnectError.localStateInconsistent,
       );
@@ -363,8 +366,7 @@ class WebDavSyncRunner {
     final root = await _propfindRoot();
     _checkCurrent();
     final folderExists = root != null;
-    if (!folderExists &&
-        (state.manifestHash != null || state.base.isNotEmpty)) {
+    if (!folderExists && state.hasSyncHistory) {
       // Cartella sparita dopo un sync riuscito (ripristino server da
       // backup, cartella cancellata): regressione, non primo sync.
       // Blocco PRIMA di ricreare le collection: nessuna scrittura
@@ -373,28 +375,16 @@ class WebDavSyncRunner {
         WebDavConnectError.remoteStateRegressed,
       );
     }
-    if (!folderExists) {
-      await client.ensureCollection(const ['notes']);
-      await client.ensureCollection(const ['attachments']);
-    } else {
-      final names = {for (final e in root) e.name};
-      if (!names.contains('notes')) {
-        await client.ensureCollection(const ['notes']);
-      }
-      if (!names.contains('attachments')) {
-        await client.ensureCollection(const ['attachments']);
-      }
-    }
-    _checkCurrent();
-
+    // Niente MKCOL qui: manifest/vault/anti-regressione devono poter
+    // bloccare con zero scritture remote (anche da trigger
+    // automatici). _listRemoteFiles tollera le sottocartelle assenti
+    // (404); le collection si creano dopo le guardie, sotto.
     final fetch = await _fetchManifest(prefetched: prefetched);
     final remoteFiles = prefetchedFiles ?? await _listRemoteFiles();
     _checkCurrent();
     final manifest = fetch.manifest;
     final manifestCreated = manifest == null;
-    if (manifestCreated &&
-        !fetch.mainUnreadable &&
-        (state.manifestHash != null || state.base.isNotEmpty)) {
+    if (manifestCreated && !fetch.mainUnreadable && state.hasSyncHistory) {
       // Manifest (e prev) spariti dopo un sync riuscito: la libreria
       // remota è regredita a prima del primo sync. Ricreare il
       // manifest in silenzio azzererebbe generation e catena prev
@@ -446,6 +436,26 @@ class WebDavSyncRunner {
       await _guardAntiRegression(state, fetch);
     }
     vaultId ??= _uuid.v4();
+
+    // Collection solo ora, dopo guardie manifest/vault/
+    // anti-regressione: un blocco non deve aver scritto nulla sul
+    // server, MKCOL inclusi. Nel percorso normale le sottocartelle
+    // mancanti (o l'intera cartella al primo sync) vengono create
+    // prima di capacità/upload, che le richiedono.
+    _checkCurrent();
+    if (!folderExists) {
+      await client.ensureCollection(const ['notes']);
+      await client.ensureCollection(const ['attachments']);
+    } else {
+      final names = {for (final e in root) e.name};
+      if (!names.contains('notes')) {
+        await client.ensureCollection(const ['notes']);
+      }
+      if (!names.contains('attachments')) {
+        await client.ensureCollection(const ['attachments']);
+      }
+    }
+    _checkCurrent();
 
     // Capacità/quota/precondizioni (§10): rilevate una volta e
     // memorizzate; la quota si rinfresca a ogni giro non no-op.

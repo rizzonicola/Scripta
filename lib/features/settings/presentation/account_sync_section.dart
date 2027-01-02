@@ -440,7 +440,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               children: [
                 TextButton(
                   style: _dialogTextButtonStyle(),
-                  onPressed: _acceptingFullResync
+                  onPressed: (_acceptingFullResync || _resettingWebDavState)
                       ? null
                       : () => ref
                             .read(syncProvider.notifier)
@@ -452,7 +452,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     backgroundColor: theme.dangerColor,
                     foregroundColor: theme.colorScheme.onError,
                   ),
-                  onPressed: _acceptingFullResync
+                  onPressed: (_acceptingFullResync || _resettingWebDavState)
                       ? null
                       : () async {
                           setState(() => _acceptingFullResync = true);
@@ -501,7 +501,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     SyncConfig syncConfig,
   ) {
     final busy =
-        _resettingWebDavState || _disconnectingWebDav || syncConfig.isSyncing;
+        _resettingWebDavState ||
+        _acceptingFullResync ||
+        _disconnectingWebDav ||
+        syncConfig.isSyncing;
     return Semantics(
       liveRegion: true,
       child: Container(
@@ -586,7 +589,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// del solo stato base e giro di ripartenza nel provider. Busy
   /// sempre rilasciato anche su eccezione; niente doppi tap.
   Future<void> _confirmWebDavStateRecoveryAction(AppLocalizations l10n) async {
-    if (_resettingWebDavState) return;
+    if (_resettingWebDavState || _acceptingFullResync) return;
     final confirmed = await _confirmWebDavStateRecovery(l10n);
     if (!confirmed || !mounted) return;
     setState(() => _resettingWebDavState = true);
@@ -2620,7 +2623,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         : const Icon(Icons.sync_rounded, size: 16),
                     label: Text(l10n.syncNow),
                     onPressed:
-                        (syncConfig.isAuthenticated && !syncConfig.isSyncing)
+                        (syncConfig.isAuthenticated &&
+                            !syncConfig.isSyncing &&
+                            !_resettingWebDavState &&
+                            !_acceptingFullResync)
                         ? () async {
                             final success = await notifier.triggerSync();
                             if (context.mounted) {

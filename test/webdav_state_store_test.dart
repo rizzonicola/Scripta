@@ -355,6 +355,53 @@ void main() {
     expect(await dao.getMetaValue('webdav:v99:future:state'), isNull);
   });
 
+  test('storia parziale: ogni marcatore senza vault+hash è incoerente', () {
+    WebDavSyncState parse(String raw) => WebDavSyncState.fromJsonString(raw);
+    // Nessuna storia: primo sync/ripresa legittima. Le sole capacità
+    // non sono storia.
+    for (final raw in [
+      '{"v":1}',
+      '{"v":1,"base":{},"files":{}}',
+      '{"v":1,"capabilities":{"pre":true}}',
+    ]) {
+      final state = parse(raw);
+      expect(state.hasSyncHistory, isFalse, reason: raw);
+      expect(state.hasPartialHistory, isFalse, reason: raw);
+      expect(state.isEmpty, isTrue, reason: raw);
+    }
+    // Storia sana: vault+hash insieme, anche con base vuota
+    // (libreria vuota sincronizzata) e campi legacy assenti.
+    for (final raw in [
+      '{"v":1,"vault_id":"v1","manifest_hash":"h1","base":{}}',
+      '{"v":1,"vault_id":"v1","manifest_hash":"h1",'
+          '"manifest_generation":5,"base":{},"files":{}}',
+    ]) {
+      final state = parse(raw);
+      expect(state.hasSyncHistory, isTrue, reason: raw);
+      expect(state.hasPartialHistory, isFalse, reason: raw);
+    }
+    // Parziali: qualsiasi marcatore di storia senza vault o senza
+    // hash manifest (un sync riuscito li scrive sempre insieme).
+    for (final raw in [
+      '{"v":1,"manifest_hash":"h1","manifest_generation":5,"base":{}}',
+      '{"v":1,"vault_id":"v1"}',
+      '{"v":1,"manifest_generation":5}',
+      '{"v":1,"manifest_prev_hash":"hp"}',
+      '{"v":1,"manifest_generated_at":1234}',
+      '{"v":1,"base":{"note:n1":{"h":"h","u":1,"c":1}},"files":{}}',
+      '{"v":1,"base":{},"files":{"notes/n1.md":{"s":3}}}',
+      '{"v":1,"base":{},"files":{},'
+          '"ordering":{"version":1,"updated_at":1,"device_id":"d1",'
+          '"data":{},"data_hash":"oh"}}',
+      '{"v":1,"vault_id":"v1","base":{"note:n1":{"h":"h","u":1,"c":1}}}',
+    ]) {
+      final state = parse(raw);
+      expect(state.hasSyncHistory, isTrue, reason: raw);
+      expect(state.hasPartialHistory, isTrue, reason: raw);
+      expect(state.isEmpty, isFalse, reason: raw);
+    }
+  });
+
   test('load dentro transazione del chiamante', () async {
     final db = await AppDatabase.instance.db;
     final store = WebDavStateStore(identityKey: 'https://a.example|mario');

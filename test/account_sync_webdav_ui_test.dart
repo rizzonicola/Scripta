@@ -117,6 +117,10 @@ class _FakeSyncNotifier extends SyncNotifier {
   bool resetStateThrows = false;
   Completer<void>? resetStateGate;
   int logoutCalls = 0;
+  int acceptFullResyncCalls = 0;
+  int dismissFullResyncCalls = 0;
+  int triggerSyncCalls = 0;
+  Completer<void>? acceptFullResyncGate;
   WebDavConnectPreview? confirmedPreview;
   WebDavConnectPreview? previewOverride;
   Completer<void>? connectGate;
@@ -209,6 +213,29 @@ class _FakeSyncNotifier extends SyncNotifier {
       );
     }
     return resetStateResult;
+  }
+
+  @override
+  Future<bool> acceptPendingFullResync() async {
+    acceptFullResyncCalls++;
+    if (acceptFullResyncGate != null) await acceptFullResyncGate!.future;
+    fakePendingFullResync = null;
+    return true;
+  }
+
+  @override
+  void dismissPendingFullResync() {
+    dismissFullResyncCalls++;
+    fakePendingFullResync = null;
+  }
+
+  @override
+  Future<bool> triggerSync({
+    bool manual = true,
+    bool fromTransitionDrain = false,
+  }) async {
+    triggerSyncCalls++;
+    return true;
   }
 
   @override
@@ -1750,4 +1777,76 @@ void main() {
     expect(texts, contains('mario.rossi'));
     await tester.pump(const Duration(seconds: 5));
   });
+
+  testWidgets(
+    'busy incrociati: reset blocca full-resync e Sync Now, '
+    'accept blocca recupero e Sync Now',
+    (tester) async {
+      final notifier = await _pumpSection(tester, config: recoveryConfig());
+      notifier.fakePendingFullResync = const FullResyncConfirmation(
+        notesToDelete: 1,
+        cleanNotes: 2,
+        foldersToDelete: 0,
+        cleanFolders: 0,
+        attachmentsToDelete: 0,
+        cleanAttachments: 0,
+      );
+      notifier.debugSetState(recoveryConfig());
+      await tester.pump();
+
+      bool enabled(String label, Type type) {
+        final button = tester.widget<ButtonStyleButton>(
+          find.ancestor(of: find.text(label), matching: find.byType(type)),
+        );
+        return button.onPressed != null;
+      }
+
+      // Reset in corso: accept/dismiss full-resync e Sync Now spenti.
+      notifier.resetStateGate = Completer<void>();
+      final resetAction = find.text('Reset sync state and retry');
+      await tester.ensureVisible(resetAction);
+      await tester.pump();
+      await tester.tap(resetAction);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Reset sync state'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.resetStateCalls, 1);
+      expect(enabled('Keep local data', TextButton), isFalse);
+      expect(enabled('Apply and delete', FilledButton), isFalse);
+      expect(enabled('Sync Now', FilledButton), isFalse);
+      notifier.resetStateGate!.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 5));
+      expect(enabled('Keep local data', TextButton), isTrue);
+      expect(enabled('Apply and delete', FilledButton), isTrue);
+      expect(enabled('Sync Now', FilledButton), isTrue);
+      expect(notifier.triggerSyncCalls, 0);
+
+      // Accept in corso: recupero, dismiss e Sync Now spenti.
+      notifier.debugSetState(recoveryConfig());
+      await tester.pump();
+      notifier.acceptFullResyncGate = Completer<void>();
+      final apply = find.text('Apply and delete');
+      await tester.ensureVisible(apply);
+      await tester.pump();
+      await tester.tap(apply);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.acceptFullResyncCalls, 1);
+      expect(enabled('Reset sync state and retry', FilledButton), isFalse);
+      expect(enabled('Keep local data', TextButton), isFalse);
+      expect(enabled('Sync Now', FilledButton), isFalse);
+      notifier.acceptFullResyncGate!.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 5));
+      expect(enabled('Reset sync state and retry', FilledButton), isTrue);
+      expect(enabled('Sync Now', FilledButton), isTrue);
+      expect(notifier.dismissFullResyncCalls, 0);
+      expect(notifier.triggerSyncCalls, 0);
+    },
+  );
 }

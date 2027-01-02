@@ -2766,9 +2766,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         credentials,
         dao: _syncMetaDao,
       ).load();
-      if (webDavState.vaultId == null && webDavState.base.isNotEmpty) {
-        // Stessa guardia del runner: base senza identità libreria
-        // non si adotta in silenzio nemmeno in anteprima.
+      if (webDavState.hasPartialHistory) {
+        // Stessa guardia del runner: storia parziale (vault/hash
+        // mancanti) non si adotta in silenzio nemmeno in anteprima
+        // (vaultMismatch resterebbe false e il primo giro
+        // adotterebbe la libreria remota).
         throw const WebDavConnectException(
           WebDavConnectError.localStateInconsistent,
         );
@@ -2935,6 +2937,53 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
+  /// Stato locale bloccato (corrotto/futuro/parziale) di una delle
+  /// identità candidate, controllato PRIMA di qualsiasi probe: le
+  /// credenziali non devono partire e un errore di rete/auth non
+  /// deve mascherare il blocco locale né sottrarre il dialog di
+  /// recupero. L'identità risolta è sempre una delle candidate
+  /// ([webDavUrlCandidates] + cartella derivata come in risoluzione),
+  /// ma quale verrà scelta lo decide solo il probe: fail-closed, un
+  /// candidato bloccato ferma tutto e il recupero azzera solo il suo
+  /// stato. Uno stato sano di un altro candidato non blocca nulla.
+  Future<({StoredWebDavCredentials credentials, WebDavConnectError error})?>
+  _blockedWebDavCandidateState({
+    required String url,
+    required String username,
+    required String folder,
+  }) async {
+    for (final candidate in webDavUrlCandidates(
+      url,
+      username,
+      folder: folder,
+    )) {
+      final credentials = StoredWebDavCredentials(
+        url: candidate,
+        username: username.trim(),
+        appPassword: '',
+        folder: webDavFolderForCandidateUrl(candidate),
+      ).normalized();
+      try {
+        final webDavState = await WebDavStateStore.forCredentials(
+          credentials,
+          dao: _syncMetaDao,
+        ).load();
+        if (webDavState.hasPartialHistory) {
+          return (
+            credentials: credentials,
+            error: WebDavConnectError.localStateInconsistent,
+          );
+        }
+      } on FormatException {
+        return (
+          credentials: credentials,
+          error: WebDavConnectError.localStateUnreadable,
+        );
+      }
+    }
+    return null;
+  }
+
   /// Anteprima di collegamento in sola lettura: discovery Nextcloud/
   /// generica, capacità, quota, conteggi, mismatch. Non tocca dati
   /// locali né remoti e non salva credenziali. Lancia [WebDavException]
@@ -2952,6 +3001,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       password: password,
       folder: folder,
     );
+    // Stato locale delle identità candidate prima del probe: zero
+    // richieste (e nessun prompt LAN) se è bloccato.
+    final blocked = await _blockedWebDavCandidateState(
+      url: url,
+      username: username,
+      folder: folder,
+    );
+    if (blocked != null) throw WebDavConnectException(blocked.error);
     // Anteprima interattiva come il collegamento: gate LAN prima di
     // qualsiasi probe, stesso errore tipizzato di connectWebDav.
     if (!await _localNetworkGate(interactive: true, url: url)) {
@@ -3016,6 +3073,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       lastSyncMessageReason: () => null,
     );
     var destructiveStarted = false;
+    // Identità a cui appartiene un eventuale blocco di recupero:
+    // se la vecchia sessione resta attiva e il blocco è di un'altra
+    // identità, l'errore non deve offrire il reset sulla base attiva.
+    String? recoveryErrorIdentity;
     try {
       _validateWebDavConnectInput(
         url: url,
@@ -3023,6 +3084,37 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         password: password,
         folder: folder,
       );
+      // Stato locale delle identità candidate PRIMA di gate LAN e
+      // probe: credenziali mai inviate verso un collegamento che lo
+      // stato locale bloccherebbe, e il dialog di recupero non viene
+      // mascherato da un errore di rete/auth. Con conferma si azzera
+      // solo lo stato del candidato bloccato e si prosegue; senza
+      // callback resta l'errore tipizzato, mai un reset automatico.
+      final blockedCandidate = await _blockedWebDavCandidateState(
+        url: url,
+        username: username,
+        folder: folder,
+      );
+      if (blockedCandidate != null) {
+        recoveryErrorIdentity = _webDavIdentity(blockedCandidate.credentials);
+        if (confirmStateRecovery == null) {
+          throw WebDavConnectException(blockedCandidate.error);
+        }
+        if (!_isCurrentSession(generation)) return false;
+        if (!await confirmStateRecovery(blockedCandidate.error)) {
+          _abortWebDavConnect(generation, wasAuthenticated);
+          return false;
+        }
+        if (!_isCurrentSession(generation)) return false;
+        await _withSessionWriteLock(() async {
+          if (!_isCurrentSession(generation)) return;
+          await WebDavStateStore.forCredentials(
+            blockedCandidate.credentials,
+            dao: _syncMetaDao,
+          ).reset();
+        });
+        if (!_isCurrentSession(generation)) return false;
+      }
       // Come il login backend: server WebDAV in LAN su Android 17
       // richiede il permesso di rete locale, chiesto ora che
       // l'utente sta collegando esplicitamente.
@@ -3047,6 +3139,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         folder: target.folder,
       ).normalized();
       _validateWebDavTarget(target, credentials);
+      recoveryErrorIdentity = _webDavIdentity(credentials);
       late WebDavConnectPreview preview;
       try {
         preview = await _buildWebDavPreview(target, credentials);
@@ -3224,7 +3317,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           isOnline: destructiveStarted ? true : state.isOnline,
           webdavErrorKind: () => e is WebDavException ? e.kind : null,
           webdavConnectError: () =>
-              e is WebDavConnectException ? e.error : null,
+              e is WebDavConnectException &&
+                  !(e.error.requiresStateRecovery &&
+                      wasAuthenticated &&
+                      !destructiveStarted &&
+                      recoveryErrorIdentity != _activeWebDavIdentity)
+              ? e.error
+              : null,
           lastError: () => null,
           lastSyncMessage: () => null,
           lastSyncMessageKind: () => SyncMessageKind.error,
@@ -3370,7 +3469,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   ///
   /// Da chiamare solo dopo conferma esplicita dell'utente (dialog
   /// UI): qui non si chiede nulla e senza connessione WebDAV attiva,
-  /// con un giro in volo o in transizione non si tocca nulla.
+  /// con un giro in volo o in transizione non si tocca nulla. Anche
+  /// l'errore corrente viene riverificato (qui e dentro il lock):
+  /// se il blocco si è risolto mentre il dialog era aperto, la base
+  /// sana non viene azzerata.
   /// Ritorna l'esito del giro di ripartenza; un fallimento del reset
   /// è un esito false con messaggio tipizzato, mai un'eccezione.
   Future<bool> resetWebDavSyncStateForRecovery() async {
@@ -3378,6 +3480,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (!mounted ||
         !state.isWebDav ||
         !state.isAuthenticated ||
+        !(state.webdavConnectError?.requiresStateRecovery ?? false) ||
         _inTransition ||
         state.isSyncing ||
         _roundsInFlight > 0) {
@@ -3399,7 +3502,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // con l'azzeramento. Riverifica identità dentro il lock.
       await _withSessionWriteLock(() async {
         if (!_isCurrentSession(generation) ||
-            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+            _activeWebDavIdentity != _webDavIdentity(credentials) ||
+            !(state.webdavConnectError?.requiresStateRecovery ?? false)) {
           return;
         }
         await WebDavStateStore.forCredentials(
