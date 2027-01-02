@@ -35,7 +35,12 @@
 ///   trattato come debole: non è RFC, ma rafforzarlo sarebbe peggio
 ///   che perdere una precondizione su un opaco patologico che inizia
 ///   per `w/`;
-/// - assente/vuoto/solo spazi -> null.
+/// - assente/vuoto/solo spazi -> null;
+/// - oltre [kWebDavETagMaxLength] caratteri (grezzo o forma
+///   canonica) o con caratteri di controllo interni -> null:
+///   tetto di ingestione, mai troncamento (un ETag enorme o con
+///   controlli è input ostile/corrotto, non un fingerprint da
+///   persistere; null = assente, confronti conservativi).
 ///
 /// Sicurezza — cosa NON viene normalizzato: un valore che non è né
 /// forma virgolettata valida né opaco nudo valido (spazi interni,
@@ -48,6 +53,10 @@
 /// mai inviato in una precondizione. Le virgolette singole non sono
 /// delimitatori: `'abc'` è un opaco nudo diverso da `abc`.
 library;
+
+/// Tetto di ingestione ETag: oltre, il valore diventa null ovunque
+/// (entry PROPFIND, header, stato legacy da JSON), mai troncato.
+const int kWebDavETagMaxLength = 512;
 
 /// Vero se ogni carattere è `etagc` RFC 7232. L'opaco vuoto è valido
 /// solo in forma virgolettata (`""`); nudo equivale ad assente.
@@ -86,6 +95,13 @@ String? normalizeETag(String? etag) {
   if (etag == null) return null;
   final raw = _trimAsciiWhitespace(etag);
   if (raw.isEmpty) return null;
+  // Tetto di ingestione: enorme o con controlli interni (il trim ha
+  // già rimosso SP/HTAB/CR/LF ai bordi) = assente, mai troncato né
+  // preservato grezzo da persistere/confrontare.
+  if (raw.length > kWebDavETagMaxLength ||
+      raw.codeUnits.any((u) => u < 0x20 || u == 0x7f)) {
+    return null;
+  }
 
   var weak = false;
   var value = raw;
@@ -109,7 +125,10 @@ String? normalizeETag(String? etag) {
     if (!_isOpaqueTag(value)) return raw;
     opaque = value;
   }
-  return weak ? 'W/"$opaque"' : '"$opaque"';
+  final canonical = weak ? 'W/"$opaque"' : '"$opaque"';
+  // Anche la forma canonica resta entro tetto (opaco nudo da 511-512
+  // caratteri: le virgolette lo porterebbero oltre).
+  return canonical.length > kWebDavETagMaxLength ? null : canonical;
 }
 
 /// ETag forte utilizzabile in `If-Match`/`If-None-Match`: forma

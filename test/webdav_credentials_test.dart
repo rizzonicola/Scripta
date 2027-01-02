@@ -524,6 +524,9 @@ void main() {
     expect(StoredWebDavCredentials.isValidFolderName('\u2066Scripta'), isFalse);
     expect(StoredWebDavCredentials.isValidFolderName(' Scripta'), isFalse);
     expect(StoredWebDavCredentials.isValidFolderName('Le mie note'), isTrue);
+    // Tetto 255 byte UTF-8 (stessa regola del client): 85×€ = 255 ok.
+    expect(StoredWebDavCredentials.isValidFolderName('€' * 85), isTrue);
+    expect(StoredWebDavCredentials.isValidFolderName('€' * 86), isFalse);
     for (final folder in [
       '..',
       '.',

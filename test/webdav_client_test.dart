@@ -669,6 +669,157 @@ void main() {
       expect(entries.single.isCollection, isTrue);
       expect(entries.single.segments, ['notes']);
     });
+
+    test(
+      'pre-scan sopra 512KiB: tetti elementi/profondità/attributi/testo',
+      () async {
+        // Padding innocuo oltre soglia: il costrutto ostile sta prima,
+        // così l'abort è quello del tetto mirato, non del padding.
+        final pad = '<pad/>' * 100000;
+        String big(String hostile) => multistatus('$hostile$pad');
+        final deep = '${'<x>' * 65}${'</x>' * 65}';
+        final manyAttrs =
+            '<x ${List.generate(65, (i) => 'a$i="v"').join(' ')}/>';
+        final attrsTotal = List.generate(
+          1600,
+          (_) => '<x ${List.generate(64, (i) => 'a$i="v"').join(' ')}/>',
+        ).join();
+        for (final body in [
+          big(deep),
+          big(manyAttrs),
+          attrsTotal.length > 512 * 1024
+              ? multistatus(attrsTotal)
+              : big(attrsTotal),
+          big('<x>${'t' * (64 * 1024 + 1)}</x>'),
+          big('<x><![CDATA[${'t' * (64 * 1024 + 1)}]]></x>'),
+          big('<!--${'t' * (64 * 1024 + 1)}-->'),
+          big('<?pi ${'t' * (64 * 1024 + 1)}?>'),
+          multistatus('<x/>' * 700001),
+        ]) {
+          expect(body.length, greaterThan(512 * 1024));
+          await expectLater(
+            propfindWithBody(body),
+            throwsA(
+              isA<WebDavException>().having(
+                (e) => e.kind,
+                'kind',
+                WebDavErrorKind.invalidResponse,
+              ),
+            ),
+          );
+        }
+      },
+    );
+
+    test('pre-scan sopra 512KiB: fixture grandi Nextcloud/WsgiDAV invariate', () async {
+      String entries({
+        required bool quotedETag,
+        required String extraProp,
+      }) => List.generate(3000, (i) {
+        final etag = quotedETag ? '"etag-$i"' : 'etag-$i';
+        return '<d:response>'
+            '<d:href>/remote.php/dav/files/user/Scripta/notes/n$i.md</d:href>'
+            '<d:propstat><d:prop><d:resourcetype/>'
+            '<d:getetag>$etag</d:getetag>'
+            '<d:getcontentlength>$i</d:getcontentlength>'
+            '<d:getcontenttype>text/markdown</d:getcontenttype>'
+            '$extraProp'
+            '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>'
+            '</d:response>';
+      }).join();
+      // Stile Nextcloud/sabre: namespace extra sulla radice, ETag
+      // virgolettati, proprietà oc: sconosciute ignorate.
+      final nextcloud =
+          '<?xml version="1.0" encoding="utf-8"?>'
+          '<d:multistatus xmlns:d="DAV:" '
+          'xmlns:oc="http://owncloud.org/ns" '
+          'xmlns:nc="http://nextcloud.org/ns">'
+          '${entries(quotedETag: true, extraProp: '<oc:fileid>123</oc:fileid>')}'
+          '</d:multistatus>';
+      // Stile WsgiDAV: getetag senza virgolette.
+      final wsgidav = multistatus(entries(quotedETag: false, extraProp: ''));
+      for (final body in [nextcloud, wsgidav]) {
+        expect(body.length, greaterThan(512 * 1024));
+        final parsed = await propfindWithBody(body);
+        expect(parsed, hasLength(3000));
+        expect(parsed.first.etag, '"etag-0"');
+        expect(parsed.first.contentType, 'text/markdown');
+        expect(parsed.last.segments, ['notes', 'n2999.md']);
+        expect(parsed.last.size, 2999);
+      }
+    });
+
+    test(
+      'ETag/contentType enormi o con controlli: null, mai troncati',
+      () async {
+        String resp(String etag, String contentType) =>
+            '<d:response>'
+            '<d:href>/remote.php/dav/files/user/Scripta/notes/ok.md</d:href>'
+            '<d:propstat><d:prop><d:resourcetype/>'
+            '<d:getetag>$etag</d:getetag>'
+            '<d:getcontenttype>$contentType</d:getcontenttype>'
+            '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>'
+            '</d:response>';
+        final huge = await propfindWithBody(
+          multistatus(resp('"${'e' * 600}"', 'text/${'x' * 300}')),
+        );
+        expect(huge.single.etag, isNull);
+        expect(huge.single.hasStrongETag, isFalse);
+        expect(huge.single.contentType, isNull);
+        final controls = await propfindWithBody(
+          multistatus(resp('"e&#1;x"', 'text/plain&#1;x')),
+        );
+        expect(controls.single.etag, isNull);
+        expect(controls.single.contentType, isNull);
+        final ok = await propfindWithBody(
+          multistatus(resp('"e1"', 'text/markdown; charset=utf-8')),
+        );
+        expect(ok.single.etag, '"e1"');
+        expect(ok.single.contentType, 'text/markdown; charset=utf-8');
+      },
+    );
+
+    test('header ETag enorme: null in download', () async {
+      final server = seeded();
+      server.intercept = (request) => request.method == 'GET'
+          ? http.Response('ciao', 200, headers: {'etag': '"${'e' * 600}"'})
+          : null;
+      final download = await clientFor(server)
+          .getBytes(const ['notes', 'ok.md'], maxBytes: 1024);
+      expect(download.etag, isNull);
+    });
+
+    test('cartella tetto 255 byte UTF-8, username colon/bidi rifiutati', () {
+      expect(isValidWebDavFolderName('€' * 85), isTrue); // 255 byte
+      expect(isValidWebDavFolderName('€' * 86), isFalse); // 258 byte
+      expect(isValidWebDavFolderName('x' * 100), isTrue);
+      for (final user in [
+        'user:name',
+        'us\u202eer',
+        'us\u2066er',
+        'us\u200ber',
+        'us\u200fer',
+        'us\ufeffer',
+      ]) {
+        expect(
+          () => discoverNextcloudWebDavUrl('https://cloud.example.com', user),
+          throwsA(isA<WebDavException>()),
+          reason: user,
+        );
+        expect(
+          () => clientFor(seeded(), username: user),
+          throwsA(isA<WebDavException>()),
+          reason: user,
+        );
+      }
+      expect(
+        discoverNextcloudWebDavUrl(
+          'https://cloud.example.com',
+          'mario@example.com',
+        ),
+        contains('mario%40example.com'),
+      );
+    });
   });
 
   group('review P1/P2', () {

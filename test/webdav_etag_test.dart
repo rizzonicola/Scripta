@@ -122,6 +122,33 @@ void main() {
       // Oltre tetto resta confrontabile come fingerprint.
       expect(normalizeETag('x' * 300), '"${'x' * 300}"');
     });
+
+    test('tetto ingestione 512/controlli: null, mai troncato', () {
+      // Confine: forma canonica esattamente 512 ammessa, oltre null.
+      expect(normalizeETag('"${'x' * 510}"'), '"${'x' * 510}"');
+      expect(normalizeETag('x' * 510), '"${'x' * 510}"');
+      expect(normalizeETag('"${'x' * 511}"'), isNull);
+      expect(normalizeETag('x' * 511), isNull);
+      expect(normalizeETag('W/"${'x' * 508}"'), 'W/"${'x' * 508}"');
+      expect(normalizeETag('W/"${'x' * 509}"'), isNull);
+      expect(normalizeETag('x' * 600), isNull);
+      // Controlli interni: null anche se corti/malformati.
+      for (final bad in ['"e\x01x"', 'e\x7fx', '"con\tcontrollo"', 'e\x00']) {
+        expect(normalizeETag(bad), isNull, reason: bad.codeUnits.toString());
+        expect(strongETagOrNull(bad), isNull);
+      }
+      // hasStrongEtag allineato: enorme/controlli mai forte.
+      expect(WebDavRemoteFileState(etag: 'x' * 600).hasStrongEtag, isFalse);
+      expect(
+        const WebDavRemoteFileState(etag: '"e\x01x"').hasStrongEtag,
+        isFalse,
+      );
+      // Legacy da JSON: enorme azzerato, e mai ripersistito.
+      expect(WebDavRemoteFileState.fromJson({'e': 'x' * 600})!.etag, isNull);
+      expect(WebDavRemoteFileState.fromJson({'e': '"e\x01x"'})!.etag, isNull);
+      expect(WebDavRemoteFileState(etag: 'x' * 600).toJson(), isEmpty);
+      expect(const WebDavRemoteFileState(etag: '"e\x01x"').toJson(), isEmpty);
+    });
   });
 
   group('fingerprint e stato base', () {

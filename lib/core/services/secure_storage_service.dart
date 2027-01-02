@@ -112,13 +112,15 @@ class StoredWebDavCredentials {
   /// Cartella valida: stessa regola di `isValidWebDavFolderName` del
   /// client WebDAV, duplicata qui per non importare il layer feature in
   /// core — le due devono restare allineate: nome singolo non vuoto, max
-  /// 100 caratteri, niente `.`/`..`, spazi ai bordi, punto finale (Windows
+  /// 100 caratteri e 255 byte UTF-8, niente `.`/`..`, spazi ai bordi,
+  /// punto finale (Windows
   /// lo rimuove in silenzio), slash, backslash, caratteri di controllo o
   /// controlli bidi/invisibili (spoofing visivo del nome). Un bundle con
   /// cartella non valida è corrotto e non viene mai usato.
   static bool isValidFolderName(String name) =>
       name.isNotEmpty &&
       name.length <= 100 &&
+      utf8.encode(name).length <= 255 &&
       name != '.' &&
       name != '..' &&
       name.trim() == name &&

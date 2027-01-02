@@ -2556,7 +2556,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       u != '..' &&
       !u.contains('/') &&
       !u.contains(r'\') &&
-      u.runes.every((r) => r >= 0x20 && r != 0x7f);
+      // Colon (separatore Basic) e bidi/invisibili: stessa regola
+      // del client, rifiutati prima di dialog/probe.
+      !hasForbiddenWebDavUsernameRunes(u);
 
   /// Validazione dell'input PRIMA di qualsiasi probe di rete: URL,
   /// username, password, cartella richiesta e — per un path DAV

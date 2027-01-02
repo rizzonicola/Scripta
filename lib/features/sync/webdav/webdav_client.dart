@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
+import 'package:xml/xml_events.dart';
 
 import '../../../core/utils/http_guard.dart';
 import '../../../core/utils/server_url.dart';
@@ -33,6 +34,21 @@ export 'webdav_etag.dart' show normalizeETag, sameETag, strongETagOrNull;
 /// - errori senza credenziali né URL completi.
 const int kWebDavPropfindMaxBytes = 16 * 1024 * 1024;
 const int kWebDavMaxEntries = 50000;
+
+/// Sopra questa soglia il corpo 207 passa da un pre-scan a eventi
+/// (package:xml/xml_events) prima del DOM: un corpo piccolo resta sul
+/// percorso DOM invariato, uno grande ostile viene abortito sui tetti
+/// strutturali senza costruire l'albero.
+const int kWebDavXmlPreScanThresholdBytes = 512 * 1024;
+const int kWebDavXmlMaxStartElements = 700000;
+const int kWebDavXmlMaxDepth = 64;
+const int kWebDavXmlMaxAttributesPerElement = 64;
+const int kWebDavXmlMaxAttributesTotal = 100000;
+const int kWebDavXmlMaxTextNodeLength = 64 * 1024;
+
+/// Tetto ingestione `getcontenttype`: oltre o con controlli = null,
+/// mai troncato.
+const int kWebDavContentTypeMaxLength = 256;
 const Duration kWebDavDefaultTimeout = Duration(seconds: 30);
 
 /// Normalizza una app password incollata con spazi di raggruppamento
@@ -47,10 +63,14 @@ String normalizeWebDavAppPassword(String raw) {
   return trimmed;
 }
 
-/// Valida un nome cartella singolo (default `Scripta`, §4/§9).
+/// Valida un nome cartella singolo (default `Scripta`, §4/§9):
+/// max 100 caratteri e max 255 byte UTF-8 (limite componente
+/// filesystem/server: 100 caratteri multibyte possono superarlo).
+/// Stessa regola duplicata in core (`StoredWebDavCredentials`).
 bool isValidWebDavFolderName(String name) =>
     name.isNotEmpty &&
     name.length <= 100 &&
+    utf8.encode(name).length <= 255 &&
     name != '.' &&
     name != '..' &&
     name.trim() == name &&
@@ -66,6 +86,24 @@ bool isValidWebDavFolderName(String name) =>
           r != 0x200e &&
           r != 0x200f &&
           r != 0xfeff,
+    );
+
+/// Username con caratteri mai ammessi: `:` (separatore Basic auth
+/// RFC 7617: uno username con colon renderebbe le credenziali
+/// ambigue sul filo), controlli, bidi/invisibili (spoofing visivo
+/// dell'identità mostrata/confrontata). Le altre regole (slash,
+/// `.`/`..`) restano ai singoli call site come prima.
+bool hasForbiddenWebDavUsernameRunes(String username) =>
+    username.contains(':') ||
+    username.runes.any(
+      (r) =>
+          r < 0x20 ||
+          r == 0x7f ||
+          (r >= 0x202a && r <= 0x202e) ||
+          (r >= 0x2066 && r <= 0x2069) ||
+          (r >= 0x200b && r <= 0x200f) ||
+          r == 0x2060 ||
+          r == 0xfeff,
     );
 
 /// Discovery percorso Nextcloud/ownCloud da URL base (funzione pura, §9):
@@ -86,7 +124,7 @@ String discoverNextcloudWebDavUrl(
       user == '..' ||
       user.contains('/') ||
       user.contains(r'\') ||
-      user.runes.any((r) => r < 0x20 || r == 0x7f)) {
+      hasForbiddenWebDavUsernameRunes(user)) {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
   if (!isValidWebDavFolderName(folder)) {
@@ -252,7 +290,7 @@ class WebDavClient {
        _client = httpClient ?? http.Client(),
        _ownsClient = httpClient == null {
     if (_username.isEmpty ||
-        _username.runes.any((r) => r < 0x20 || r == 0x7f) ||
+        hasForbiddenWebDavUsernameRunes(_username) ||
         _password.isEmpty ||
         _password.runes.any((r) => r < 0x20 || r == 0x7f)) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
@@ -579,6 +617,13 @@ class WebDavClient {
     // parser; package:xml non risolve entità esterne, ma un DOCTYPE in
     // un 207 è comunque fuori contratto.
     _rejectDoctypeInProlog(text);
+    // Corpo grande: pre-scan strutturale a eventi prima del DOM, così
+    // un 207 ostile (milioni di elementi/attributi, nesting profondo,
+    // nodi testo enormi) abortisce sui tetti senza costruire l'albero.
+    // Sotto soglia il percorso DOM è invariato.
+    if (bodyBytes.length > kWebDavXmlPreScanThresholdBytes) {
+      _preScanMultiStatus(text);
+    }
     final XmlDocument document;
     try {
       document = XmlDocument.parse(text);
@@ -664,6 +709,69 @@ class WebDavClient {
     }
   }
 
+  /// Pre-scan a eventi di un 207 grande: tetti strutturali con abort
+  /// rapido ([WebDavErrorKind.invalidResponse]) appena uno è superato,
+  /// senza costruire il DOM. Conta anche commenti/PI/dichiarazione
+  /// (attributi e lunghezza) e rifiuta DOCTYPE ovunque compaia: non
+  /// sono un canale per aggirare i tetti. I documenti accettati
+  /// proseguono sul DOM invariato. Errori di parsing XML nel
+  /// pre-scan = stessa invalidResponse del DOM.
+  static void _preScanMultiStatus(String text) {
+    const invalid = WebDavException(WebDavErrorKind.invalidResponse);
+    var startElements = 0;
+    var attributesTotal = 0;
+    var depth = 0;
+    void countAttributes(int count) {
+      if (count > kWebDavXmlMaxAttributesPerElement) throw invalid;
+      attributesTotal += count;
+      if (attributesTotal > kWebDavXmlMaxAttributesTotal) throw invalid;
+    }
+
+    void checkNodeLength(int length) {
+      if (length > kWebDavXmlMaxTextNodeLength) throw invalid;
+    }
+
+    try {
+      for (final event in parseEvents(text)) {
+        switch (event) {
+          case XmlStartElementEvent():
+            startElements++;
+            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            if (depth + 1 > kWebDavXmlMaxDepth) throw invalid;
+            countAttributes(event.attributes.length);
+            if (!event.isSelfClosing) depth++;
+          case XmlEndElementEvent():
+            if (depth > 0) depth--;
+          case XmlTextEvent():
+            checkNodeLength(event.value.length);
+          case XmlCDATAEvent():
+            checkNodeLength(event.value.length);
+          case XmlCommentEvent():
+            // Conteggio nel budget elementi: milioni di commenti
+            // piccoli gonfierebbero il DOM come gli elementi.
+            startElements++;
+            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            checkNodeLength(event.value.length);
+          case XmlProcessingEvent():
+            startElements++;
+            if (startElements > kWebDavXmlMaxStartElements) throw invalid;
+            checkNodeLength(event.target.length + event.value.length);
+          case XmlDeclarationEvent():
+            countAttributes(event.attributes.length);
+          case XmlDoctypeEvent():
+            throw invalid;
+          default:
+            // Eventi futuri/ignoti: nessun tetto noto, il DOM decide.
+            break;
+        }
+      }
+    } on WebDavException {
+      rethrow;
+    } on XmlException {
+      throw invalid;
+    }
+  }
+
   WebDavEntry? _parseResponse(
     XmlElement response,
     List<String> requestedSegments,
@@ -713,7 +821,14 @@ class WebDavClient {
         case 'getcontentlength':
           size = _nonNegativeInt(value);
         case 'getcontenttype':
-          contentType = value.isEmpty ? null : value;
+          // Tetto ingestione: enorme o con controlli = null, mai
+          // troncato (un content-type ostile non si persiste/usa).
+          contentType =
+              value.isEmpty ||
+                  value.length > kWebDavContentTypeMaxLength ||
+                  value.codeUnits.any((u) => u < 0x20 || u == 0x7f)
+              ? null
+              : value;
         case 'getlastmodified':
           lastModified = _parseHttpDate(value);
         case 'quota-used-bytes':
