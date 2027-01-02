@@ -110,6 +110,20 @@ void main() {
             'updated_at INTEGER NOT NULL, deleted_at INTEGER, '
             'dirty INTEGER NOT NULL DEFAULT 1)',
           );
+          // Un DB v3 reale aveva anche `notes` (senza le colonne impronta
+          // v6): senza, la catena di upgrade v3->...->v6 fallisce sul
+          // blocco v6 che altera `notes`, pur essendo il fixture a essere
+          // incompleto, non la migrazione.
+          await db.execute(
+            'CREATE TABLE notes (id TEXT PRIMARY KEY, '
+            "title TEXT NOT NULL DEFAULT '', "
+            "content TEXT NOT NULL DEFAULT '', folder_id TEXT, "
+            'is_favorite INTEGER NOT NULL DEFAULT 0, '
+            'is_pinned INTEGER NOT NULL DEFAULT 0, '
+            'order_index INTEGER NOT NULL DEFAULT 0, '
+            'created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, '
+            'deleted_at INTEGER, dirty INTEGER NOT NULL DEFAULT 1)',
+          );
         },
       ),
     );
