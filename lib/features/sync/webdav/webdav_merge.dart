@@ -64,6 +64,16 @@
 ///    [WebDavMergePlan.purgeLocalTombstonesAfterSuccess]) valgono solo dopo
 ///    upload+manifest riusciti, e solo per righe ancora identiche a quelle
 ///    pianificate (guardia esistente "markSynced solo su righe identiche").
+/// 8. **Snapshot locale non atomico.** L'input locale può mescolare
+///    metadati e contenuto di istanti diversi (query separate, modifica
+///    utente in mezzo) e [WebDavLocalNote.contentHash] può essere
+///    un'impronta salvata ben formata ma stantia: il planner la tratta
+///    come verità e non può accorgersene. L'integratore deve verificare
+///    il contenuto vero contro l'hash prima di upload/apply/markClean,
+///    saltare o abortire ripianificabile (412) le note cambiate e
+///    riparare l'impronta in modo protetto col contenuto corrente, così
+///    il giro dopo ripianifica sul vero e converge senza aspettare
+///    verifiche periodiche.
 ///
 /// Complessità: O(n) con mappe per l'intero merge; l'unico costo
 /// super-lineare è l'ordinamento finale delle liste di output (determinismo:

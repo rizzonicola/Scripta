@@ -169,9 +169,11 @@ typedef _NoteDownloadOutcome = ({
 /// con byte non suoi (upload pianificato su contenuto cambiato =
 /// giro abortito ripianificabile, mai byte sbagliati sul server).
 ///
-/// Fallback per-giro ([metaPath] false, errore della query
-/// metadati): percorso storico intero, righe complete in [fullNotes]
-/// e contenuti tutti in cache.
+/// Fallback per-giro ([metaPath] false, errore Exception/Error
+/// della query metadati o dei contenuti fallback per-nota):
+/// percorso storico intero, righe complete in [fullNotes] e
+/// contenuti tutti in cache. Snapshot non atomico dichiarato in
+/// `_loadLocal`, con le reti a valle che lo rendono innocuo.
 class _LocalSnapshot {
   _LocalSnapshot({
     required this.folders,
@@ -1404,9 +1406,26 @@ class WebDavSyncRunner {
   /// intervenuta non viene coperta). Il contenuto resta in cache
   /// per il giro, verificato per costruzione.
   ///
-  /// Fallback per-giro: errore della query metadati = percorso
-  /// storico intero (righe complete, hash ricalcolati, stale-check
-  /// sul contenuto), mai un giro a metà tra i due percorsi.
+  /// Fallback per-giro: errore (Exception o Error, es. cast di una
+  /// riga malformata) della query metadati o del caricamento
+  /// contenuti del fallback per-nota = percorso storico intero
+  /// (righe complete, hash ricalcolati, stale-check sul contenuto),
+  /// mai un giro a metà tra i due percorsi. Il catch è scoped a
+  /// quelle due sole query: se anche il percorso storico fallisce,
+  /// il suo errore si propaga, mai mascherato.
+  ///
+  /// Snapshot NON atomico, dichiarato: cartelle/allegati/metadati
+  /// note/contenuti fallback sono query separate e una modifica
+  /// utente può cadere tra l'una e l'altra (metadati vecchi con
+  /// contenuto nuovo o viceversa). Renderlo atomico richiederebbe
+  /// una query DAO transazionale unica, sproporzionata qui; le
+  /// reti a valle rendono la finestra innocua: il preload verifica
+  /// il contenuto contro l'impronta snapshot (mismatch = nota
+  /// cambiata, upload pianificato aborta 412, impronta riparata
+  /// protetta), l'apply rilegge le righe correnti in transazione
+  /// e salta le stale, il markClean confronta la riga intera ed
+  /// esclude le cambiate. Esito peggiore: 412/skip e convergenza
+  /// al giro dopo, mai sovrascrittura di una modifica utente.
   Future<_LocalSnapshot> _loadLocal(WebDavSyncState state) async {
     final folders = await _foldersDao.getAllIncludingDeleted();
     final attachments = await _attachmentsDao.getAllIncludingDeleted();
@@ -1417,7 +1436,10 @@ class WebDavSyncRunner {
     final List<NoteMetaRow> meta;
     try {
       meta = await _notesDao.getAllMetaIncludingDeleted();
-    } on Exception {
+    } catch (_) {
+      // Exception o Error della sola query metadati: percorso
+      // storico. Se fallisce anche quello, il suo errore si
+      // propaga (vedi doc sopra), niente mascheramento oltre.
       return _loadLocalFull(
         folders: folders,
         attachments: attachments,
@@ -1441,7 +1463,21 @@ class WebDavSyncRunner {
       }
     }
     if (missingIds.isNotEmpty) {
-      final contents = await _notesDao.getContentsByIds(missingIds);
+      final Map<String, String> contents;
+      try {
+        contents = await _notesDao.getContentsByIds(missingIds);
+      } catch (_) {
+        // Come la query metadati: Exception o Error di questa sola
+        // query ricade sul percorso storico intero, mai un giro a
+        // metà; un fallimento anche lì si propaga.
+        return _loadLocalFull(
+          folders: folders,
+          attachments: attachments,
+          blobPresent: blobPresent,
+          dirtyFolderIds: dirtyFolderIds,
+          dirtyAttachmentIds: dirtyAttachmentIds,
+        );
+      }
       final repairs = <({String id, String content})>[];
       for (final row in meta) {
         if (row.fingerprint != null) continue;
@@ -1466,8 +1502,10 @@ class WebDavSyncRunner {
                   repair.id,
                   repair.content,
                 );
-              } on Exception {
-                // Best effort dichiarato sopra.
+              } catch (_) {
+                // Best effort dichiarato sopra (Exception o Error):
+                // l'impronta in memoria è corretta per questo giro,
+                // un DB davvero rotto fallisce visibile più avanti.
               }
             }(),
         ]);
@@ -1648,6 +1686,19 @@ class WebDavSyncRunner {
   /// caricare byte diversi da quelli pianificati o sovrascrivere la
   /// modifica utente. Apply/markClean di note cambiate si saltano
   /// nei rispettivi passi, senza abortire il resto del giro.
+  ///
+  /// Al mismatch l'impronta salvata si ripara PRIMA del 412,
+  /// protetta col contenuto corrente appena letto
+  /// (`WHERE content = ?` nel DAO): un'impronta ben formata ma
+  /// stantia (scrittura fuori dal DAO) altrimenti farebbe abortire
+  /// ogni giro allo stesso modo fino al verificatore periodico,
+  /// mentre così il retry ripianifica sull'impronta vera e
+  /// converge subito. Sicuro anche per una modifica utente vera
+  /// arrivata prima del preload: la riparazione scrive l'impronta
+  /// del suo contenuto (o non scrive nulla se il contenuto si è
+  /// mosso ancora tra lettura e riparazione), e la nota resta
+  /// marcata cambiata per questo giro, mai caricata/marcata
+  /// pulita con byte non pianificati.
   Future<void> _preloadPlannedNoteContents(
     WebDavMergePlan plan, {
     required _LocalSnapshot local,
@@ -1670,15 +1721,37 @@ class WebDavSyncRunner {
     ];
     if (wanted.isNotEmpty) {
       final contents = await _notesDao.getContentsByIds(wanted);
+      final repairs = <({String id, String content})>[];
       for (final id in wanted) {
         final content = contents[id];
-        if (content == null ||
-            computeNoteContentFingerprint(content) !=
-                local.noteFingerprints[id]) {
+        if (content == null) {
           local.changedNoteIds.add(id);
+        } else if (computeNoteContentFingerprint(content) !=
+            local.noteFingerprints[id]) {
+          local.changedNoteIds.add(id);
+          repairs.add((id: id, content: content));
         } else {
           local.contentCache[id] = content;
         }
+      }
+      // Riparazione protetta prima dell'eventuale 412 sotto (vedi
+      // doc): best effort a blocchi, un suo fallimento non cambia
+      // l'esito del giro (nota cambiata / 412 ripianificabile) e
+      // il prossimo giro riprova.
+      for (var i = 0; i < repairs.length; i += 32) {
+        await Future.wait([
+          for (final repair in repairs.skip(i).take(32))
+            () async {
+              try {
+                await _notesDao.repairFingerprintIfContentUnchanged(
+                  repair.id,
+                  repair.content,
+                );
+              } catch (_) {
+                // Best effort dichiarato sopra.
+              }
+            }(),
+        ]);
       }
     }
     for (final upload in plan.uploads) {

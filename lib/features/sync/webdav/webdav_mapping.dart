@@ -301,6 +301,11 @@ localMergeInput({
 /// [noteFingerprints]): senza, si lancia invece di inventare un hash
 /// (un hash del vuoto farebbe saltare/svuotare una nota vera). In
 /// dubbio il chiamante carica il contenuto e ricalcola, mai salta.
+/// Ben formata non vuol dire vera: un'impronta stantia passa di qui
+/// e il planner pianifica su di essa; è il runner a verificarla al
+/// caricamento pigro del contenuto e a ripararla protetta prima
+/// dell'eventuale 412, così il retry converge (contratto planner
+/// punto 8).
 ({
   List<WebDavLocalFolder> folders,
   List<WebDavLocalNote> notes,
