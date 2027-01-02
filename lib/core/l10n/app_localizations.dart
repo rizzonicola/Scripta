@@ -954,6 +954,18 @@ abstract class AppLocalizations {
   /// **'Wait finished: Turn off and allow public HTTP is now available.'**
   String get blockUnencryptedHttpDisableReadySemantics;
 
+  /// No description provided for @blockUnencryptedHttpDisablePersistFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this change, so the protection stays on. Try again.'**
+  String get blockUnencryptedHttpDisablePersistFailed;
+
+  /// No description provided for @blockUnencryptedHttpEnablePersistFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The protection is on for now, but this change could not be saved and may revert when the app restarts. Turn it off and on again to retry.'**
+  String get blockUnencryptedHttpEnablePersistFailed;
+
   /// No description provided for @httpBlockedBySettingHintTitle.
   ///
   /// In en, this message translates to:

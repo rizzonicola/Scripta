@@ -485,6 +485,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Wait finished: Turn off and allow public HTTP is now available.';
 
   @override
+  String get blockUnencryptedHttpDisablePersistFailed =>
+      'Could not save this change, so the protection stays on. Try again.';
+
+  @override
+  String get blockUnencryptedHttpEnablePersistFailed =>
+      'The protection is on for now, but this change could not be saved and may revert when the app restarts. Turn it off and on again to retry.';
+
+  @override
   String get httpBlockedBySettingHintTitle =>
       'Blocked: http:// to a server name or public address';
 

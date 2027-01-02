@@ -318,6 +318,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// con targetSdk 37 le connessioni verso la LAN restano in timeout.
   final LocalNetworkPermissionService _localNetworkPermission;
 
+  /// Scrittura della preferenza di restrizione http, iniettabile nei
+  /// test per simulare un fallimento di persistenza. Null =
+  /// SharedPreferences reale.
+  final Future<bool> Function(bool value)? _restrictHttpPreferenceWriter;
+
   /// Ultimo errore WebDAV tipizzato (in [SyncConfig], così la UI si
   /// ricostruisce e lo localizza): getter di compatibilità.
   WebDavErrorKind? get lastWebDavErrorKind => state.webdavErrorKind;
@@ -663,6 +668,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     this._webDavHttpClientFactory,
     LocalNetworkPermissionService? localNetworkPermission,
     this.loginBudget = _defaultLoginBudget,
+    this._restrictHttpPreferenceWriter,
   }) : _foldersDao = foldersDao ?? FoldersDao(),
        _notesDao = notesDao ?? NotesDao(),
        _attachmentsDao = attachmentsDao ?? AttachmentsDao(),
@@ -1124,6 +1130,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       bridge.canTransfer = null;
       bridge.transferBlockedOnlyByUnknownCaps = null;
       bridge.localNetworkGate = null;
+      bridge.allowHttpOutsideLocalAllowlist = null;
       bridge.onUploaded = null;
       bridge.onQuotaExceeded = null;
       bridge.isWebDavTransport = null;
@@ -2965,9 +2972,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     return WebDavConnectPreview(
       host: Uri.parse(target.url).host,
       folder: target.folder,
+      // Classificazione SEMPRE con opt-in ammesso: il flag descrive
+      // l'indirizzo (http non cifrato fuori allowlist locale), non
+      // la posizione corrente dello switch. Con la restrizione
+      // attiva un nome http darebbe false e la card connessa dopo
+      // un flip dello switch resterebbe senza avviso.
       isUnencryptedHttp: isUnencryptedHttpServerUrl(
         target.url,
-        allowHttpOutsideLocalAllowlist: !state.restrictHttpToLocalNetwork,
+        allowHttpOutsideLocalAllowlist: true,
       ),
       memoryOnlyCredentials: memoryOnly,
       localNoteCount: await _notesDao.countActive(),
@@ -3814,25 +3826,38 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// stato cambia subito (sincrono): è ciò che ferma anche un giro
   /// già in corso, via callback per-richiesta dei client.
   ///
-  /// Persistenza fallita (setBool false o eccezione): fail-closed.
-  /// Una disattivazione non persistita viene annullata in sessione
-  /// (lo switch controllato torna su, nessun opt-in che al riavvio
-  /// sparirebbe in silenzio); una riattivazione non persistita
-  /// resta attiva in sessione — mai riaprire il chiaro per un
-  /// errore di scrittura — anche se al riavvio varrebbe il valore
-  /// su disco.
-  Future<void> setRestrictHttpToLocalNetwork(bool value) async {
+  /// Persistenza fallita (setBool false o eccezione, dopo un
+  /// retry immediato — la scrittura è idempotente): fail-closed e
+  /// MAI silenziosa. Restituisce false così la UI mostra un errore
+  /// localizzato in entrambe le direzioni: una disattivazione non
+  /// persistita viene annullata in sessione (lo switch controllato
+  /// torna su, nessun opt-in che al riavvio sparirebbe in
+  /// silenzio); una riattivazione non persistita resta attiva in
+  /// sessione — mai riaprire il chiaro per un errore di scrittura —
+  /// ma l'utente sa che al riavvio potrebbe tornare il valore su
+  /// disco e può riprovare.
+  Future<bool> setRestrictHttpToLocalNetwork(bool value) async {
     // Anche durante l'init: stato subito (ferma le nuove richieste
     // via callback) e flag perché l'init non lo sovrascriva con la
     // pref letta prima del toggle.
     _restrictHttpToggled = true;
     state = state.copyWith(restrictHttpToLocalNetwork: value);
     var persisted = false;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      persisted = await prefs.setBool(_prefRestrictHttpToLocalNetwork, value);
-    } catch (_) {
-      persisted = false;
+    for (var attempt = 0; attempt < 2 && !persisted; attempt++) {
+      try {
+        final writer = _restrictHttpPreferenceWriter;
+        if (writer != null) {
+          persisted = await writer(value);
+        } else {
+          final prefs = await SharedPreferences.getInstance();
+          persisted = await prefs.setBool(
+            _prefRestrictHttpToLocalNetwork,
+            value,
+          );
+        }
+      } catch (_) {
+        persisted = false;
+      }
     }
     if (!persisted && !value && mounted && !state.restrictHttpToLocalNetwork) {
       state = state.copyWith(restrictHttpToLocalNetwork: true);
@@ -3843,7 +3868,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // configurata resta; a restrizione spenta deve comparire anche
     // se il flag era stato calcolato a restrizione attiva). Solo se
     // la connessione attiva è ancora quella letta dalle credenziali.
-    if (!mounted || !state.isWebDav || !state.isAuthenticated) return;
+    if (!mounted || !state.isWebDav || !state.isAuthenticated) {
+      return persisted;
+    }
     try {
       final credentials = await _secureStorage.getWebDavCredentials();
       if (!mounted ||
@@ -3851,7 +3878,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           !state.isWebDav ||
           !state.isAuthenticated ||
           Uri.tryParse(credentials.url)?.host != state.webdavHost) {
-        return;
+        return persisted;
       }
       state = state.copyWith(
         webdavIsUnencryptedHttp: isUnencryptedHttpServerUrl(
@@ -3863,6 +3890,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       // Avviso best-effort: un errore di lettura credenziali non
       // deve far fallire il toggle.
     }
+    return persisted;
   }
 
   /// Notifica una modifica locale di posizionamento (ordine cartelle, criteri

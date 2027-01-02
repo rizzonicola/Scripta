@@ -701,6 +701,7 @@ void main() {
     var failFirstSync503 = false;
     var flipRestrictionOnFirstSync = false;
     void Function()? onResolve;
+    Future<bool> Function(bool value)? restrictWriter;
     const channel = MethodChannel('io.github.scripta/local_network');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -784,6 +785,7 @@ void main() {
               ),
               webDavHttpClientFactory: () => webdavServer.client,
               retryWait: (_) async {},
+              restrictHttpPreferenceWriter: restrictWriter,
             ),
           ),
         ],
@@ -799,6 +801,7 @@ void main() {
       failFirstSync503 = false;
       flipRestrictionOnFirstSync = false;
       onResolve = null;
+      restrictWriter = null;
       messenger.setMockMethodCallHandler(channel, (_) async => true);
       AppDatabase.ensureFactoryInitialized();
       await AppDatabase.instance.close();
@@ -1154,6 +1157,53 @@ void main() {
       final container3 = makeContainer();
       await container3.read(syncProvider.notifier).initialized;
       expect(container3.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    });
+
+    test('persistenza switch fallita: retry, esito false in entrambe '
+        'le direzioni, mai annullamento silenzioso', () async {
+      SharedPreferences.setMockInitialValues({'scripta_sync_on_launch': false});
+      var attempts = 0;
+      restrictWriter = (value) async {
+        attempts++;
+        return attempts >= 2; // primo tentativo fallisce, retry ok
+      };
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(await notifier.setRestrictHttpToLocalNetwork(false), isTrue);
+      expect(attempts, 2);
+      expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+
+      // Disattivazione mai persistita: false e protezione di nuovo su.
+      restrictWriter = (_) async => false;
+      final container2 = makeContainer();
+      final notifier2 = container2.read(syncProvider.notifier);
+      await notifier2.initialized;
+      expect(await notifier2.setRestrictHttpToLocalNetwork(false), isFalse);
+      expect(container2.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+      // Riattivazione mai persistita: false ma attiva in sessione.
+      SharedPreferences.setMockInitialValues({
+        'scripta_sync_on_launch': false,
+        'scripta_restrict_http_to_local_network': false,
+      });
+      restrictWriter = (_) async => throw StateError('prefs giù');
+      final container3 = makeContainer();
+      final notifier3 = container3.read(syncProvider.notifier);
+      await notifier3.initialized;
+      expect(container3.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+      expect(await notifier3.setRestrictHttpToLocalNetwork(true), isFalse);
+      expect(container3.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    });
+
+    test('dispose notifier: callback opt-in bridge azzerata', () async {
+      SharedPreferences.setMockInitialValues({'scripta_sync_on_launch': false});
+      final container = makeContainer();
+      container.read(syncProvider.notifier);
+      final bridge = container.read(attachmentSyncBridgeProvider);
+      expect(bridge.allowHttpOutsideLocalAllowlist, isNotNull);
+      container.dispose();
+      expect(bridge.allowHttpOutsideLocalAllowlist, isNull);
     });
 
     test('WebDAV http pubblico con restrizione spenta: anteprima con '

@@ -487,6 +487,14 @@ class AppLocalizationsIt extends AppLocalizations {
       'Attesa terminata: Disattiva e permetti HTTP pubblico è ora disponibile.';
 
   @override
+  String get blockUnencryptedHttpDisablePersistFailed =>
+      'Impossibile salvare la modifica: la protezione resta attiva. Riprova.';
+
+  @override
+  String get blockUnencryptedHttpEnablePersistFailed =>
+      'La protezione è attiva per ora, ma la modifica non è stata salvata e potrebbe annullarsi al riavvio dell\'app. Disattivala e riattivala per riprovare.';
+
+  @override
   String get httpBlockedBySettingHintTitle =>
       'Bloccato: http:// verso un nome di server o un indirizzo pubblico';
 

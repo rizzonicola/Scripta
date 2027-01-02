@@ -144,6 +144,8 @@
   "@blockUnencryptedHttpDisableActionWait": {"placeholders": {"seconds": {"type": "int"}}},
   "blockUnencryptedHttpDisableWaitSemantics": "Disattiva e permetti HTTP pubblico. Attendi 5 secondi: leggi gli avvisi, poi conferma.",
   "blockUnencryptedHttpDisableReadySemantics": "Attesa terminata: Disattiva e permetti HTTP pubblico è ora disponibile.",
+  "blockUnencryptedHttpDisablePersistFailed": "Impossibile salvare la modifica: la protezione resta attiva. Riprova.",
+  "blockUnencryptedHttpEnablePersistFailed": "La protezione è attiva per ora, ma la modifica non è stata salvata e potrebbe annullarsi al riavvio dell'app. Disattivala e riattivala per riprovare.",
   "httpBlockedBySettingHintTitle": "Bloccato: http:// verso un nome di server o un indirizzo pubblico",
   "httpBlockedBySettingHintMessage": "L'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, quindi questo indirizzo verrà rifiutato. Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell'impostazione nella sezione Sicurezza qui sotto, solo se accetti che credenziali e note viaggino in chiaro su internet.",
   "httpAmbiguousFormTitle": "Questa forma di indirizzo è sempre rifiutata",

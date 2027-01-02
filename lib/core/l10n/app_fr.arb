@@ -144,6 +144,8 @@
   "@blockUnencryptedHttpDisableActionWait": {"placeholders": {"seconds": {"type": "int"}}},
   "blockUnencryptedHttpDisableWaitSemantics": "Désactiver et autoriser HTTP public. Attendez 5 secondes : lisez les avertissements, puis confirmez.",
   "blockUnencryptedHttpDisableReadySemantics": "Attente terminée : Désactiver et autoriser HTTP public est maintenant disponible.",
+  "blockUnencryptedHttpDisablePersistFailed": "Impossible d'enregistrer ce changement : la protection reste activée. Réessayez.",
+  "blockUnencryptedHttpEnablePersistFailed": "La protection est activée pour le moment, mais ce changement n'a pas pu être enregistré et pourrait être annulé au redémarrage de l'application. Désactivez-la puis réactivez-la pour réessayer.",
   "httpBlockedBySettingHintTitle": "Bloqué : http:// vers un nom de serveur ou une adresse publique",
   "httpBlockedBySettingHintMessage": "Le réglage « Bloquer HTTP non chiffré vers les noms de serveur et les adresses publiques » est activé, cette adresse sera donc refusée. Utilisez https:// ou une adresse privée locale numérique, ou désactivez ce réglage dans la section Sécurité ci-dessous, uniquement si vous acceptez que les identifiants et les notes circulent en clair sur Internet.",
   "httpAmbiguousFormTitle": "Cette forme d'adresse est toujours refusée",

@@ -10,6 +10,8 @@ import 'package:scripta/core/database/sync_meta_dao.dart';
 import 'package:scripta/core/l10n/app_localizations.dart';
 import 'package:scripta/core/l10n/localization_delegates.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
+import 'package:scripta/core/theme/app_theme.dart';
+import 'package:scripta/core/theme/color_schemes.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
 import 'package:scripta/features/settings/presentation/account_sync_section.dart';
 import 'package:scripta/features/sync/models/sync_config.dart';
@@ -115,8 +117,18 @@ class _MemorySyncMetaDao extends SyncMetaDao {
 /// verificare il ricalcolo nel setter del toggle.
 class _TestSyncNotifier extends SyncNotifier {
   // ignore: use_super_parameters
-  _TestSyncNotifier(Ref ref, SyncApiService api, SecureStorageService storage)
-    : super(ref, api, storage, syncMetaDao: _MemorySyncMetaDao());
+  _TestSyncNotifier(
+    Ref ref,
+    SyncApiService api,
+    SecureStorageService storage, {
+    Future<bool> Function(bool value)? restrictHttpPreferenceWriter,
+  }) : super(
+         ref,
+         api,
+         storage,
+         syncMetaDao: _MemorySyncMetaDao(),
+         restrictHttpPreferenceWriter: restrictHttpPreferenceWriter,
+       );
 
   void debugSetState(SyncConfig config) => state = config;
 }
@@ -145,6 +157,7 @@ Future<ProviderContainer> _pumpSection(
   Locale locale = const Locale('en'),
   Size? surfaceSize,
   double textScale = 1,
+  Future<bool> Function(bool value)? restrictHttpPreferenceWriter,
 }) async {
   if (surfaceSize != null) {
     tester.view.physicalSize = surfaceSize;
@@ -183,6 +196,7 @@ Future<ProviderContainer> _pumpSection(
           ref,
           ref.read(syncApiServiceProvider),
           ref.read(secureStorageProvider),
+          restrictHttpPreferenceWriter: restrictHttpPreferenceWriter,
         ),
       ),
     ],
@@ -402,16 +416,29 @@ void main() {
         .label;
     expect(waitLabel, contains('Wait 5 seconds'));
     expect(waitLabel, isNot(contains('(5s)')));
-    // Countdown disabilitato leggibile ma inattivo: alpha 0,68.
+    // Countdown disabilitato leggibile ma inattivo: onSurface
+    // attenuato (mutedTextColor), AA in ogni palette — il danger a
+    // alpha ridotta scendeva sotto 4.5:1 (Nord/Warm Paper incluse).
     final dialogTheme = Theme.of(tester.element(find.byType(AlertDialog)));
     final disabledColor = confirmButton('$_disableActionEn (5s)')
         .style!
         .foregroundColor!
         .resolve({WidgetState.disabled});
-    expect(
-      disabledColor,
-      dialogTheme.colorScheme.error.withValues(alpha: 0.68),
-    );
+    expect(disabledColor, dialogTheme.mutedTextColor);
+    for (final palette in AppThemePalettes.all) {
+      final theme = AppTheme.fromPalette(palette);
+      final background = theme.colorScheme.surfaceContainerHigh;
+      final foreground = Color.alphaBlend(theme.mutedTextColor, background);
+      final lighter =
+          foreground.computeLuminance() > background.computeLuminance()
+          ? foreground
+          : background;
+      final darker = identical(lighter, foreground) ? background : foreground;
+      final ratio =
+          (lighter.computeLuminance() + 0.05) /
+          (darker.computeLuminance() + 0.05);
+      expect(ratio, greaterThanOrEqualTo(4.5), reason: palette.id);
+    }
     // Nessun annuncio di prontezza in attesa.
     expect(
       find.bySemanticsLabel(
@@ -510,9 +537,11 @@ void main() {
     expect(find.textContaining('public internet'), findsWidgets);
     expect(find.byIcon(Icons.gpp_bad_outlined), findsWidgets);
     expect(find.text(_offWarningTitleEn), findsOneWidget);
-    // Riquadro rosso persistente annunciato (liveRegion).
+    // Riquadro rosso persistente senza liveRegion: il sottotitolo
+    // dello switch annuncia già la conseguenza, niente doppia
+    // annunciazione; il testo resta leggibile in ordine.
     final warningSemantics = tester.getSemantics(find.text(_offWarningTitleEn));
-    expect(warningSemantics.flagsCollection.isLiveRegion, isTrue);
+    expect(warningSemantics.flagsCollection.isLiveRegion, isFalse);
 
     // Riattivazione: immediata, nessun dialog, nessuno snackbar.
     await _tapSecuritySwitch(tester);
@@ -1236,6 +1265,73 @@ void main() {
     await tester.tap(find.text('Annuler'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+  });
+
+  testWidgets('persistenza disattivazione fallita: errore visibile, '
+      'protezione resta attiva', (tester) async {
+    final container = await _pumpSection(
+      tester,
+      restrictHttpPreferenceWriter: (_) async => false,
+    );
+    await _tapSecuritySwitch(tester);
+    await _confirmDisable(tester, _disableActionEn);
+    await tester.pump();
+    expect(
+      find.text(
+        'Could not save this change, so the protection stays on. Try again.',
+      ),
+      findsOneWidget,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    expect(find.text(_offWarningTitleEn), findsNothing);
+  });
+
+  testWidgets('persistenza riattivazione fallita: errore visibile, '
+      'protezione attiva in sessione', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'scripta_sync_on_launch': false,
+      'scripta_restrict_http_to_local_network': false,
+    });
+    final container = await _pumpSection(
+      tester,
+      restrictHttpPreferenceWriter: (_) async => false,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+    await _tapSecuritySwitch(tester);
+    await tester.pump();
+    expect(
+      find.textContaining('may revert when the app restarts'),
+      findsOneWidget,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+  });
+
+  testWidgets('dialog disattivazione: doppio tap conferma non chiude '
+      'la route sotto, dispose pulito', (tester) async {
+    final container = await _pumpSection(tester);
+    await _tapSecuritySwitch(tester);
+    await tester.pump(const Duration(seconds: 5));
+    final confirm = find.text(_disableActionEn);
+    await tester.tap(confirm, warnIfMissed: false);
+    await tester.tap(confirm, warnIfMissed: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text(_switchTitleEn), findsOneWidget);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+
+    // Riattiva e riapri: annulla con doppio tap durante il countdown.
+    await _tapSecuritySwitch(tester);
+    await _tapSecuritySwitch(tester);
+    expect(find.text(_disableTitleEn), findsOneWidget);
+    final cancel = find.text('Cancel');
+    await tester.tap(cancel, warnIfMissed: false);
+    await tester.tap(cancel, warnIfMissed: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text(_switchTitleEn), findsOneWidget);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
   });
 }

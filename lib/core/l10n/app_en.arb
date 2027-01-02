@@ -144,6 +144,8 @@
   "@blockUnencryptedHttpDisableActionWait": {"placeholders": {"seconds": {"type": "int"}}},
   "blockUnencryptedHttpDisableWaitSemantics": "Turn off and allow public HTTP. Wait 5 seconds: read the warnings, then confirm.",
   "blockUnencryptedHttpDisableReadySemantics": "Wait finished: Turn off and allow public HTTP is now available.",
+  "blockUnencryptedHttpDisablePersistFailed": "Could not save this change, so the protection stays on. Try again.",
+  "blockUnencryptedHttpEnablePersistFailed": "The protection is on for now, but this change could not be saved and may revert when the app restarts. Turn it off and on again to retry.",
   "httpBlockedBySettingHintTitle": "Blocked: http:// to a server name or public address",
   "httpBlockedBySettingHintMessage": "The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials and notes travelling in clear text over the internet.",
   "httpAmbiguousFormTitle": "This address form is always rejected",
