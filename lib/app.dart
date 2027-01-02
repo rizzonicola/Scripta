@@ -11,6 +11,7 @@ import 'core/utils/haptics_helper.dart';
 import 'features/settings/providers/settings_provider.dart';
 import 'shell/adaptive_app_shell.dart';
 import 'shell/desktop_file_drop_region.dart';
+import 'shell/note_hash_verification.dart';
 import 'shell/session_persistence.dart';
 
 /// Temi chiaro e scuro, derivati SOLO da modalità tema, palette scelta e
@@ -63,6 +64,7 @@ class ScriptaApp extends ConsumerWidget {
     // Modifica/Visualizza, cartella, nota aperta): vedi session_persistence.dart.
     // Il provider non produce valori e non ricostruisce mai questo widget.
     ref.watch(sessionPersistenceProvider);
+    ref.watch(noteHashVerificationProvider);
 
     // `select` mirati invece di `ref.watch(settingsProvider)` pieno: la
     // dimensione del font e l'interlinea (che cambiano di continuo mentre si
