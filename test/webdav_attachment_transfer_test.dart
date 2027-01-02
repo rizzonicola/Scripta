@@ -440,4 +440,48 @@ void main() {
     await svc.pump();
     expect(uploads, 0);
   });
+
+  test('adapter verifyExternal: mime sniffato PNG e zip non conservati',
+      () async {
+    final server = FakeWebDavServer();
+    server.seedCollection(['dav', 'Scripta', 'attachments']);
+    const id = '00000000-0000-4000-8000-000000000032';
+    final png = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      ...List<int>.filled(100, 0),
+    ]);
+    final zip = Uint8List.fromList([
+      0x50, 0x4B, 0x03, 0x04,
+      ...List<int>.filled(100, 0),
+    ]);
+    WebDavAttachmentAdapter make() => WebDavAttachmentAdapter(
+      client: WebDavClient(
+        baseUrl: 'https://dav.example.com/dav/Scripta',
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+      ),
+      store: store,
+    );
+    server.seedFile(['dav', 'Scripta', 'attachments', '$id.pdf'], png);
+    final verifiedPng = await make().verifyExternal(
+      'attachments/$id.pdf',
+      attachmentId: id,
+      mime: 'application/pdf',
+    );
+    expect(verifiedPng.mime, 'image/png');
+    expect(verifiedPng.stored, isFalse);
+    expect(verifiedPng.sha256, sha256.convert(png).toString());
+    expect(await store.exists(verifiedPng.sha256), isFalse);
+
+    server.seedFile(['dav', 'Scripta', 'attachments', '$id.pdf'], zip);
+    final verifiedZip = await make().verifyExternal(
+      'attachments/$id.pdf',
+      attachmentId: id,
+      mime: 'application/pdf',
+    );
+    expect(verifiedZip.mime, isNull);
+    expect(verifiedZip.stored, isFalse);
+    expect(await store.exists(verifiedZip.sha256), isFalse);
+  });
 }

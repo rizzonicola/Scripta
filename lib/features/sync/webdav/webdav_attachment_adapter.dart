@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show Uint8List;
 
 import 'package:crypto/crypto.dart' show Digest, sha256;
 
@@ -249,11 +250,15 @@ class WebDavAttachmentAdapter {
   }
 
   /// Pre-pass verifica esterna: scarica in streaming, ingerisce nello
-  /// store (preservazione) e restituisce hash+dimensione reali.
-  /// Un contenuto non riconosciuto come PDF/immagine viene comunque
-  /// hashato in streaming senza conservarlo: l'hash serve al planner,
-  /// i byte non validi non entrano nello store.
-  Future<({String sha256, int sizeBytes, bool stored})> verifyExternal(
+  /// store (preservazione) e restituisce hash+dimensione reali e il
+  /// MIME sniffato dai byte (null = non riconosciuto).
+  /// Un contenuto non riconosciuto come PDF/immagine, o di tipo
+  /// diverso da quello atteso, viene comunque hashato in streaming
+  /// senza conservarlo: l'hash serve al planner, i byte incoerenti
+  /// non entrano nello store e il chiamante blocca l'entità invece
+  /// di adottare l'hash.
+  Future<({String sha256, int sizeBytes, bool stored, String? mime})>
+  verifyExternal(
     String remotePath, {
     required String attachmentId,
     required String mime,
@@ -267,10 +272,8 @@ class WebDavAttachmentAdapter {
     );
   }
 
-  Future<({String sha256, int sizeBytes, bool stored})> _verifyExternal(
-    String remotePath, {
-    required String mime,
-  }) async {
+  Future<({String sha256, int sizeBytes, bool stored, String? mime})>
+  _verifyExternal(String remotePath, {required String mime}) async {
     final ext = webDavAttachmentExtension(mime);
     final download = await client.download(
       segmentsForPath(remotePath),
@@ -282,17 +285,22 @@ class WebDavAttachmentAdapter {
         sha256: hashed.sha256,
         sizeBytes: hashed.sizeBytes,
         stored: false,
+        mime: sniffMime(hashed.head),
       );
     }
     // Tee: ingest consuma lo stream; se il contenuto non è un tipo
     // ammesso ingest lancia dopo aver letto tutto, e l'hash calcolato
     // in parallelo resta disponibile per la ri-pianificazione.
     var size = 0;
+    final head = <int>[];
     final digestSink = _DigestSink();
     final hashInput = sha256.startChunkedConversion(digestSink);
     final tee = download.stream.map((chunk) {
       size += chunk.length;
       hashInput.add(chunk);
+      if (head.length < 1024) {
+        head.addAll(chunk.take(1024 - head.length));
+      }
       return chunk;
     });
     try {
@@ -302,31 +310,45 @@ class WebDavAttachmentAdapter {
         maxBytes: kAttachmentAbsoluteMaxBytes,
       );
       hashInput.close();
-      return (sha256: result.sha256, sizeBytes: result.sizeBytes, stored: true);
+      return (
+        sha256: result.sha256,
+        sizeBytes: result.sizeBytes,
+        stored: true,
+        mime: result.mime,
+      );
     } on AttachmentUnsupportedException {
       hashInput.close();
       return (
         sha256: digestSink.digest.toString(),
         sizeBytes: size,
         stored: false,
+        mime: sniffMime(Uint8List.fromList(head)),
       );
     } on AttachmentTooLargeException {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
   }
 
-  Future<({String sha256, int sizeBytes})> _hashStream(
+  Future<({String sha256, int sizeBytes, Uint8List head})> _hashStream(
     Stream<List<int>> stream,
   ) async {
     var size = 0;
+    final head = <int>[];
     final digestSink = _DigestSink();
     final input = sha256.startChunkedConversion(digestSink);
     await for (final chunk in stream) {
       size += chunk.length;
       input.add(chunk);
+      if (head.length < 1024) {
+        head.addAll(chunk.take(1024 - head.length));
+      }
     }
     input.close();
-    return (sha256: digestSink.digest.toString(), sizeBytes: size);
+    return (
+      sha256: digestSink.digest.toString(),
+      sizeBytes: size,
+      head: Uint8List.fromList(head),
+    );
   }
 }
 

@@ -460,6 +460,11 @@ class WebDavSyncRunner {
 
     final verifiedHashes = <String, String>{};
     final verifiedSizes = <String, int>{};
+    // Entità con contenuto remoto incoerente (blob non conservabile
+    // o MIME sniffato diverso, nota non UTF-8): bloccate nel piano,
+    // hash mai adottato, resto del giro libero.
+    final blockedExternalNoteIds = <String>{};
+    final blockedExternalAttachmentIds = <String>{};
     final downloadedNoteContent = <String, String>{};
     // Contenuti perdenti da preservare: separati dai contenuti vincenti,
     // altrimenti l'upload finale prenderebbe la versione sbagliata.
@@ -502,8 +507,46 @@ class WebDavSyncRunner {
           previousManifestPaths: previousPaths,
           verifiedExternalContentHashes: verifiedHashes,
           verifiedExternalContentSizes: verifiedSizes,
+          blockedExternalNoteIds: blockedExternalNoteIds,
+          blockedExternalAttachmentIds: blockedExternalAttachmentIds,
         ),
       );
+    }
+
+    // Riallinea la guardia destinazione ai file verificati: un file
+    // mutato tra listing e verifica (pre-pass o download) è già
+    // stato preservato in copia dal replan; l'upload vincente non
+    // deve abortire 412 contro byte noti. Race successive allo stat
+    // restano coperte dal confronto pre-MOVE.
+    Future<void> refreshPlannedFiles() async {
+      for (final id in verifiedHashes.keys) {
+        final paths = <String>{
+          webDavNoteRemotePath(id),
+          ?attachmentRemotePath(
+            id,
+            local.attachmentsById[id]?.mime ??
+                snapshot.attachments
+                    .where((a) => a.dto.id == id)
+                    .firstOrNull
+                    ?.dto
+                    .mime ??
+                '',
+          ),
+        };
+        for (final path in paths) {
+          final stat = await client.stat(pathSegments(path));
+          if (stat == null) {
+            plannedFiles.remove(path);
+          } else {
+            plannedFiles[path] = WebDavRemoteFile(
+              path: path,
+              etag: stat.etag,
+              sizeBytes: stat.size,
+              mtimeMillis: stat.lastModified?.millisecondsSinceEpoch,
+            );
+          }
+        }
+      }
     }
 
     var currentPlan = plan();
@@ -579,27 +622,43 @@ class WebDavSyncRunner {
         _checkCurrent();
         if (download.kind == WebDavMergeEntityKind.note) {
           final bytes = await _downloadNoteBytes(download);
+          // Hash prima del decode: nota non UTF-8 = entità bloccata,
+          // non giro abortito e mai decode lossy.
+          try {
+            downloadedNoteContent[download.entityId] = _decodeNote(bytes);
+          } on WebDavException {
+            blockedExternalNoteIds.add(download.entityId);
+            downloadedCount++;
+            continue;
+          }
           verifiedHashes[download.entityId] = sha256Hex(bytes);
           verifiedSizes[download.entityId] = bytes.length;
-          downloadedNoteContent[download.entityId] = _decodeNote(bytes);
           downloadedCount++;
         } else if (download.kind == WebDavMergeEntityKind.attachment) {
           final remote = snapshot.attachments
               .where((a) => a.dto.id == download.entityId)
               .firstOrNull;
+          final expectedMime =
+              remote?.dto.mime ??
+              local.attachmentsById[download.entityId]?.mime ??
+              '';
           final verified = await _adapter.verifyExternal(
             download.path,
             attachmentId: download.entityId,
             // Voce assente dal manifest (tombstone/assenti sospetti):
             // il mime noto è quello della riga locale, così i byte
             // esterni coerenti vengono preservati nello store.
-            mime:
-                remote?.dto.mime ??
-                local.attachmentsById[download.entityId]?.mime ??
-                '',
+            mime: expectedMime,
           );
-          verifiedHashes[download.entityId] = verified.sha256;
-          verifiedSizes[download.entityId] = verified.sizeBytes;
+          if (!verified.stored || verified.mime != expectedMime) {
+            // Contenuto incoerente col tipo dichiarato: entità
+            // bloccata, hash mai adottato, file preservato sul
+            // server, resto del giro libero.
+            blockedExternalAttachmentIds.add(download.entityId);
+          } else {
+            verifiedHashes[download.entityId] = verified.sha256;
+            verifiedSizes[download.entityId] = verified.sizeBytes;
+          }
           downloadedCount++;
         }
       }
@@ -608,6 +667,7 @@ class WebDavSyncRunner {
     if (currentPlan.requiresExternalVerification) {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
+    await refreshPlannedFiles();
 
     await ensureMassConfirmed();
     // Dry-run encode del manifest risultante PRIMA di applicare/caricare:
@@ -628,14 +688,19 @@ class WebDavSyncRunner {
           snapshot: snapshot,
           downloadedNoteContent: downloadedNoteContent,
           conflictNoteContent: conflictNoteContent,
+          blockedExternalNoteIds: blockedExternalNoteIds,
+          blockedExternalAttachmentIds: blockedExternalAttachmentIds,
+          verifiedHashes: verifiedHashes,
+          verifiedSizes: verifiedSizes,
         );
         downloadedCount += outcome.count;
-        if (outcome.mismatches.isEmpty) return;
+        if (outcome.mismatches.isEmpty && !outcome.replanNeeded) return;
         for (final entry in outcome.mismatches.entries) {
           verifiedHashes[entry.key] = entry.value.hash;
           verifiedSizes[entry.key] = entry.value.size;
           downloadedNoteContent[entry.key] = entry.value.content;
         }
+        await refreshPlannedFiles();
         currentPlan = plan();
         await ensureMassConfirmed();
         encodeCurrent();
@@ -1410,6 +1475,7 @@ class WebDavSyncRunner {
     ({
       int count,
       Map<String, ({String hash, int size, String content})> mismatches,
+      bool replanNeeded,
     })
   >
   _executeDownloads(
@@ -1418,8 +1484,13 @@ class WebDavSyncRunner {
     required WebDavManifestSnapshot snapshot,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
+    required Set<String> blockedExternalNoteIds,
+    required Set<String> blockedExternalAttachmentIds,
+    required Map<String, String> verifiedHashes,
+    required Map<String, int> verifiedSizes,
   }) async {
     var count = 0;
+    var replanNeeded = false;
     final mismatches = <String, ({String hash, int size, String content})>{};
     for (final download in plan.downloads) {
       switch (download.reason) {
@@ -1438,7 +1509,18 @@ class WebDavSyncRunner {
             }
             final bytes = await _downloadNoteBytes(download);
             final hash = sha256Hex(bytes);
-            final content = _decodeNote(bytes);
+            final String content;
+            try {
+              content = _decodeNote(bytes);
+            } on WebDavException {
+              // Non UTF-8 (esterna o da manifest): blocco entità e
+              // replan, mai lossy né aborto del giro.
+              if (blockedExternalNoteIds.add(download.entityId)) {
+                replanNeeded = true;
+              }
+              count++;
+              break;
+            }
             if (download.expectedSha256 != null &&
                 hash != download.expectedSha256) {
               mismatches[download.entityId] = (
@@ -1487,13 +1569,37 @@ class WebDavSyncRunner {
               throw const WebDavException(WebDavErrorKind.validation);
             }
             if (!await _store.exists(template.sha256)) {
-              await _adapter.download(template, remotePath: download.path);
+              try {
+                await _adapter.download(template, remotePath: download.path);
+              } on WebDavException catch (e) {
+                if (e.kind != WebDavErrorKind.checksumMismatch &&
+                    e.kind != WebDavErrorKind.validation) {
+                  rethrow;
+                }
+                // Checksum diverso dal manifest: hash reale via
+                // verifyExternal e replan (tetto 3 pass come le
+                // note); incoerente col MIME = blocco entità.
+                final verified = await _adapter.verifyExternal(
+                  download.path,
+                  attachmentId: download.entityId,
+                  mime: template.mime,
+                );
+                if (!verified.stored || verified.mime != template.mime) {
+                  if (blockedExternalAttachmentIds.add(download.entityId)) {
+                    replanNeeded = true;
+                  }
+                } else {
+                  verifiedHashes[download.entityId] = verified.sha256;
+                  verifiedSizes[download.entityId] = verified.sizeBytes;
+                  replanNeeded = true;
+                }
+              }
               count++;
             }
           }
       }
     }
-    return (count: count, mismatches: mismatches);
+    return (count: count, mismatches: mismatches, replanNeeded: replanNeeded);
   }
 
   /// Ripresa primo sync interrotto: ogni file remoto è temp oppure

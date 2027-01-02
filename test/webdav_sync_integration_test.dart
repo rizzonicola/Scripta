@@ -1342,6 +1342,256 @@ void main() {
     },
   );
 
+
+  test(
+    'allegato PDF sostituito da PNG esterno: entità bloccata, '
+    'manifest invariato, resto libero, file preservato',
+    () async {
+      final bytes = pdfBytes(100);
+      final png = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        ...List<int>.filled(200, 0),
+      ]);
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(bytes),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(
+          AttachmentRow(
+            id: uuid(7),
+            name: 'doc.pdf',
+            folderId: null,
+            kind: 'pdf',
+            mime: 'application/pdf',
+            sizeBytes: bytes.length,
+            sha256: sha256.convert(bytes).toString(),
+            isFavorite: false,
+            isPinned: false,
+            createdAt: 1000,
+            updatedAt: 2000,
+            deletedAt: null,
+            uploadState: 1,
+          ),
+        );
+      });
+      await a.sync(server);
+      server.seedFile(
+        [...baseSegments, 'attachments', '${uuid(7)}.pdf'],
+        png,
+      );
+      await a.on(() => NotesDao().upsert(note(2, content: 'nota libera')));
+      final result = await a.sync(server);
+      expect(result.blockedAttachmentIds, [uuid(7)]);
+      expect(result.pendingAttachmentIds, isEmpty);
+      final manifest = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      expect(
+        manifest.attachments.single.sha256,
+        sha256.convert(bytes).toString(),
+      );
+      expect(manifest.notes.map((n) => n.note.id), contains(uuid(2)));
+      expect(
+        server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        png,
+      );
+      await a.on(() async {
+        final row = (await AttachmentsDao().getAllActive()).single;
+        expect(row.sha256, sha256.convert(bytes).toString());
+      });
+      // Giro dopo: ancora bloccata, file ancora preservato.
+      final again = await a.sync(server);
+      expect(again.blockedAttachmentIds, [uuid(7)]);
+      expect(
+        server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        png,
+      );
+    },
+  );
+
+  test(
+    'download copia checksum divergente: verifyExternal hash reale, '
+    'replan converge con copia external',
+    () async {
+      final v1 = pdfBytes(100);
+      final v2 = pdfBytes(200);
+      final v3 = pdfBytes(300);
+      final v4 = Uint8List.fromList(v2)..[20] = 0x21;
+      AttachmentRow att(List<int> bytes, int updatedAt) => AttachmentRow(
+        id: uuid(7),
+        name: 'doc.pdf',
+        folderId: null,
+        kind: 'pdf',
+        mime: 'application/pdf',
+        sizeBytes: bytes.length,
+        sha256: sha256.convert(bytes).toString(),
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1000,
+        updatedAt: updatedAt,
+        deletedAt: null,
+        uploadState: 1,
+      );
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(v1),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(att(v1, 2000));
+      });
+      await a.sync(server);
+      await b.sync(server);
+      await a.on(() async {
+        await a.store.ingestStream(
+          source: Stream.value(v2),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(att(v2, 1800000000000));
+      });
+      await a.sync(server);
+      await b.on(() async {
+        await b.store.ingestStream(
+          source: Stream.value(v3),
+          fileName: 'doc.pdf',
+          maxBytes: 100000,
+        );
+        await AttachmentsDao().insert(att(v3, 1800000001000));
+      });
+      var mutated = false;
+      server.intercept = (request) {
+        if (!mutated &&
+            request.method == 'GET' &&
+            request.url.path.contains('/attachments/')) {
+          mutated = true;
+          // Il blob cambia tra piano e download della copia.
+          server.seedFile(
+            [...baseSegments, 'attachments', '${uuid(7)}.pdf'],
+            v4,
+          );
+        }
+        return null;
+      };
+      final result = await b.sync(server);
+      server.intercept = null;
+      expect(mutated, isTrue);
+      expect(result.blockedAttachmentIds, isEmpty);
+      expect(result.pendingAttachmentIds, isEmpty);
+      await b.on(() async {
+        final shas = (await AttachmentsDao().getAllActive())
+            .map((r) => r.sha256)
+            .toSet();
+        expect(
+          shas,
+          containsAll([
+            sha256.convert(v3).toString(),
+            sha256.convert(v4).toString(),
+          ]),
+        );
+      });
+      expect(
+        server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+        v3,
+      );
+      // Convergenza: copia caricata al giro dopo, poi no-op.
+      await b.sync(server);
+      final noop = await b.sync(server);
+      expect(noop.noOp, isTrue);
+    },
+  );
+
+  test(
+    'nota Latin-1 esterna: blocco entità non giro, mai lossy, '
+    'resto libero',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server);
+      final latin1 = [0x63, 0x61, 0x66, 0xe9]; // café in Latin-1
+      server.seedFile([...baseSegments, 'notes', '${uuid(2)}.md'], latin1);
+      await a.on(() => NotesDao().upsert(note(3, content: 'nota libera')));
+      final result = await a.sync(server);
+      expect(result.blockedNoteIds, [uuid(2)]);
+      await a.on(() async {
+        final byId = {
+          for (final n in await NotesDao().getActive()) n.id: n.content,
+        };
+        expect(byId[uuid(2)], 'v1');
+        expect(byId[uuid(3)], 'nota libera');
+      });
+      expect(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md']),
+        latin1,
+      );
+      final manifest = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      expect(manifest.notes.map((n) => n.note.id), contains(uuid(3)));
+      final again = await a.sync(server);
+      expect(again.blockedNoteIds, [uuid(2)]);
+      expect(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md']),
+        latin1,
+      );
+    },
+  );
+
+  test(
+    'nota Latin-1 da manifest: blocco entità al primo download, '
+    'resto libero',
+    () async {
+      await a.on(() async {
+        await NotesDao().upsert(note(2, content: 'v1'));
+        await NotesDao().upsert(note(3, content: 'altra'));
+      });
+      await a.sync(server);
+      final latin1 = [0x63, 0x61, 0x66, 0xe9];
+      server.seedFile([...baseSegments, 'notes', '${uuid(2)}.md'], latin1);
+      final manifest = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      final rewritten = WebDavManifest(
+        vaultId: manifest.vaultId,
+        generation: manifest.generation,
+        prevManifestSha256: manifest.prevManifestSha256,
+        generatedAt: manifest.generatedAt,
+        folders: manifest.folders,
+        notes: [
+          for (final n in manifest.notes)
+            if (n.note.id == uuid(2))
+              WebDavManifestNote(
+                note: n.note,
+                contentUpdatedAt: n.contentUpdatedAt,
+                sha256: sha256.convert(latin1).toString(),
+                size: latin1.length,
+              )
+            else
+              n,
+        ],
+        attachments: manifest.attachments,
+        ordering: manifest.ordering,
+      );
+      server.seedFile(
+        [...baseSegments, 'manifest.json'],
+        rewritten.encode(),
+      );
+      final result = await b.sync(server);
+      expect(result.blockedNoteIds, [uuid(2)]);
+      await b.on(() async {
+        final contents = (await NotesDao().getActive())
+            .map((n) => n.content)
+            .toList();
+        expect(contents, ['altra']);
+      });
+      expect(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md']),
+        latin1,
+      );
+    },
+  );
+
   test('401: errore tipizzato senza credenziali nel messaggio', () async {
     final bad = FakeWebDavServer(password: 'altra-password');
     bad.seedCollection(baseSegments);

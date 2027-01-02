@@ -636,6 +636,14 @@ class WebDavMergeInput {
   /// il PROPFIND non esponeva la size del file modificato.
   final Map<String, int> verifiedExternalContentSizes;
 
+  /// Entità con contenuto remoto incoerente verificato dall'integratore
+  /// (blob non conservabile/MIME sniffato diverso dall'atteso, nota
+  /// non UTF-8): bloccate riparabili — manifest invariato per loro,
+  /// base e fingerprint conservati, hash mai adottato — mentre il
+  /// resto del giro procede. Default vuoto: input esistenti invariati.
+  final Set<String> blockedExternalNoteIds;
+  final Set<String> blockedExternalAttachmentIds;
+
   final WebDavMergeOptions options;
 
   const WebDavMergeInput({
@@ -653,6 +661,8 @@ class WebDavMergeInput {
     this.previousManifestPaths = const {},
     this.verifiedExternalContentHashes = const {},
     this.verifiedExternalContentSizes = const {},
+    this.blockedExternalNoteIds = const {},
+    this.blockedExternalAttachmentIds = const {},
     this.options = const WebDavMergeOptions(),
   });
 }
@@ -1546,6 +1556,16 @@ class _MergeRun {
   void _detectExternalNotes() {
     for (final remote in remoteNotes.values) {
       final file = noteFiles[remote.dto.id];
+      if (input.blockedExternalNoteIds.contains(remote.dto.id)) {
+        if (file != null) tombExternalPaths.add(file.path);
+        _warn(
+          WebDavWarningCode.incoherentRemoteFile,
+          kind: WebDavMergeEntityKind.note,
+          entityId: remote.dto.id,
+          path: file?.path,
+        );
+        continue;
+      }
       if (file == null) continue;
       final baseFile = input.base.files[file.path];
       final fingerprintChanged =
@@ -1563,8 +1583,7 @@ class _MergeRun {
           final knownHash = remote.sha256.isNotEmpty
               ? remote.sha256
               : input.base.notes[remote.dto.id]?.contentHash;
-          final verified =
-              input.verifiedExternalContentHashes[remote.dto.id];
+          final verified = input.verifiedExternalContentHashes[remote.dto.id];
           if (verified != null) {
             if (verified != knownHash) {
               noteExternalPreserve[remote.dto.id] = verified;
@@ -1641,6 +1660,16 @@ class _MergeRun {
     for (final file in noteFiles.values) {
       final id = file.path.substring(6, file.path.length - 3);
       if (remoteNotes.containsKey(id)) continue;
+      if (input.blockedExternalNoteIds.contains(id)) {
+        tombExternalPaths.add(file.path);
+        _warn(
+          WebDavWarningCode.incoherentRemoteFile,
+          kind: WebDavMergeEntityKind.note,
+          entityId: id,
+          path: file.path,
+        );
+        continue;
+      }
       final baseFile = input.base.files[file.path];
       if (baseFile == null || !file.fingerprint.differsFrom(baseFile)) {
         continue;
@@ -1736,6 +1765,16 @@ class _MergeRun {
   void _detectExternalAttachments() {
     for (final remote in remoteAttachments.values) {
       final file = _primaryAttachmentFile(remote.dto.id);
+      if (input.blockedExternalAttachmentIds.contains(remote.dto.id)) {
+        if (file != null) tombExternalPaths.add(file.path);
+        _warn(
+          WebDavWarningCode.incoherentRemoteFile,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: remote.dto.id,
+          path: file?.path,
+        );
+        continue;
+      }
       if (file == null) continue;
       final baseFile = input.base.files[file.path];
       final fingerprintChanged =
@@ -1749,8 +1788,7 @@ class _MergeRun {
           final knownSha = remote.dto.sha256.isNotEmpty
               ? remote.dto.sha256
               : input.base.attachments[remote.dto.id]?.sha256;
-          final verified =
-              input.verifiedExternalContentHashes[remote.dto.id];
+          final verified = input.verifiedExternalContentHashes[remote.dto.id];
           if (verified != null) {
             if (verified != knownSha) {
               attachmentExternalPreserve[remote.dto.id] = verified;
@@ -1826,6 +1864,16 @@ class _MergeRun {
       if (remoteAttachments.containsKey(id)) continue;
       final file = _primaryAttachmentFile(id);
       if (file == null) continue;
+      if (input.blockedExternalAttachmentIds.contains(id)) {
+        tombExternalPaths.add(file.path);
+        _warn(
+          WebDavWarningCode.incoherentRemoteFile,
+          kind: WebDavMergeEntityKind.attachment,
+          entityId: id,
+          path: file.path,
+        );
+        continue;
+      }
       final baseFile = input.base.files[file.path];
       if (baseFile == null || !file.fingerprint.differsFrom(baseFile)) {
         continue;
@@ -2325,6 +2373,28 @@ class _MergeRun {
       final remoteSource = externalHash != null
           ? WebDavContentSource.externalFile
           : WebDavContentSource.remoteManifest;
+
+      if (input.blockedExternalNoteIds.contains(id)) {
+        // Contenuto incoerente: entità bloccata, manifest invariato
+        // (override remoto o omessa se assente), base conservata,
+        // hash incoerente mai adottato. Il resto procede.
+        final dto = local?.dto ?? remote!.dto;
+        noteOutcomes[id] =
+            _NoteOutcome(
+                dto,
+                remote?.sha256 ?? local!.contentHash,
+                remote?.contentUpdatedAt ?? local!.contentUpdatedAt,
+                remote?.sizeBytes ?? local!.contentSizeBytes,
+                dto.deletedAt != null
+                    ? WebDavContentSource.tombstone
+                    : WebDavContentSource.local,
+              )
+              ..blocked = true
+              ..keepBase = true
+              ..manifestOverride = remote
+              ..omitFromManifest = remote == null;
+        continue;
+      }
 
       // Edit esterno su tombstone/assente: copia external, poi il
       // merge decide tombstone vs locale come sempre.
@@ -3233,6 +3303,16 @@ class _MergeRun {
       final remoteBlobSide = externalHash != null
           ? WebDavSide.external
           : WebDavSide.remote;
+
+      if (input.blockedExternalAttachmentIds.contains(id)) {
+        final dto = local?.dto ?? remote!.dto;
+        attachmentOutcomes[id] = _AttachmentOutcome(dto)
+          ..blocked = true
+          ..keepBase = true
+          ..manifestOverride = remote
+          ..omitFromManifest = remote == null;
+        continue;
+      }
 
       final preserveSha = attachmentExternalPreserve[id];
       if (preserveSha != null) {
@@ -5212,9 +5292,7 @@ class _MergeRun {
         if (old != null && (o.blocked || tombExternalPaths.contains(path))) {
           nextFiles[path] = old;
         } else if (tombExternalPaths.contains(path) && o.sizeBytes > 0) {
-          nextFiles[path] = WebDavRemoteFileFingerprint(
-            sizeBytes: o.sizeBytes,
-          );
+          nextFiles[path] = WebDavRemoteFileFingerprint(sizeBytes: o.sizeBytes);
         }
         continue;
       }

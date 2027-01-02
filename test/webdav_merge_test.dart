@@ -346,6 +346,8 @@ WebDavMergePlan plan({
   Set<String> previousManifestPaths = const {},
   Map<String, String> verifiedExternal = const {},
   Map<String, int> verifiedSizes = const {},
+  Set<String> blockedNotes = const {},
+  Set<String> blockedAttachments = const {},
   int nowMillis = now,
   WebDavMergeOptions options = const WebDavMergeOptions(),
 }) => planWebDavMerge(
@@ -371,6 +373,8 @@ WebDavMergePlan plan({
     previousManifestPaths: previousManifestPaths,
     verifiedExternalContentHashes: verifiedExternal,
     verifiedExternalContentSizes: verifiedSizes,
+    blockedExternalNoteIds: blockedNotes,
+    blockedExternalAttachmentIds: blockedAttachments,
     options: options,
   ),
 );
@@ -3471,6 +3475,71 @@ void main() {
       );
       expect(p.blockedAttachmentIds, contains('a1'));
       expect(p.nextBaseState.files['attachments/a1.pdf']!.etag, 'e1');
+    });
+  });
+
+  group('entità bloccata contenuto incoerente', () {
+    test('nota bloccata: manifest invariato, niente upload/download, '
+        'resto libero, fingerprint conservato', () {
+      final p = plan(
+        localNotes: [
+          ln('n1', content: 'locale', dirty: true, updatedAt: t0 + hour),
+          ln('n2', content: 'nuova', dirty: true),
+        ],
+        remoteNotes: [rn('n1')],
+        base: baseWith(
+          notes: {'n1': baseNote('n1')},
+          files: {
+            'notes/n1.md': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 5,
+              mtimeMillis: t0,
+            ),
+          },
+        ),
+        files: [noteFile('n1', etag: 'e2', size: 9, mtime: t0 + hour)],
+        blockedNotes: {'n1'},
+      );
+      expect(p.requiresExternalVerification, isFalse);
+      expect(p.blockedNoteIds, ['n1']);
+      expect(
+        p.resultingManifest.notes.firstWhere((n) => n.dto.id == 'n1').sha256,
+        'h-testo',
+      );
+      expect(p.uploads.map((u) => u.entityId), ['n2']);
+      expect(p.downloads.where((d) => d.entityId == 'n1'), isEmpty);
+      expect(p.applyNotes.where((a) => a.dto.id == 'n1'), isEmpty);
+      expect(p.nextBaseState.files['notes/n1.md']!.etag, 'e1');
+      expect(p.nextBaseState.notes['n1']!.contentHash, 'h-testo');
+      expect(hasWarning(p, WebDavWarningCode.incoherentRemoteFile), isTrue);
+    });
+
+    test('allegato bloccato: manifest invariato, hash mai adottato, '
+        'resto libero', () {
+      final p = plan(
+        localAttachments: [la('a1')],
+        localNotes: [ln('n2', content: 'nuova', dirty: true)],
+        remoteAttachments: [ra('a1')],
+        base: baseWith(
+          attachments: {'a1': baseAtt('a1')},
+          files: {
+            'attachments/a1.pdf': const WebDavRemoteFileFingerprint(
+              etag: 'e1',
+              sizeBytes: 100,
+              mtimeMillis: t0,
+            ),
+          },
+        ),
+        files: [attFile('a1', etag: 'e2', size: 100, mtime: t0 + hour)],
+        blockedAttachments: {'a1'},
+      );
+      expect(p.requiresExternalVerification, isFalse);
+      expect(p.blockedAttachmentIds, ['a1']);
+      expect(p.resultingManifest.attachments.single.dto.sha256, 'sha-a');
+      expect(p.uploads.map((u) => u.entityId), ['n2']);
+      expect(p.nextBaseState.files['attachments/a1.pdf']!.etag, 'e1');
+      expect(p.nextBaseState.attachments['a1']!.sha256, 'sha-a');
+      expect(p.postManifestFileDeletions, isEmpty);
     });
   });
 }
