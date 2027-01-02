@@ -5,13 +5,13 @@ Fonctionnalités :
 - Modes édition et lecture seule, mode concentration et écriture sans distraction
 - Stockage SQLite local avec recherche hors ligne rapide
 - Dossiers imbriqués, favoris, épinglage et organisation par glisser-déposer
-- Synchronisation auto-hébergée optionnelle avec résolution des conflits last-write-wins
+- Synchronisation optionnelle avec résolution des conflits last-write-wins : votre serveur Scripta auto-hébergé, ou votre cloud WebDAV comme Nextcloud (Beta ; notes stockées en clair dans le dossier cloud)
 - Importation et exportation de sauvegardes complètes au format ZIP ou Markdown brut
 - Importation d'un dossier de fichiers Markdown sur Android via le Storage Access Framework
 - Thèmes clair et sombre, plusieurs palettes de couleurs et choix de polices
 - Raccourcis clavier de bureau sur les plateformes compatibles
 - Aucun compte hébergé requis, aucune publicité, aucune analyse, aucun Google Play Services
 
-Vos notes restent sur votre appareil par défaut. La synchronisation est facultative et nécessite un serveur que vous configurez vous-même. Scripta n'exploite pas de service de synchronisation hébergé.
+Vos notes restent sur votre appareil par défaut. La synchronisation est facultative et nécessite un serveur ou un cloud WebDAV que vous configurez vous-même. Scripta n'exploite pas de service de synchronisation hébergé.
 
 Scripta est un logiciel libre, distribué sous licence GNU General Public License v3.0. Le code source et le suivi des problèmes sont disponibles sur GitHub.

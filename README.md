@@ -7,7 +7,7 @@
   <h3>A calmer place for your notes.</h3>
 
   <p>Local-first Markdown writing for Android, iOS, Linux, Windows and macOS.<br />
-  <sub>No account · No telemetry · Works offline · Optional self-hosted sync</sub></p>
+  <sub>No account · No telemetry · Works offline · Optional sync, your server or your cloud</sub></p>
 
   <p>
     <a href="https://f-droid.org/packages/cc.poppi.scripta/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="64" /></a>
@@ -20,7 +20,7 @@
 
 ---
 
-**Scripta** is an open-source Markdown notebook built for people who want their writing to feel immediate and stay theirs. Notes open instantly, save locally, and remain fully available offline. There is no account, no feed, no telemetry — and synchronization is optional, self-hosted, and entirely under your control.
+**Scripta** is an open-source Markdown notebook built for people who want their writing to feel immediate and stay theirs. Notes open instantly, save locally, and remain fully available offline. There is no account, no feed, no telemetry — and synchronization is optional and entirely under your control: your own server, or your own WebDAV cloud.
 
 Write in clean Markdown on any screen, then switch to a beautifully typeset reading view when it is time to review, study, or simply enjoy what you wrote.
 
@@ -66,12 +66,13 @@ Write in clean Markdown on any screen, then switch to a beautifully typeset read
 - **Open files and folders natively** on Linux, Windows and macOS, or drag Markdown files and folders onto the window to import them.
 - **Backups without lock-in.** Export a ZIP archive or plain Markdown files at any time. The ZIP contains your notes plus the attachments already downloaded on this device; attachments that were never downloaded travel as metadata only, so download them first if you need a fully self-contained archive.
 
-## 🔄 Optional self-hosted sync
+## 🔄 Optional sync: your server or your cloud
 
-Synchronization is deliberately separate from the local experience: the app never waits for the network. When you connect it to the **notes-server** backend, changes are exchanged asynchronously and resolved with last-write-wins semantics per note.
+Synchronization is deliberately separate from the local experience: the app never waits for the network. In Settings you choose one of two transports, both pointing at infrastructure you control — Scripta operates no hosted sync service:
 
-- Backend source and Docker setup: [github.com/rizzonicola/Scripta-backend](https://github.com/rizzonicola/Scripta-backend)
-- The server is free software too, released under **GPLv3**.
+- **Scripta server (self-hosted).** Connect to the **notes-server** backend; changes are exchanged asynchronously and resolved with last-write-wins semantics per note. Backend source and Docker setup: [github.com/rizzonicola/Scripta-backend](https://github.com/rizzonicola/Scripta-backend) — free software too, released under **GPLv3**.
+- **WebDAV (Beta).** Sync through your own Nextcloud or another WebDAV cloud, using an app password. Your notes are stored **unencrypted** in a folder in your cloud, readable by whoever operates or can access that cloud.
+
 - Sync can run on launch, on note switch, on app lifecycle changes or after a configurable period of inactivity.
 - Authentication tokens are kept in the platform's secure storage.
 
@@ -182,7 +183,7 @@ Bug reports, feature ideas and pull requests are welcome. For larger changes, pl
 ## 🔒 Privacy and contact
 
 Scripta stores everything locally by default, contains no advertising,
-analytics or telemetry, and synchronizes only with a server you configure
+analytics or telemetry, and synchronizes only with a server or WebDAV cloud you configure
 yourself. Details are in the [Privacy Policy](PRIVACY.md). For privacy
 questions, security reports or anything else, write to
 [info@poppi.cc](mailto:info@poppi.cc).

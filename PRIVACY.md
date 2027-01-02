@@ -1,11 +1,11 @@
 # Privacy Policy
 
-Last updated: 28 December 2026
+Last updated: 2 January 2027
 
 Scripta is a local-first note-taking app. This policy describes what data the
 app handles and where it goes. The short version: **your notes stay on your
-device unless you explicitly configure synchronization with a server of your
-own choice.**
+device unless you explicitly configure synchronization with a server or
+WebDAV cloud of your own choice.**
 
 ## Data stored on your device
 
@@ -20,14 +20,18 @@ third-party trackers, and it does not use Google Play Services. Remote images
 referenced inside notes are not loaded over the network. External links are
 opened only when you tap them, in your browser or the app you choose.
 
-## Optional self-hosted synchronization
+## Optional synchronization
 
-Synchronization is optional and off until you configure it. If you connect
-Scripta to a sync server, the app sends your notes, attachments, settings and
-authentication data **only to the server address you entered**, which you or
-someone you trust operates. The developer does not receive, store or process
-that data and is not the operator of your server. The privacy practices of
-that server are the responsibility of whoever operates it; if you self-host,
+Synchronization is optional and off until you configure it. You choose one of
+two transports, both pointing at infrastructure you control: a self-hosted
+Scripta sync server, or your own WebDAV cloud (for example Nextcloud). In
+either case the app sends your notes, attachments, settings and
+authentication data **only to the address you entered**, which you or
+someone you trust operates. With WebDAV, your notes are stored unencrypted in
+a folder in your cloud, readable by whoever operates or can access that
+cloud. The developer does not receive, store or process that data and is not
+the operator of your server or cloud. The privacy practices of that server
+or cloud are the responsibility of whoever operates it; if you self-host,
 that is you.
 
 Authentication tokens are kept in the platform's secure storage where
@@ -41,8 +45,10 @@ its contents, so store exports accordingly.
 
 ## Permissions
 
-On Android, Scripta requests only the `INTERNET` permission, used for the
-optional synchronization described above. File and folder import uses the
+On Android, Scripta requests the `INTERNET` permission, used for the
+optional synchronization described above, and the local-network permission
+(`ACCESS_LOCAL_NETWORK`), requested only when you connect to a sync server
+or WebDAV cloud on your local network. File and folder import uses the
 system file picker / Storage Access Framework, so the app can access only
 what you select.
 
@@ -50,8 +56,8 @@ what you select.
 
 You can delete notes and attachments inside the app at any time, export
 everything before doing so, and remove all local data by uninstalling the
-app. Data synchronized to a server must be deleted on that server, by its
-operator.
+app. Data synchronized to a server or WebDAV cloud must be deleted there, by
+its operator.
 
 ## Children
 

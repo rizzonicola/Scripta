@@ -1,1 +1,1 @@
-Note Markdown local-first con sync self-hosted opzionale
+Note Markdown local-first, sync opzionale: server tuo o cloud WebDAV

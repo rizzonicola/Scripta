@@ -1,1 +1,1 @@
-Notes Markdown local-first avec synchro auto-hébergée en option
+Notes Markdown local-first, synchro optionnelle : votre serveur ou cloud WebDAV
