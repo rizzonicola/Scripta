@@ -364,6 +364,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get orderingResetFailed => 'Could not delete positioning data';
 
   @override
+  String get orderingResetSyncOrderingOff =>
+      'Turn ordering sync back on to delete positioning data';
+
+  @override
   String get quotaExceededTitle => 'Sync suspended';
 
   @override

@@ -111,6 +111,7 @@
   "deleteOrderingDataAction": "Delete data",
   "orderingDataDeleted": "Positioning data deleted",
   "orderingResetFailed": "Could not delete positioning data",
+  "orderingResetSyncOrderingOff": "Turn ordering sync back on to delete positioning data",
   "quotaExceededTitle": "Sync suspended",
   "quotaExceededMessage": "Your account storage is full. Changes stay on this device and will sync once you free up space or the administrator increases the quota.",
   "quotaExceededSnack": "Sync suspended: account storage quota reached.",

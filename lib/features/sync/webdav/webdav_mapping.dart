@@ -100,8 +100,6 @@ AttachmentRow attachmentDtoToRow(
 String noteContentHash(String content) =>
     sha256.convert(utf8.encode(content)).toString();
 
-int noteContentSize(String content) => utf8.encode(content).length;
-
 /// Hash+dimensione con UNA sola codifica UTF-8: il runner li calcola una
 /// volta per giro e li riusa in ogni ri-pianificazione (memoizzazione),
 /// invece di ri-hashare ogni nota a ogni piano.

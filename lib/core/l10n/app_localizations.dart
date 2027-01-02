@@ -762,6 +762,12 @@ abstract class AppLocalizations {
   /// **'Could not delete positioning data'**
   String get orderingResetFailed;
 
+  /// No description provided for @orderingResetSyncOrderingOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn ordering sync back on to delete positioning data'**
+  String get orderingResetSyncOrderingOff;
+
   /// No description provided for @quotaExceededTitle.
   ///
   /// In en, this message translates to:

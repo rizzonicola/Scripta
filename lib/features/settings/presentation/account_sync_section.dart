@@ -57,6 +57,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   /// dopo il primo frame e non deve restare selezionato il default.
   bool _transportChosenByUser = false;
   bool _webDavBusy = false;
+  bool _backendBusy = false;
   _WebDavPhase? _webDavPhase;
   bool _webDavLongWait = false;
   Timer? _webDavWaitTimer;
@@ -297,6 +298,21 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     BuildContext context,
     AppLocalizations l10n,
   ) async {
+    // WebDAV con sincronizzazione posizionamento spenta: il reset
+    // non verrebbe pubblicato nel manifest, quindi niente conferma
+    // né chiamata al provider (che ha la stessa guardia): si chiede
+    // di riattivare il toggle. Il backend invece cancella il blob
+    // lato server anche a toggle spento, comportamento invariato.
+    final config = ref.read(syncProvider);
+    if (config.isWebDav && !config.syncOrdering) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.orderingResetSyncOrderingOff),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     final confirmed = await _confirmDestructiveAction(
       context,
       l10n,
@@ -320,7 +336,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(ok ? l10n.orderingDataDeleted : l10n.orderingResetFailed),
+        content: Text(
+          ok
+              ? l10n.orderingDataDeleted
+              // Toggle spento nella finestra di conferma: stesso
+              // messaggio della guardia, non un fallimento generico.
+              : (ref.read(syncProvider).isWebDav &&
+                        !ref.read(syncProvider).syncOrdering
+                    ? l10n.orderingResetSyncOrderingOff
+                    : l10n.orderingResetFailed),
+        ),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -1444,11 +1469,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         ],
         selected: {_selectedTransport},
         showSelectedIcon: true,
-        style: SegmentedButton.styleFrom(
-          minimumSize: const Size(0, 48),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        onSelectionChanged: _webDavBusy
+        // Niente tapTargetSize shrinkWrap: con quello il selettore
+        // rendeva 40dp nonostante minimumSize 48.
+        style: SegmentedButton.styleFrom(minimumSize: const Size(0, 48)),
+        onSelectionChanged: (_webDavBusy || _backendBusy)
             ? null
             : (selection) {
                 setState(() {
@@ -1468,39 +1492,50 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     required bool expanded,
     required ValueChanged<bool> onChanged,
     required Widget child,
+    bool enabled = true,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Una sola etichetta per lo screen reader: quella dichiarata
+        // qui sul nodo pulsante/espanso. Il contenuto visivo è fuori
+        // dalla semantica (ExcludeSemantics sul contenuto +
+        // excludeFromSemantics sull'InkWell): senza, il Text del
+        // titolo si fonderebbe con la label e verrebbe annunciato
+        // due volte.
         Semantics(
+          container: true,
           button: true,
           expanded: expanded,
           label: title,
-          onTap: () => onChanged(!expanded),
+          onTap: enabled ? () => onChanged(!expanded) : null,
           child: InkWell(
-            onTap: () => onChanged(!expanded),
+            excludeFromSemantics: true,
+            onTap: enabled ? () => onChanged(!expanded) : null,
             borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 48),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w600,
+            child: ExcludeSemantics(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                  Icon(
-                    expanded
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
-                    size: 20,
-                    color: theme.colorScheme.primary,
-                  ),
-                ],
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1510,9 +1545,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
-  /// Form WebDAV geometricamente identico a quello backend: stessi tre
-  /// campi filled, stesse icone di posizione, stessa CTA piena.
-  /// Cambiano etichette, icona del primo campo, helper e testo CTA.
+  /// Form WebDAV con la stessa impostazione di quello backend (campi
+  /// filled, CTA piena), ma non identico: validazione con errorText e
+  /// focus, sezioni espandibili (aiuto password app, cartella
+  /// avanzata), fasi sulla CTA e attesa lunga dichiarata.
   /// Niente chip preset provider: il provider si rileva da URL/risposta.
   Widget _buildWebDavForm(
     BuildContext context,
@@ -1627,6 +1663,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           theme,
           title: l10n.appPasswordHelpTitle,
           expanded: _appPasswordHelpExpanded,
+          enabled: !busy,
           onChanged: (value) =>
               setState(() => _appPasswordHelpExpanded = value),
           child: Padding(
@@ -1643,6 +1680,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           theme,
           title: l10n.webdavAdvancedOptions,
           expanded: _webDavAdvancedExpanded,
+          enabled: !busy,
           onChanged: (value) => setState(() => _webDavAdvancedExpanded = value),
           child: Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -2107,7 +2145,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   ) async {
     // Niente doppi tap: un secondo flusso concorrente mostrerebbe
     // dialog sovrapposti e due collegamenti in gara.
-    if (_webDavBusy) return;
+    if (_webDavBusy || _backendBusy) return;
     final validated = _validateWebDavForm(l10n);
     if (validated == null) return;
     final url = validated.url;
@@ -2276,8 +2314,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     });
   }
 
-  /// Disconnetti backend: stessa conferma danger del WebDAV, niente
-  /// logout immediato al tocco.
+  /// Disconnetti backend: conferma danger con testi propri (diversi
+  /// da quelli WebDAV), niente logout immediato al tocco.
   Future<void> _confirmDisconnectBackend(AppLocalizations l10n) async {
     if (_disconnectingBackend) return;
     final theme = Theme.of(context);
@@ -2332,18 +2370,119 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     });
   }
 
-  /// Form backend storico, invariato: cambia solo il selettore sopra.
+  /// Login backend con busy allineato al collegamento WebDAV:
+  /// niente doppi tap, campi/selettore/occhio disabilitati durante
+  /// il login, busy rilasciato nel finally anche su eccezione.
+  Future<void> _loginBackend(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    if (_backendBusy || _webDavBusy) return;
+    final serverUrl = _serverUrlController.text.trim();
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+
+    if (serverUrl.isEmpty || username.isEmpty || password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.fillRequiredFields),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    // http in rete locale: conferma esplicita prima di inviare le
+    // credenziali in chiaro. Solo se l'URL è altrimenti valido,
+    // così un URL sbagliato mostra subito il suo errore.
+    var lanHttp = false;
+    try {
+      lanHttp = isLanHttpServerUrl(cleanServerUrl(serverUrl));
+    } on ServerUrlException {
+      lanHttp = false;
+    }
+    if (lanHttp && !await _confirmLanHttpConnection(l10n)) {
+      return;
+    }
+    if (!context.mounted || _backendBusy) return;
+
+    setState(() => _backendBusy = true);
+    var cancelledByUser = false;
+    var success = false;
+    try {
+      success = await ref
+          .read(syncProvider.notifier)
+          .login(
+            serverUrl: serverUrl,
+            username: username,
+            password: password,
+            // DATA-01: senza conferma esplicita il provider annulla
+            // il login e conserva dati e sessione precedente.
+            confirmAccountSwitch: (info) async {
+              final confirmed = await _confirmAccountSwitchWipe(l10n, info);
+              cancelledByUser = !confirmed;
+              return confirmed;
+            },
+          );
+    } catch (_) {
+      // Il provider traduce gli errori attesi in esito false; qui
+      // finisce solo l'inatteso: campi conservati, busy rilasciato
+      // nel finally, messaggio generico sotto.
+      success = false;
+    } finally {
+      if (mounted) setState(() => _backendBusy = false);
+    }
+    if (!context.mounted) return;
+    if (success) {
+      TextInput.finishAutofillContext();
+      _passwordController.clear();
+      // UX-05: «sincronizzazione completata» solo se la sync
+      // iniziale è davvero riuscita; se è fallita o sospesa,
+      // accesso riuscito + motivo.
+      final config = ref.read(syncProvider);
+      final syncOk = config.lastSyncMessageKind == SyncMessageKind.success;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            syncOk
+                ? l10n.syncSuccess
+                : '${l10n.loginSuccess}: '
+                      '${_cardMessage(l10n, config)?.text ?? l10n.syncFailed}',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } else {
+      final detail = _cardMessage(l10n, ref.read(syncProvider))?.text;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cancelledByUser
+                ? l10n.loginCancelledLocalDataKept
+                : detail ?? l10n.syncFailed,
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  /// Form backend: stessi campi di sempre, con busy allineato a
+  /// quello WebDAV (campi, occhio password e selettore disabilitati
+  /// durante il login, niente doppi tap).
   Widget _buildBackendForm(
     BuildContext context,
     ThemeData theme,
     SyncConfig syncConfig,
     AppLocalizations l10n,
   ) {
+    final busy = _backendBusy || syncConfig.isSyncing;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         TextField(
           controller: _serverUrlController,
+          enabled: !busy,
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.url],
@@ -2371,6 +2510,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         const SizedBox(height: 12),
         TextField(
           controller: _usernameController,
+          enabled: !busy,
           textInputAction: TextInputAction.next,
           textCapitalization: TextCapitalization.none,
           autofillHints: const [AutofillHints.username],
@@ -2385,9 +2525,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         const SizedBox(height: 12),
         TextField(
           controller: _passwordController,
+          enabled: !busy,
           obscureText: _obscurePassword,
           textInputAction: TextInputAction.done,
           autofillHints: const [AutofillHints.password],
+          onSubmitted: (_) {
+            if (!busy) _loginBackend(context, l10n);
+          },
           decoration: InputDecoration(
             labelText: l10n.passwordLabel,
             prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
@@ -2399,11 +2543,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     : Icons.visibility_off_outlined,
                 size: 20,
               ),
-              onPressed: () {
-                setState(() {
-                  _obscurePassword = !_obscurePassword;
-                });
-              },
+              onPressed: busy
+                  ? null
+                  : () {
+                      setState(() {
+                        _obscurePassword = !_obscurePassword;
+                      });
+                    },
             ),
           ),
         ),
@@ -2412,7 +2558,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
           width: double.infinity,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-            icon: syncConfig.isSyncing
+            icon: busy
                 ? SizedBox(
                     width: 18,
                     height: 18,
@@ -2422,101 +2568,8 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                     ),
                   )
                 : const Icon(Icons.login_rounded, size: 18),
-            label: Text(
-              syncConfig.isSyncing ? l10n.syncing : l10n.connectLogin,
-            ),
-            onPressed: syncConfig.isSyncing
-                ? null
-                : () async {
-                    final serverUrl = _serverUrlController.text.trim();
-                    final username = _usernameController.text.trim();
-                    final password = _passwordController.text;
-
-                    if (serverUrl.isEmpty ||
-                        username.isEmpty ||
-                        password.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(l10n.fillRequiredFields),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                      return;
-                    }
-
-                    // http in rete locale: conferma esplicita
-                    // prima di inviare le credenziali in chiaro.
-                    // Solo se l'URL è altrimenti valido, così un
-                    // URL sbagliato mostra subito il suo errore.
-                    var lanHttp = false;
-                    try {
-                      lanHttp = isLanHttpServerUrl(cleanServerUrl(serverUrl));
-                    } on ServerUrlException {
-                      lanHttp = false;
-                    }
-                    if (lanHttp && !await _confirmLanHttpConnection(l10n)) {
-                      return;
-                    }
-                    if (!context.mounted) return;
-
-                    var cancelledByUser = false;
-                    final success = await ref
-                        .read(syncProvider.notifier)
-                        .login(
-                          serverUrl: serverUrl,
-                          username: username,
-                          password: password,
-                          // DATA-01: senza conferma esplicita il
-                          // provider annulla il login e conserva
-                          // dati e sessione precedente.
-                          confirmAccountSwitch: (info) async {
-                            final confirmed = await _confirmAccountSwitchWipe(
-                              l10n,
-                              info,
-                            );
-                            cancelledByUser = !confirmed;
-                            return confirmed;
-                          },
-                        );
-
-                    if (!context.mounted) return;
-                    if (success) {
-                      TextInput.finishAutofillContext();
-                      _passwordController.clear();
-                      // UX-05: «sincronizzazione completata» solo se
-                      // la sync iniziale è davvero riuscita; se è
-                      // fallita o sospesa, accesso riuscito + motivo.
-                      final config = ref.read(syncProvider);
-                      final syncOk =
-                          config.lastSyncMessageKind == SyncMessageKind.success;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            syncOk
-                                ? l10n.syncSuccess
-                                : '${l10n.loginSuccess}: '
-                                      '${_cardMessage(l10n, config)?.text ?? l10n.syncFailed}',
-                          ),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    } else {
-                      final detail = _cardMessage(
-                        l10n,
-                        ref.read(syncProvider),
-                      )?.text;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            cancelledByUser
-                                ? l10n.loginCancelledLocalDataKept
-                                : detail ?? l10n.syncFailed,
-                          ),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    }
-                  },
+            label: Text(busy ? l10n.syncing : l10n.connectLogin),
+            onPressed: busy ? null : () => _loginBackend(context, l10n),
           ),
         ),
       ],

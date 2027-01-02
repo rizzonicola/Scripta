@@ -54,11 +54,7 @@ import '../webdav/webdav_state_store.dart';
 import 'sync_settings_gateway.dart';
 
 export '../webdav/webdav_connect.dart'
-    show
-        WebDavConnectError,
-        WebDavConnectException,
-        WebDavConnectPreview,
-        webDavErrorMessage;
+    show WebDavConnectError, WebDavConnectException, WebDavConnectPreview;
 
 final syncApiServiceProvider = Provider<SyncApiService>((ref) {
   final service = SyncApiService.withLocalizations(
@@ -3816,11 +3812,55 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<bool> resetOrdering() async {
     if (!state.isAuthenticated) return false;
     if (state.isWebDav) {
+      // Toggle posizionamento spento: il giro NON pubblicherebbe il
+      // blob vuoto (ordering escluso dal piano), quindi azzerare
+      // localmente e dichiarare successo sarebbe falso. Nessuna
+      // mutazione locale, nessuna rete: la UI chiede di riattivarlo.
+      if (!state.syncOrdering) return false;
       // Ordering nel manifest: azzera localmente e lascia che il giro
       // pubblichi il blob vuoto con versione incrementata dal planner.
-      // Un errore DAO/refresh è un esito false, non un'eccezione per
-      // la UI (che altrimenti resterebbe col flag busy appeso).
+      // Come nel ramo backend, validazione URL e gate LAN vengono
+      // PRIMA dell'azzeramento locale: un URL salvato invalido o un
+      // gate negato non devono lasciare il posizionamento locale
+      // azzerato senza pubblicazione. Un errore DAO/refresh è un
+      // esito false, non un'eccezione per la UI (che altrimenti
+      // resterebbe col flag busy appeso).
+      final generation = _sessionGeneration;
       try {
+        final credentials = await _secureStorage.getWebDavCredentials();
+        if (credentials == null ||
+            _inTransition ||
+            !_isCurrentSession(generation) ||
+            !state.isAuthenticated ||
+            !state.isWebDav ||
+            !state.syncOrdering ||
+            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+          return false;
+        }
+        final urlProblem = _savedUrlProblem(credentials.url);
+        if (urlProblem != null) {
+          if (_isCurrentSession(generation) && !_inTransition) {
+            _reportInvalidSavedUrl(urlProblem);
+          }
+          return false;
+        }
+        if (!await _localNetworkGate(interactive: true, url: credentials.url)) {
+          if (_isCurrentSession(generation) && !_inTransition && mounted) {
+            _reportLocalNetworkDenied();
+          }
+          return false;
+        }
+        // Riverifica dopo il gate: switch, disconnect o toggle
+        // spento nella finestra del prompt = nessuna mutazione.
+        if (!mounted ||
+            _inTransition ||
+            !_isCurrentSession(generation) ||
+            !state.isAuthenticated ||
+            !state.isWebDav ||
+            !state.syncOrdering ||
+            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+          return false;
+        }
         final changed = await _applyOrdering(const {});
         _orderingSnapshot = '';
         if (changed) {

@@ -117,6 +117,10 @@ class _FakeSyncNotifier extends SyncNotifier {
   bool resetStateThrows = false;
   Completer<void>? resetStateGate;
   int logoutCalls = 0;
+  int loginCalls = 0;
+  bool loginThrows = false;
+  Completer<void>? loginGate;
+  int resetOrderingCalls = 0;
   int acceptFullResyncCalls = 0;
   int dismissFullResyncCalls = 0;
   int triggerSyncCalls = 0;
@@ -248,6 +252,33 @@ class _FakeSyncNotifier extends SyncNotifier {
   }
 
   @override
+  Future<bool> login({
+    required String serverUrl,
+    required String username,
+    required String password,
+    AccountSwitchConfirmation? confirmAccountSwitch,
+  }) async {
+    loginCalls++;
+    if (loginGate != null) await loginGate!.future;
+    if (loginThrows) throw StateError('login esploso');
+    state = state.copyWith(
+      transport: SyncTransport.backend,
+      serverUrl: serverUrl,
+      username: () => username,
+      isAuthenticated: true,
+      isOnline: true,
+      lastSyncMessageKind: () => SyncMessageKind.success,
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> resetOrdering() async {
+    resetOrderingCalls++;
+    return true;
+  }
+
+  @override
   Future<void> logout() async {
     logoutCalls++;
     state = state.copyWith(isAuthenticated: false, isOnline: false);
@@ -260,6 +291,8 @@ Future<_FakeSyncNotifier> _pumpSection(
   Size? surfaceSize,
   double textScale = 1,
   bool memoryOnlyCredentials = false,
+  Locale locale = const Locale('en'),
+  bool disableAnimations = false,
 }) async {
   if (surfaceSize != null) {
     tester.view.physicalSize = surfaceSize;
@@ -292,11 +325,14 @@ Future<_FakeSyncNotifier> _pumpSection(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
+        locale: locale,
         localizationsDelegates: kAppLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: disableAnimations,
+          ),
           child: child!,
         ),
         home: const Scaffold(
@@ -1849,4 +1885,283 @@ void main() {
       expect(notifier.triggerSyncCalls, 0);
     },
   );
+
+  // --- Busy backend + semantica + l10n + reduce-motion (batch finale) ---
+
+  Future<void> fillBackendForm(WidgetTester tester) async {
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://backend.example.com');
+    await tester.enterText(fields.at(1), 'mario.rossi');
+    await tester.enterText(fields.at(2), 'password');
+    await tester.pump();
+  }
+
+  testWidgets('login backend in corso: campi, selettore, occhio e CTA '
+      'disabilitati, niente doppi tap', (tester) async {
+    final notifier = await _pumpSection(tester);
+    notifier.loginGate = Completer<void>();
+    await fillBackendForm(tester);
+
+    final cta = find.ancestor(
+      of: find.text('Login / Connect to Server'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pump();
+    expect(tester.getSize(cta).height, greaterThanOrEqualTo(48));
+    await tester.tap(cta);
+    await tester.pump();
+    expect(notifier.loginCalls, 1);
+
+    final fields = tester.widgetList<TextField>(find.byType(TextField));
+    expect(fields.every((f) => f.enabled == false), isTrue);
+    final segmented = tester.widget<SegmentedButton<SyncTransport>>(
+      find.byType(SegmentedButton<SyncTransport>),
+    );
+    expect(segmented.onSelectionChanged, isNull);
+    final eye = find.byType(IconButton);
+    expect(tester.widget<IconButton>(eye).onPressed, isNull);
+    expect(tester.getSize(eye).height, greaterThanOrEqualTo(48));
+    // A busy la CTA si etichetta Syncing: la si ritrova da lì.
+    final busyCta = find.ancestor(
+      of: find.text('Syncing...'),
+      matching: find.byType(FilledButton),
+    );
+    expect(tester.widget<FilledButton>(busyCta).onPressed, isNull);
+
+    // Secondo tap sulla CTA disabilitata: nessun secondo login.
+    await tester.tap(busyCta, warnIfMissed: false);
+    await tester.pump();
+    expect(notifier.loginCalls, 1);
+
+    notifier.loginGate!.complete();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(notifier.loginCalls, 1);
+    expect(find.text('Disconnect'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('login backend con eccezione: busy rilasciato, riprovabile', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(tester);
+    notifier.loginThrows = true;
+    await fillBackendForm(tester);
+
+    final cta = find.ancestor(
+      of: find.text('Login / Connect to Server'),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(cta);
+    await tester.pump();
+    await tester.tap(cta);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(notifier.loginCalls, 1);
+    expect(tester.widget<FilledButton>(cta).onPressed, isNotNull);
+    final fields = tester.widgetList<TextField>(find.byType(TextField));
+    expect(fields.every((f) => f.enabled == true), isTrue);
+    final segmented = tester.widget<SegmentedButton<SyncTransport>>(
+      find.byType(SegmentedButton<SyncTransport>),
+    );
+    expect(segmented.onSelectionChanged, isNotNull);
+    expect(
+      find.text('Synchronization failed (check connection)'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('sezione espandibile: una sola etichetta semantica, azione tap, '
+      'stato espanso, target 48', (tester) async {
+    final handle = tester.ensureSemantics();
+    await _pumpSection(tester, surfaceSize: const Size(800, 2400));
+    await tester.tap(find.text('WebDAV'));
+    await tester.pumpAndSettle();
+
+    final title = find.text('Advanced options');
+    await tester.ensureVisible(title);
+    await tester.pump();
+    // Label singola (niente duplicazione label esterna + Text):
+    // un solo nodo semantico porta il titolo, come pulsante con
+    // azione di espansione e stato collassato/espanso.
+    // Il nodo si ritrova dal widget Semantics che dichiara la
+    // label: matchesSemantics con label esatta prova che il titolo
+    // non è duplicato nel nodo fuso.
+    Finder titleSemantics() => find.ancestor(
+      of: title,
+      matching: find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == 'Advanced options',
+      ),
+    );
+
+    expect(titleSemantics(), findsOneWidget);
+    expect(
+      tester.getSemantics(titleSemantics()),
+      matchesSemantics(
+        label: 'Advanced options',
+        isButton: true,
+        isFocusable: true,
+        hasFocusAction: true,
+        hasTapAction: true,
+        hasExpandedState: true,
+        isExpanded: false,
+      ),
+    );
+    final row = find.ancestor(of: title, matching: find.byType(InkWell));
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+
+    await tester.tap(title);
+    await tester.pump();
+    expect(titleSemantics(), findsOneWidget);
+    expect(
+      tester.getSemantics(titleSemantics()),
+      matchesSemantics(
+        label: 'Advanced options',
+        isButton: true,
+        isFocusable: true,
+        hasFocusAction: true,
+        hasTapAction: true,
+        hasExpandedState: true,
+        isExpanded: true,
+      ),
+    );
+    expect(find.text('Folder name'), findsOneWidget);
+    handle.dispose();
+  });
+
+  for (final c in [
+    (
+      locale: const Locale('it'),
+      backend: 'Server Scripta',
+      login: 'Login / Connetti al Server',
+      connect: 'Collega e sincronizza',
+      help: 'Come creare una password app',
+      advanced: 'Opzioni avanzate',
+      ordering: 'Sincronizza ordinamento',
+      deleteOrdering: 'Elimina dati di posizionamento',
+      orderingOff:
+          "Riattiva la sincronizzazione dell'ordinamento per eliminare "
+          'i dati di posizionamento',
+    ),
+    (
+      locale: const Locale('fr'),
+      backend: 'Serveur Scripta',
+      login: 'Connexion au serveur',
+      connect: 'Connecter et synchroniser',
+      help: "Comment créer un mot de passe d'application",
+      advanced: 'Options avancées',
+      ordering: "Synchroniser l'ordre",
+      deleteOrdering: 'Supprimer les données de positionnement',
+      orderingOff:
+          "Réactivez la synchronisation de l'ordre pour supprimer "
+          'les données de positionnement',
+    ),
+  ]) {
+    testWidgets(
+      'card e azioni principali in ${c.locale.languageCode}: selettore, '
+      'form, espandibili, reset ordering a toggle spento',
+      (tester) async {
+        await _pumpSection(tester, locale: c.locale);
+        expect(find.text(c.backend), findsOneWidget);
+        expect(find.text('WebDAV'), findsOneWidget);
+        expect(find.text(c.login), findsOneWidget);
+        final segmented = find.byType(SegmentedButton<SyncTransport>);
+        expect(tester.getSize(segmented).height, greaterThanOrEqualTo(48));
+
+        await tester.tap(find.text('WebDAV'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text(c.connect), findsOneWidget);
+        expect(find.text(c.help), findsOneWidget);
+        expect(find.text(c.advanced), findsOneWidget);
+
+        // Connesso WebDAV, toggle posizionamento spento: il reset
+        // chiede di riattivarlo, senza dialog né chiamata provider.
+        final notifier = await _pumpSection(
+          tester,
+          locale: c.locale,
+          config: const SyncConfig(
+            transport: SyncTransport.webdav,
+            username: 'mario.rossi',
+            webdavHost: 'cloud.example.com',
+            webdavFolder: 'Note',
+            isAuthenticated: true,
+            isOnline: true,
+            quotaKnown: false,
+            syncOrdering: false,
+          ),
+        );
+        expect(find.text(c.ordering), findsOneWidget);
+        final deleteOrdering = find.text(c.deleteOrdering);
+        await tester.ensureVisible(deleteOrdering);
+        await tester.pump();
+        final button = find.ancestor(
+          of: deleteOrdering,
+          matching: find.byType(TextButton),
+        );
+        expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+        await tester.tap(deleteOrdering);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text(c.orderingOff), findsOneWidget);
+        expect(notifier.resetOrderingCalls, 0);
+        await tester.pump(const Duration(seconds: 5));
+      },
+    );
+  }
+
+  testWidgets('reduce-motion: switch form e sezione espandibile istantanei, '
+      'dialog senza transizione', (tester) async {
+    await _pumpSection(tester, disableAnimations: true);
+    final switcher = tester.widget<AnimatedSwitcher>(
+      find.byType(AnimatedSwitcher),
+    );
+    expect(switcher.duration, Duration.zero);
+
+    await tester.tap(find.text('WebDAV'));
+    await tester.pump();
+    expect(find.text('Your cloud address'), findsOneWidget);
+    expect(find.text('Backend Server URL'), findsNothing);
+
+    final advanced = find.text('Advanced options');
+    await tester.ensureVisible(advanced);
+    await tester.pump();
+    await tester.tap(advanced);
+    await tester.pump();
+    expect(find.text('Folder name'), findsOneWidget);
+
+    await _pumpSection(
+      tester,
+      disableAnimations: true,
+      config: const SyncConfig(
+        transport: SyncTransport.webdav,
+        username: 'mario.rossi',
+        webdavHost: 'cloud.example.com',
+        webdavFolder: 'Note',
+        isAuthenticated: true,
+        isOnline: true,
+        quotaKnown: false,
+      ),
+    );
+    final disconnect = find.text('Disconnect');
+    await tester.ensureVisible(disconnect);
+    await tester.pump();
+    await tester.tap(disconnect);
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    // Nessuna dissolvenza in corso: ogni FadeTransition del dialog
+    // è già a opacità piena dopo un solo frame.
+    final fades = tester.widgetList<FadeTransition>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(FadeTransition),
+      ),
+    );
+    for (final fade in fades) {
+      expect(fade.opacity.value, 1);
+    }
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
 }

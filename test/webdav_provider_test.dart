@@ -100,6 +100,7 @@ class MockStorage extends SecureStorageService {
 
 class DenyingLocalNetwork extends LocalNetworkPermissionService {
   final List<bool> interactiveCalls = [];
+  bool deny = true;
 
   @override
   Future<LocalNetworkPermissionResult> ensureForUrl(
@@ -107,7 +108,9 @@ class DenyingLocalNetwork extends LocalNetworkPermissionService {
     required bool interactive,
   }) async {
     interactiveCalls.add(interactive);
-    return LocalNetworkPermissionResult.denied;
+    return deny
+        ? LocalNetworkPermissionResult.denied
+        : LocalNetworkPermissionResult.granted;
   }
 }
 
@@ -1533,6 +1536,62 @@ void main() {
       foldersDao.throwOnGetActive = true;
       expect(await notifier.resetOrdering(), isFalse);
       expect(container.read(syncProvider).isAuthenticated, isTrue);
+    },
+  );
+
+  test(
+    'resetOrdering WebDAV: toggle spento o gate negato = false senza '
+    'azzerare il posizionamento locale né fare rete; toggle acceso '
+    'azzera e pubblica',
+    () async {
+      final gate = DenyingLocalNetwork()..deny = false;
+      final container = makeContainer(localNetworkPermission: gate);
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      await FoldersDao().upsert(
+        const FolderRow(
+          id: 'folder-1',
+          name: 'Cartella',
+          parentId: null,
+          isExpanded: true,
+          orderIndex: 3,
+          updatedAt: 1000,
+          deletedAt: null,
+        ),
+      );
+      Future<int> orderIndex() async =>
+          (await FoldersDao().getActive()).single.orderIndex;
+
+      // Toggle spento: falso successo vietato, locale intatto, no rete.
+      await notifier.setSyncOrdering(false);
+      final requestsBefore = server.requests.length;
+      expect(await notifier.resetOrdering(), isFalse);
+      expect(await orderIndex(), 3);
+      expect(server.requests.length, requestsBefore);
+
+      // Toggle acceso ma gate LAN negato: validazione/gate precedono
+      // l'azzeramento locale, come nel ramo backend.
+      await notifier.setSyncOrdering(true);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      gate.deny = true;
+      gate.interactiveCalls.clear();
+      expect(await notifier.resetOrdering(), isFalse);
+      expect(gate.interactiveCalls, contains(true));
+      expect(await orderIndex(), 3);
+
+      // Toggle acceso e gate superato: comportamento invariato.
+      gate.deny = false;
+      expect(await notifier.resetOrdering(), isTrue);
+      expect(await orderIndex(), 0);
     },
   );
 

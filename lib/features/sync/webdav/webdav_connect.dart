@@ -16,9 +16,9 @@ import 'webdav_manifest.dart';
 ///   solo-in-memoria, file sconosciuti, mismatch di vault e necessità di
 ///   wipe per cambio identità.
 /// - Gli errori sono [WebDavException] tipizzati (kind stabile): la UI li
-///   mappa su chiavi l10n `webdav_error_<kind>`; finché le chiavi non
-///   esistono, [webDavErrorMessage] fornisce il testo di stato. Nessun
-///   errore contiene credenziali, URL o corpi di risposta del server.
+///   mappa su chiavi l10n `webdav_error_<kind>` e
+///   `webdav_connect_error_<error>`. Nessun errore contiene
+///   credenziali, URL o corpi di risposta del server.
 /// - La password app Nextcloud incollata a gruppi con spazi viene
 ///   normalizzata (pattern stretto del client); una password generica
 ///   con spazi e simboli resta intatta.
@@ -59,7 +59,6 @@ class WebDavConnectPreview {
     this.quotaKnown = false,
     this.quotaUsedBytes,
     this.quotaAvailableBytes,
-    this.preconditionsSupported,
     this.remoteNoteBytes = 0,
     this.remoteAttachmentCount = 0,
     this.remoteAttachmentBytes = 0,
@@ -127,10 +126,6 @@ class WebDavConnectPreview {
   final int? quotaUsedBytes;
   final int? quotaAvailableBytes;
 
-  /// Esito test reale precondizioni; null = non testato in anteprima
-  /// (il test scrive un file di prova: avviene al connect, non qui).
-  final bool? preconditionsSupported;
-
   /// Serve una conferma esplicita dell'anteprima prima del primo sync:
   /// dati su entrambi i lati, vault diverso, HTTP LAN, file sconosciuti,
   /// credenziali solo in memoria, manifest recuperato dal prev, o
@@ -152,115 +147,6 @@ class WebDavConnectPreview {
       'local: $localNoteCount, remote: $remoteNoteCount, '
       'empty: $remoteEmpty, unknown: $remoteHasUnknownFiles, '
       'vaultMismatch: $vaultMismatch, wipe: $requiresAccountSwitchWipe)';
-}
-
-/// Testo di stato per un errore WebDAV, senza credenziali né URL.
-/// Chiavi l10n concordate con la UI: `webdav_error_<kind.name>` e
-/// `webdav_connect_error_<error.name>`; questi testi italiani sono il
-/// fallback finché la UI non mappa le chiavi.
-String webDavErrorMessage(Object error) {
-  if (error is WebDavConnectException) {
-    return switch (error.error) {
-      WebDavConnectError.manifestMissingWithFiles =>
-        'Sincronizzazione sospesa: nella cartella ci sono file ma manca '
-            'il manifest Scripta. Dati locali conservati.',
-      WebDavConnectError.manifestUnreadable =>
-        'Sincronizzazione sospesa: manifest remoto illeggibile. '
-            'Dati locali conservati.',
-      WebDavConnectError.vaultMismatch =>
-        'Sincronizzazione sospesa: la cartella contiene una libreria '
-            'diversa da quella di questo dispositivo.',
-      WebDavConnectError.confirmationRequired =>
-        'Collegamento annullato: conferma richiesta.',
-      WebDavConnectError.accountSwitchConfirmationRequired =>
-        'Sincronizzazione sospesa: l\'account salvato non corrisponde '
-            'ai dati locali. Ricollega per confermare.',
-      WebDavConnectError.localNetworkPermissionDenied =>
-        'Accesso alla rete locale negato: consenti a Scripta di '
-            'accedere ai dispositivi sulla rete locale per raggiungere '
-            'un server WebDAV in LAN.',
-      WebDavConnectError.localStateUnreadable =>
-        'Sincronizzazione sospesa per proteggere i dati: lo stato di '
-            'sincronizzazione locale è illeggibile o di una versione '
-            'più recente. Nulla è stato adottato o cancellato in '
-            'automatico.',
-      WebDavConnectError.localStateInconsistent =>
-        'Sincronizzazione sospesa per proteggere i dati: lo stato di '
-            'sincronizzazione locale è incompleto. Nulla è stato '
-            'adottato o cancellato in automatico.',
-      WebDavConnectError.remoteStateRegressed =>
-        'Sincronizzazione sospesa per proteggere i dati: la libreria '
-            'nella cartella cloud sembra più vecchia o diversa da '
-            'quella sincronizzata da questo dispositivo. Nulla è '
-            'stato adottato o cancellato in automatico.',
-    };
-  }
-  if (error is WebDavException) {
-    return switch (error.kind) {
-      WebDavErrorKind.authentication =>
-        'Credenziali WebDAV rifiutate: controlla username e password app. '
-            'Con la verifica in due passaggi serve una password app.',
-      WebDavErrorKind.forbidden =>
-        'Accesso WebDAV negato: permessi insufficienti o cartella in '
-            'sola lettura.',
-      WebDavErrorKind.notFound =>
-        'Cartella WebDAV non trovata: controlla indirizzo e cartella.',
-      WebDavErrorKind.notWebDav =>
-        'Il server non sembra offrire WebDAV a questo indirizzo.',
-      WebDavErrorKind.parentMissing =>
-        'Percorso WebDAV incompleto: manca una cartella genitore.',
-      WebDavErrorKind.preconditionFailed =>
-        'Sincronizzazione non riuscita: la libreria remota è cambiata '
-            'durante il giro, riprova.',
-      WebDavErrorKind.locked =>
-        'Sincronizzazione non riuscita: risorsa bloccata dal server, '
-            'riprova tra poco.',
-      WebDavErrorKind.tooLarge =>
-        'Un file è troppo grande per il server WebDAV.',
-      WebDavErrorKind.rateLimited =>
-        'Sincronizzazione non riuscita: limite di richieste raggiunto, '
-            'riprova tra poco.',
-      WebDavErrorKind.quotaExceeded =>
-        'Sincronizzazione sospesa: spazio di archiviazione esaurito '
-            'nella cartella cloud.',
-      WebDavErrorKind.redirect =>
-        'L\'indirizzo WebDAV è cambiato (redirect): riconfigura il '
-            'collegamento con il nuovo indirizzo.',
-      WebDavErrorKind.serverError =>
-        'Sincronizzazione non riuscita: server temporaneamente occupato.',
-      WebDavErrorKind.httpError =>
-        'Sincronizzazione non riuscita: errore del server WebDAV.',
-      WebDavErrorKind.network =>
-        'Sincronizzazione non riuscita: server non raggiungibile.',
-      WebDavErrorKind.tls =>
-        'Connessione sicura non riuscita: certificato del server non '
-            'valido o non verificabile.',
-      WebDavErrorKind.digestOnly =>
-        'Il server offre solo autenticazione Digest, non supportata: '
-            'serve Basic con password app.',
-      WebDavErrorKind.localError =>
-        'Sincronizzazione non riuscita: errore locale durante il '
-            'trasferimento di un file.',
-      WebDavErrorKind.timeout =>
-        'Sincronizzazione non riuscita: tempo scaduto durante la '
-            'connessione al server.',
-      WebDavErrorKind.invalidResponse =>
-        'Sincronizzazione non riuscita: risposta del server non valida.',
-      WebDavErrorKind.unsupportedFormat =>
-        'La libreria remota usa un formato più recente: aggiorna '
-            'Scripta per sincronizzarla.',
-      WebDavErrorKind.checksumMismatch =>
-        'Sincronizzazione sospesa: dati remoti corrotti o incompleti. '
-            'Dati locali conservati.',
-      WebDavErrorKind.validation =>
-        'Sincronizzazione sospesa: dati remoti non validi. '
-            'Dati locali conservati.',
-      WebDavErrorKind.invalidConfig =>
-        'Configurazione WebDAV non valida: controlla indirizzo, '
-            'username e cartella.',
-    };
-  }
-  return 'Sincronizzazione non riuscita: errore interno.';
 }
 
 /// Esito della risoluzione indirizzo: URL DAV completo canonicalizzato

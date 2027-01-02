@@ -111,6 +111,7 @@
   "deleteOrderingDataAction": "Elimina dati",
   "orderingDataDeleted": "Dati di posizionamento eliminati",
   "orderingResetFailed": "Impossibile eliminare i dati di posizionamento",
+  "orderingResetSyncOrderingOff": "Riattiva la sincronizzazione dell'ordinamento per eliminare i dati di posizionamento",
   "quotaExceededTitle": "Sincronizzazione sospesa",
   "quotaExceededMessage": "Lo spazio di archiviazione dell'account è esaurito. Le modifiche restano su questo dispositivo e verranno sincronizzate quando liberi spazio o l'amministratore aumenta la quota.",
   "quotaExceededSnack": "Sincronizzazione sospesa: quota di archiviazione dell'account raggiunta.",

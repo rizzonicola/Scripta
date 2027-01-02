@@ -367,6 +367,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'Impossible de supprimer les données de positionnement';
 
   @override
+  String get orderingResetSyncOrderingOff =>
+      'Réactivez la synchronisation de l\'ordre pour supprimer les données de positionnement';
+
+  @override
   String get quotaExceededTitle => 'Synchronisation suspendue';
 
   @override

@@ -15,7 +15,6 @@ import 'package:scripta/core/services/secure_storage_service.dart'
 import 'package:scripta/features/attachments/services/attachment_store.dart';
 import 'package:scripta/features/sync/webdav/webdav_attachment_adapter.dart';
 import 'package:scripta/features/sync/webdav/webdav_client.dart';
-import 'package:scripta/features/sync/webdav/webdav_connect.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
 import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 import 'package:scripta/features/sync/webdav/webdav_runner.dart';
@@ -1822,7 +1821,7 @@ void main() {
     },
   );
 
-  test('401: errore tipizzato senza credenziali nel messaggio', () async {
+  test('401: errore tipizzato senza credenziali né URL', () async {
     final bad = FakeWebDavServer(password: 'altra-password');
     bad.seedCollection(baseSegments);
     await a.on(() => NotesDao().upsert(note(2)));
@@ -1832,8 +1831,10 @@ void main() {
     } on WebDavException catch (e) {
       expect(e.kind, WebDavErrorKind.authentication);
       expect(e.retryable, isFalse);
-      expect(webDavErrorMessage(e), isNot(contains('app-password')));
-      expect(webDavErrorMessage(e), isNot(contains('cloud.example.com')));
+      // L'errore tipizzato non trasporta credenziali né URL: la UI
+      // mostra solo il testo l10n mappato dal kind.
+      expect(e.toString(), isNot(contains('app-password')));
+      expect(e.toString(), isNot(contains('cloud.example.com')));
     }
   });
 
