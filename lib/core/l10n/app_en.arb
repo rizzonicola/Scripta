@@ -145,6 +145,7 @@
   "webdavPlainNotesNotice": "Notes are stored unencrypted in your cloud folder",
   "webdavDisconnectTitle": "Disconnect WebDAV?",
   "webdavDisconnectMessage": "Your notes stay untouched on this device and in your cloud folder. Scripta only forgets the credentials for this connection.",
+  "webdavDisconnectFailed": "Disconnect failed: the WebDAV credentials were not removed. Try again.",
   "webdavLanHttpWarningTitle": "Unencrypted connection on the local network or VPN",
   "webdavLanHttpWarningMessage": "This cloud is reached over http:// on your local network or VPN: your app password and notes travel unencrypted and can be read by anyone on the same network. Only continue on a network you trust, and use a dedicated app password you can revoke.",
   "webdavCredentialConfirmTitle": "Send credentials to this host?",

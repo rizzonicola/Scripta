@@ -477,6 +477,10 @@ class AppLocalizationsIt extends AppLocalizations {
       'Le note restano intatte su questo dispositivo e nella tua cartella cloud. Scripta dimentica solo le credenziali di questa connessione.';
 
   @override
+  String get webdavDisconnectFailed =>
+      'Disconnessione non riuscita: le credenziali WebDAV non sono state rimosse. Riprova.';
+
+  @override
   String get webdavLanHttpWarningTitle =>
       'Connessione non cifrata sulla rete locale o VPN';
 

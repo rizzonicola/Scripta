@@ -476,6 +476,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Your notes stay untouched on this device and in your cloud folder. Scripta only forgets the credentials for this connection.';
 
   @override
+  String get webdavDisconnectFailed =>
+      'Disconnect failed: the WebDAV credentials were not removed. Try again.';
+
+  @override
   String get webdavLanHttpWarningTitle =>
       'Unencrypted connection on the local network or VPN';
 

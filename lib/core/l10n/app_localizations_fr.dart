@@ -480,6 +480,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'Vos notes restent intactes sur cet appareil et dans votre dossier cloud. Scripta oublie uniquement les identifiants de cette connexion.';
 
   @override
+  String get webdavDisconnectFailed =>
+      'Échec de la déconnexion : les identifiants WebDAV n\'ont pas été supprimés. Réessayez.';
+
+  @override
   String get webdavLanHttpWarningTitle =>
       'Connexion non chiffrée sur le réseau local ou le VPN';
 

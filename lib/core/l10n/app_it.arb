@@ -145,6 +145,7 @@
   "webdavPlainNotesNotice": "Le note sono in chiaro nella tua cartella cloud",
   "webdavDisconnectTitle": "Disconnettere WebDAV?",
   "webdavDisconnectMessage": "Le note restano intatte su questo dispositivo e nella tua cartella cloud. Scripta dimentica solo le credenziali di questa connessione.",
+  "webdavDisconnectFailed": "Disconnessione non riuscita: le credenziali WebDAV non sono state rimosse. Riprova.",
   "webdavLanHttpWarningTitle": "Connessione non cifrata sulla rete locale o VPN",
   "webdavLanHttpWarningMessage": "Questo cloud viene raggiunto in http:// sulla rete locale o VPN: password app e note viaggiano non cifrate e possono essere lette da chiunque sulla stessa rete. Continua solo su una rete fidata e usa una password app dedicata, revocabile in qualsiasi momento.",
   "webdavCredentialConfirmTitle": "Inviare le credenziali a questo host?",

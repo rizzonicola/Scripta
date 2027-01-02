@@ -145,6 +145,7 @@
   "webdavPlainNotesNotice": "Les notes sont stockées en clair dans votre dossier cloud",
   "webdavDisconnectTitle": "Déconnecter WebDAV ?",
   "webdavDisconnectMessage": "Vos notes restent intactes sur cet appareil et dans votre dossier cloud. Scripta oublie uniquement les identifiants de cette connexion.",
+  "webdavDisconnectFailed": "Échec de la déconnexion : les identifiants WebDAV n'ont pas été supprimés. Réessayez.",
   "webdavLanHttpWarningTitle": "Connexion non chiffrée sur le réseau local ou le VPN",
   "webdavLanHttpWarningMessage": "Ce cloud est joint en http:// sur votre réseau local ou votre VPN : votre mot de passe d'application et vos notes circulent sans chiffrement et peuvent être lus par toute personne sur le même réseau. Ne continuez que sur un réseau de confiance et utilisez un mot de passe d'application dédié, révocable à tout moment.",
   "webdavCredentialConfirmTitle": "Envoyer les identifiants à cet hôte ?",

@@ -966,6 +966,12 @@ abstract class AppLocalizations {
   /// **'Your notes stay untouched on this device and in your cloud folder. Scripta only forgets the credentials for this connection.'**
   String get webdavDisconnectMessage;
 
+  /// No description provided for @webdavDisconnectFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect failed: the WebDAV credentials were not removed. Try again.'**
+  String get webdavDisconnectFailed;
+
   /// No description provided for @webdavLanHttpWarningTitle.
   ///
   /// In en, this message translates to:

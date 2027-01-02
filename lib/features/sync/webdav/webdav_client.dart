@@ -49,6 +49,10 @@ const int kWebDavXmlMaxTextNodeLength = 64 * 1024;
 /// Tetto ingestione `getcontenttype`: oltre o con controlli = null,
 /// mai troncato.
 const int kWebDavContentTypeMaxLength = 256;
+
+/// Tetto ingestione quota RFC 4331 (4 EiB): oltre = null (sconosciuta),
+/// così le somme uso+disponibile non traboccano mai in negativo.
+const int kWebDavQuotaMaxBytes = 1 << 62;
 const Duration kWebDavDefaultTimeout = Duration(seconds: 30);
 
 /// Normalizza una app password incollata con spazi di raggruppamento
@@ -832,11 +836,10 @@ class WebDavClient {
         case 'getlastmodified':
           lastModified = _parseHttpDate(value);
         case 'quota-used-bytes':
-          quotaUsed = _nonNegativeInt(value);
+          quotaUsed = _quotaBytes(value);
         case 'quota-available-bytes':
           // RFC 4331: negativo = illimitato/sconosciuto -> null.
-          final parsed = int.tryParse(value);
-          quotaAvailable = (parsed != null && parsed >= 0) ? parsed : null;
+          quotaAvailable = _quotaBytes(value);
       }
     }
     return WebDavEntry(
@@ -895,6 +898,14 @@ class WebDavClient {
   static int? _nonNegativeInt(String value) {
     final parsed = int.tryParse(value);
     return (parsed != null && parsed >= 0) ? parsed : null;
+  }
+
+  /// Quota entro tetto ingestione; oltre/negativa/non numerica = null.
+  static int? _quotaBytes(String value) {
+    final parsed = int.tryParse(value);
+    return (parsed != null && parsed >= 0 && parsed <= kWebDavQuotaMaxBytes)
+        ? parsed
+        : null;
   }
 
   static DateTime? _parseHttpDate(String value) {

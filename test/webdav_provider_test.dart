@@ -32,6 +32,7 @@ class MockStorage extends SecureStorageService {
   bool memoryOnly = false;
   bool getSessionThrows = false;
   bool getWebDavThrows = false;
+  bool clearWebDavThrows = false;
   Completer<void>? clearGate;
 
   @override
@@ -88,6 +89,7 @@ class MockStorage extends SecureStorageService {
   @override
   Future<void> clearWebDavCredentials() async {
     if (clearGate != null) await clearGate!.future;
+    if (clearWebDavThrows) throw StateError('delete credenziali fallita');
     webdav = null;
   }
 }
@@ -313,9 +315,11 @@ void main() {
     expect(accepted, isTrue);
     expect(await NotesDao().getActive(), isEmpty);
 
-    // Tombstone conservato attraverso il wipe: nota presente nel vault,
-    // cancellata localmente sotto altra identità, il reconnect con
-    // switch deve propagare la cancellazione, non resuscitarla.
+    // Tombstone NON reinseriti a cambio identità: nota presente nel
+    // vault, cancellata localmente sotto altra identità (dirty), più
+    // un tombstone pulito mai esistito sul vault. Il reconnect con
+    // switch non deve propagare nessuna cancellazione sulla nuova
+    // identità: la nota remota attiva torna come sé stessa.
     await NotesDao().upsert(note(4, 'da cancellare'));
     await notifier.triggerSync();
     expect(await NotesDao().getActive(), hasLength(1));
@@ -335,25 +339,54 @@ void main() {
         deletedAt: row.updatedAt + 100000,
       ),
     );
+    // Tombstone pulito (già confermato in passato, mai sul vault).
+    final cleanTombstone = note(5, 'mai sul vault');
+    await NotesDao().upsertCleanBatch([
+      NoteRow(
+        id: cleanTombstone.id,
+        title: cleanTombstone.title,
+        content: cleanTombstone.content,
+        folderId: null,
+        isFavorite: false,
+        isPinned: false,
+        orderIndex: 0,
+        createdAt: cleanTombstone.createdAt,
+        updatedAt: cleanTombstone.updatedAt,
+        deletedAt: cleanTombstone.updatedAt,
+      ),
+    ]);
     await SyncMetaDao().setAccountIdentity('backend:https://other.example.com');
+    AccountSwitchWipeInfo? wipeInfo;
     final switched = await notifier.connectWebDav(
       url: 'https://cloud.example.com',
       username: 'user',
       password: 'app-password',
       confirmPreview: (_) async => true,
-      confirmAccountSwitch: (_) async => true,
+      confirmAccountSwitch: (info) async {
+        wipeInfo = info;
+        return true;
+      },
     );
     expect(switched, isTrue);
-    // L'originale è tombstone nel manifest; la versione remota attiva è
-    // preservata come copia conflitto (delete-vs-edit senza base).
+    // Dialog coerente: nessuna attiva da eliminare, la cancellazione
+    // dirty conta tra le modifiche non sincronizzate perse.
+    expect(wipeInfo, isNotNull);
+    expect(wipeInfo!.notes, 0);
+    expect(wipeInfo!.unsynced, greaterThanOrEqualTo(1));
+    // Nulla propagato: la nota remota è attiva con lo stesso id,
+    // nessun tombstone locale residuo, manifest senza deleted_at.
     final active = await NotesDao().getActive();
-    expect(active.single.id, isNot(row.id));
-    expect(active.single.title, contains('conflitto'));
+    expect(active.single.id, row.id);
+    expect(active.single.content, 'da cancellare');
+    final all = await NotesDao().getAllIncludingDeleted();
+    expect(all.where((r) => r.deletedAt != null), isEmpty);
     final manifest = String.fromCharCodes(
       server.fileBytes([...baseSegments, 'manifest.json'])!,
     );
     expect(manifest, contains(row.id));
-    expect(manifest, contains('deleted_at'));
+    expect(manifest, contains('"deleted_at":null'));
+    expect(manifest, isNot(contains(RegExp(r'"deleted_at":[0-9]'))));
+    expect(manifest, isNot(contains(cleanTombstone.id)));
   });
 
   test(
@@ -561,6 +594,69 @@ void main() {
     expect(container.read(syncProvider).isAuthenticated, isFalse);
     expect(server.requests, isEmpty);
   });
+
+  test(
+    'disconnect delete fallita: false, messaggio retry, watchdog, '
+    'nessuna sync silenziosa, retry riesce',
+    () async {
+      await NotesDao().upsert(note(2, 'locale'));
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      server.requests.clear();
+      storage.clearWebDavThrows = true;
+      expect(await notifier.disconnectWebDav(), isFalse);
+      final state = container.read(syncProvider);
+      // Sessione ancora attiva, credenziali ancora presenti.
+      expect(state.isAuthenticated, isTrue);
+      expect(state.isWebDav, isTrue);
+      expect(state.isSyncing, isFalse);
+      expect(storage.webdav, isNotNull);
+      expect(state.lastSyncMessageKind, SyncMessageKind.error);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.disconnectFailed,
+      );
+      // Watchdog riavviato, ma nessuna sync silenziosa post-fallimento.
+      expect(notifier.hasConnectivityWatchdog, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(server.requests, isEmpty);
+      // Retry: la delete ora riesce e disconnette davvero.
+      storage.clearWebDavThrows = false;
+      expect(await notifier.disconnectWebDav(), isTrue);
+      expect(container.read(syncProvider).isAuthenticated, isFalse);
+      expect(storage.webdav, isNull);
+    },
+  );
+
+  test(
+    'disconnect ramo non-WebDAV delete fallita: false e messaggio',
+    () async {
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(container.read(syncProvider).isWebDav, isFalse);
+      storage.clearWebDavThrows = true;
+      expect(await notifier.disconnectWebDav(), isFalse);
+      final state = container.read(syncProvider);
+      expect(state.lastSyncMessageKind, SyncMessageKind.error);
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.disconnectFailed,
+      );
+      storage.clearWebDavThrows = false;
+      expect(await notifier.disconnectWebDav(), isTrue);
+    },
+  );
 
   test(
     'transizione connect: trigger in dialog accodato e servito dopo abort',

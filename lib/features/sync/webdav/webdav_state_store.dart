@@ -317,8 +317,10 @@ class WebDavSyncState {
   WebDavOrderingBase? ordering;
 
   /// Stato base per entità, chiave `kind:id` (vedi [baseKey]). I tombstone
-  /// locali NON vivono qui: restano nelle tabelle note/cartelle e si
-  /// propagano sul nuovo trasporto; azzerare questo stato non li tocca.
+  /// locali NON vivono qui: restano nelle tabelle note/cartelle;
+  /// azzerare questo stato non li tocca, ma un cambio identità WebDAV
+  /// azzera anche le tabelle senza reinserirli né propagarli sulla
+  /// nuova identità (stessa identità: nessun wipe, intatti).
   final Map<String, WebDavEntityBase> base;
 
   /// File remoti visti, chiave = percorso relativo alla cartella dedicata

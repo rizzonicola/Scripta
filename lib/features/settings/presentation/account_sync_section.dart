@@ -669,6 +669,7 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         SyncMessageReason.serverError => l10n.syncServerError,
         SyncMessageReason.unreachable => l10n.syncErrorConnection,
         SyncMessageReason.internalError => l10n.webdav_error_internal,
+        SyncMessageReason.disconnectFailed => l10n.webdavDisconnectFailed,
       };
       return (text: text, kind: kind);
     }
@@ -2035,10 +2036,28 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
     if (confirmed != true || !mounted) return;
     setState(() => _disconnectingWebDav = true);
-    await ref.read(syncProvider.notifier).disconnectWebDav();
+    var disconnected = false;
+    try {
+      disconnected = await ref.read(syncProvider.notifier).disconnectWebDav();
+    } catch (_) {
+      disconnected = false;
+    } finally {
+      // Busy sempre rilasciato, anche se la rimozione credenziali
+      // fallisce: mai un pulsante appeso in stato disconnessione.
+      if (mounted) setState(() => _disconnectingWebDav = false);
+    }
     if (!mounted) return;
+    if (!disconnected) {
+      // Sessione ancora attiva: snackbar con retry, form invariato.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.webdavDisconnectFailed),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     setState(() {
-      _disconnectingWebDav = false;
       _transportChosenByUser = true;
       _selectedTransport = SyncTransport.webdav;
     });
@@ -2072,10 +2091,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
     if (confirmed != true || !mounted) return;
     setState(() => _disconnectingBackend = true);
-    await ref.read(syncProvider.notifier).logout();
+    try {
+      await ref.read(syncProvider.notifier).logout();
+    } finally {
+      if (mounted) setState(() => _disconnectingBackend = false);
+    }
     if (!mounted) return;
     setState(() {
-      _disconnectingBackend = false;
       _transportChosenByUser = true;
       _selectedTransport = SyncTransport.backend;
     });

@@ -109,6 +109,7 @@ class _FakeSyncNotifier extends SyncNotifier {
   int previewCalls = 0;
   int connectCalls = 0;
   int disconnectCalls = 0;
+  bool disconnectResult = true;
   int logoutCalls = 0;
   WebDavConnectPreview? confirmedPreview;
   WebDavConnectPreview? previewOverride;
@@ -189,9 +190,11 @@ class _FakeSyncNotifier extends SyncNotifier {
   }
 
   @override
-  Future<void> disconnectWebDav() async {
+  Future<bool> disconnectWebDav() async {
     disconnectCalls++;
+    if (!disconnectResult) return false;
     state = state.copyWith(isAuthenticated: false, isOnline: false);
+    return true;
   }
 
   @override
@@ -501,6 +504,53 @@ void main() {
     expect(notifier.connectCalls, 0);
     expect(find.text('Connect and sync'), findsOneWidget);
   });
+
+  testWidgets(
+    'disconnect WebDAV fallita: snackbar retry, busy rilasciato',
+    (tester) async {
+      final notifier = await _pumpSection(
+        tester,
+        config: const SyncConfig(
+          transport: SyncTransport.webdav,
+          serverUrl: 'https://cloud.example.com',
+          username: 'mario.rossi',
+          webdavHost: 'cloud.example.com',
+          webdavFolder: 'Note',
+          isAuthenticated: true,
+          isOnline: true,
+          quotaKnown: false,
+        ),
+      );
+      notifier.disconnectResult = false;
+      await tester.ensureVisible(find.text('Disconnect'));
+      await tester.pump();
+      await tester.tap(find.text('Disconnect'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Disconnect'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notifier.disconnectCalls, 1);
+      // Snackbar con retry e sessione ancora attiva.
+      expect(
+        find.textContaining('Disconnect failed'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Try again'), findsOneWidget);
+      // Busy rilasciato: il pulsante è di nuovo premibile.
+      final button = tester.widget<TextButton>(
+        find.ancestor(
+          of: find.text('Disconnect'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      expect(button.onPressed, isNotNull);
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
 
   testWidgets('connesso backend: chip, logout-all, niente selettore', (
     tester,

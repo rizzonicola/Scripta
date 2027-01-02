@@ -1318,7 +1318,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // Totale solo se uso E disponibile sono dichiarati: un solo
         // valore noto non diventa 0/totale né uso/uso.
         quotaTotalKnown = quotaUsageKnown && quotaAvailable != null;
-        quotaTotal = quotaTotalKnown ? quotaUsed + quotaAvailable : 0;
+        quotaTotal = quotaTotalKnown
+            ? _saturatingQuotaTotal(quotaUsed, quotaAvailable)
+            : 0;
       } catch (_) {
         quotaKnown = false;
         quotaUsageKnown = false;
@@ -2550,6 +2552,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// con username diverso o cartella effettiva invalida (controlli
   /// bidi, punto finale, troppo lunga) è invalidConfig, mai un
   /// collegamento a sorpresa su un'altra identità.
+  /// Totale quota uso+disponibile saturato: valori legacy/enormi non
+  /// devono traboccare in negativo (l'ingestione è già cappata nel
+  /// client, questo copre stato persistito e backend).
+  static int _saturatingQuotaTotal(int used, int available) {
+    const max = 9223372036854775807;
+    if (used < 0) used = 0;
+    if (available < 0) available = 0;
+    return used > max - available ? max : used + available;
+  }
+
   static bool _isValidWebDavUsername(String u) =>
       u.isNotEmpty &&
       u != '.' &&
@@ -2778,7 +2790,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
             if (!confirmed) return false;
           }
           destructiveStarted = true;
-          await _resetForWebDavSwitch(identity);
+          // Solo reset account: i tombstone locali (puliti o dirty)
+          // NON vengono reinseriti né propagati sulla nuova identità:
+          // una cancellazione dell'account precedente non deve
+          // uccidere entità omonime del nuovo vault. Il dialog di
+          // conferma dichiara già la perdita (dirty = non
+          // sincronizzate). Stessa identità: nessun wipe, intatti.
+          await _resetForAccountSwitch(identity);
         }
         if (!_isCurrentSession(generation)) return false;
         destructiveStarted = true;
@@ -2813,7 +2831,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           storageQuotaBytes:
               preview.quotaUsedBytes != null &&
                   preview.quotaAvailableBytes != null
-              ? preview.quotaUsedBytes! + preview.quotaAvailableBytes!
+              ? _saturatingQuotaTotal(
+                  preview.quotaUsedBytes!,
+                  preview.quotaAvailableBytes!,
+                )
               : 0,
           quotaUsageKnown: preview.quotaUsedBytes != null,
           quotaTotalKnown:
@@ -2903,66 +2924,41 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (restartWatchdog) _startConnectivityWatchdog();
   }
 
-  /// Wipe da cambio identità verso WebDAV: come il cambio account
-  /// backend, ma i tombstone locali si conservano e si propagano sul
-  /// nuovo trasporto (scartarli risusciterebbe note cancellate, §9).
-  Future<void> _resetForWebDavSwitch(String newIdentity) async {
-    final folderTombstones = [
-      for (final r in await _foldersDao.getAllIncludingDeleted())
-        if (r.deletedAt != null) r,
-    ];
-    final noteTombstones = [
-      for (final r in await _notesDao.getAllIncludingDeleted())
-        if (r.deletedAt != null) r,
-    ];
-    final attachmentTombstones = [
-      for (final r in await _attachmentsDao.getAllIncludingDeleted())
-        if (r.deletedAt != null) r,
-    ];
-    await _resetForAccountSwitch(newIdentity);
-    // Riferimenti a righe azzerate dal wipe: radice, altrimenti il
-    // manifest risultante referenzierebbe cartelle inesistenti.
-    final tombstoneFolderIds = {for (final r in folderTombstones) r.id};
-    await _foldersDao.upsertCleanBatch([
-      for (final r in folderTombstones)
-        r.copyWith(
-          parentId: tombstoneFolderIds.contains(r.parentId) ? r.parentId : null,
-        ),
-    ], dirtyIds: tombstoneFolderIds);
-    await _notesDao.upsertCleanBatch(
-      [
-        for (final r in noteTombstones)
-          r.copyWith(
-            folderId: tombstoneFolderIds.contains(r.folderId)
-                ? r.folderId
-                : null,
-          ),
-      ],
-      dirtyIds: {for (final r in noteTombstones) r.id},
-    );
-    await _attachmentsDao.upsertCleanBatch(
-      [
-        for (final r in attachmentTombstones)
-          r.copyWith(
-            folderId: tombstoneFolderIds.contains(r.folderId)
-                ? r.folderId
-                : null,
-          ),
-      ],
-      dirtyIds: {for (final r in attachmentTombstones) r.id},
-    );
+  /// Errore di rimozione credenziali in disconnessione: messaggio
+  /// tipizzato (retry) e watchdog riavviato se la sessione è ancora
+  /// autenticata — la connessione resta attiva, non è un logout
+  /// silenzioso né una sync che riparte da sola (il drain della
+  /// transizione è assorbito, `drain: false`).
+  bool _reportDisconnectFailed() {
+    if (mounted) {
+      state = state.copyWith(
+        isSyncing: false,
+        lastError: () => null,
+        lastSyncMessage: () => null,
+        lastSyncMessageKind: () => SyncMessageKind.error,
+        lastSyncMessageReason: () => SyncMessageReason.disconnectFailed,
+      );
+      if (state.isAuthenticated) _startConnectivityWatchdog();
+    }
+    return false;
   }
 
   /// Disconnette WebDAV: note intatte ovunque, Scripta dimentica solo
   /// le credenziali (e lo stato base resta segmentato per un eventuale
   /// ricollegamento alla stessa identità). Se il trasporto attivo è il
   /// backend, rimuove solo il bundle inattivo senza disturbare la
-  /// sessione corrente.
-  Future<void> disconnectWebDav() async {
+  /// sessione corrente. Ritorna false se la rimozione delle
+  /// credenziali fallisce: sessione intatta, messaggio tipizzato,
+  /// watchdog riavviato — mai un'eccezione che lascia la UI appesa.
+  Future<bool> disconnectWebDav() async {
     await initialized;
     if (!state.isWebDav) {
-      await _secureStorage.clearWebDavCredentials();
-      return;
+      try {
+        await _secureStorage.clearWebDavCredentials();
+      } catch (_) {
+        return _reportDisconnectFailed();
+      }
+      return true;
     }
     final generation = ++_sessionGeneration;
     final transition = _beginTransition();
@@ -2975,11 +2971,21 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       _stopConnectivityWatchdog();
       _ref.read(attachmentTransferServiceProvider).invalidate();
       _clearFullResyncGate(resetDeletionWindow: true);
-      await _withSessionWriteLock(() async {
-        if (_sessionGeneration != generation) return;
-        await _secureStorage.clearWebDavCredentials();
-      });
-      if (!_isCurrentSession(generation)) return;
+      try {
+        await _withSessionWriteLock(() async {
+          if (_sessionGeneration != generation) return;
+          await _secureStorage.clearWebDavCredentials();
+        });
+      } catch (_) {
+        // Delete fallita: credenziali ancora presenti, sessione
+        // ancora autenticata. Se una transizione più recente ha
+        // preso il controllo, è lei a decidere stato e watchdog.
+        if (_isCurrentSession(generation)) {
+          return _reportDisconnectFailed();
+        }
+        return false;
+      }
+      if (!_isCurrentSession(generation)) return false;
       await SessionStateService.clear();
       _webDavAuthBlocked = false;
       _activeWebDavIdentity = null;
@@ -3005,6 +3011,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         storageAvailableBytes: () => null,
       );
       await _persistQuotaExceeded(false);
+      return true;
     } finally {
       _endTransition(transition, drain: false);
     }
@@ -4085,7 +4092,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           storageQuotaBytes:
               result.quotaUsedBytes != null &&
                   result.quotaAvailableBytes != null
-              ? result.quotaUsedBytes! + result.quotaAvailableBytes!
+              ? _saturatingQuotaTotal(
+                  result.quotaUsedBytes!,
+                  result.quotaAvailableBytes!,
+                )
               : 0,
           quotaUsageKnown: result.quotaUsedBytes != null,
           quotaTotalKnown:

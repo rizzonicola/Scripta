@@ -26,6 +26,10 @@ enum SyncMessageReason {
   serverError,
   unreachable,
   internalError,
+
+  /// Rimozione credenziali WebDAV fallita in disconnessione: la
+  /// connessione (se attiva) resta tale, l'utente deve riprovare.
+  disconnectFailed,
 }
 
 /// Trasporto di sync attivo: uno solo alla volta. `backend` è il server

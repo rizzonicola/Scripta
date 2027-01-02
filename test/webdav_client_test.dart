@@ -534,6 +534,17 @@ void main() {
       expect(quota.availableBytes, 9999);
     });
 
+    test('quota oltre cap ingestione: sconosciuta, mai overflow', () async {
+      final server = FakeWebDavServer(
+        quotaUsedBytes: 9223372036854775807,
+        quotaAvailableBytes: 9223372036854775807,
+      );
+      server.seedCollection(baseSegments);
+      final quota = await clientFor(server).quota();
+      expect(quota.usedBytes, isNull);
+      expect(quota.availableBytes, isNull);
+    });
+
     test('mappa errori: 403/404/409/413/423/429/503/507', () async {
       final cases = <int, (WebDavErrorKind, bool)>{
         403: (WebDavErrorKind.forbidden, false),
