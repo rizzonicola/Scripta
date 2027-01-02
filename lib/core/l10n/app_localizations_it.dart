@@ -509,6 +509,16 @@ class AppLocalizationsIt extends AppLocalizations {
   }
 
   @override
+  String webdavPreviewRemoteTotals(
+    int notes,
+    String noteBytes,
+    int attachments,
+    String attachmentBytes,
+  ) {
+    return 'Libreria remota: $notes note ($noteBytes), $attachments allegati ($attachmentBytes).';
+  }
+
+  @override
   String webdavPreviewRemoteEmpty(int local) {
     return 'La cartella cloud è vuota.\nNote da caricare da questo dispositivo: $local.';
   }

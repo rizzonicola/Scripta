@@ -2530,6 +2530,21 @@ class SyncNotifier extends StateNotifier<SyncConfig>
               .where((n) => n.note.deletedAt == null)
               .length ??
           0,
+      // Totali attivi con somme saturate: mostrati nel dialog e
+      // usati dalla soglia di conferma, mai come tetto download.
+      remoteNoteBytes: saturatingByteSum([
+        for (final n in target.manifest?.notes ?? const [])
+          if (n.note.deletedAt == null) n.size,
+      ]),
+      remoteAttachmentCount:
+          target.manifest?.attachments
+              .where((a) => a.deletedAt == null)
+              .length ??
+          0,
+      remoteAttachmentBytes: saturatingByteSum([
+        for (final a in target.manifest?.attachments ?? const [])
+          if (a.deletedAt == null) a.sizeBytes,
+      ]),
       remoteHasUnknownFiles: target.remoteHasUnknownFiles,
       remoteEmpty: target.remoteEmpty,
       vaultMismatch:
@@ -2546,12 +2561,6 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     );
   }
 
-  /// Validazione pre-dialog e pre-distruttiva: cartella effettiva e
-  /// username nel path DAV devono essere validi e coerenti PRIMA di
-  /// mostrare conferme e prima di wipe/salvataggio. Un path preciso
-  /// con username diverso o cartella effettiva invalida (controlli
-  /// bidi, punto finale, troppo lunga) è invalidConfig, mai un
-  /// collegamento a sorpresa su un'altra identità.
   /// Totale quota uso+disponibile saturato: valori legacy/enormi non
   /// devono traboccare in negativo (l'ingestione è già cappata nel
   /// client, questo copre stato persistito e backend).
@@ -2626,6 +2635,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     }
   }
 
+  /// Validazione pre-dialog e pre-distruttiva: cartella effettiva e
+  /// username nel path DAV devono essere validi e coerenti PRIMA di
+  /// mostrare conferme e prima di wipe/salvataggio. Un path preciso
+  /// con username diverso o cartella effettiva invalida (controlli
+  /// bidi, punto finale, troppo lunga) è invalidConfig, mai un
+  /// collegamento a sorpresa su un'altra identità.
   void _validateWebDavTarget(
     WebDavResolvedTarget target,
     StoredWebDavCredentials credentials,

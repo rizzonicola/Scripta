@@ -22,6 +22,25 @@ import 'webdav_manifest.dart';
 /// - La password app Nextcloud incollata a gruppi con spazi viene
 ///   normalizzata (pattern stretto del client); una password generica
 ///   con spazi e simboli resta intatta.
+/// Sopra questo totale remoto (note+allegati attivi) l'anteprima
+/// richiede conferma esplicita anche senza altri avvisi: il primo
+/// sync scaricherebbe centinaia di MiB. Solo conferma, nessun tetto
+/// aggregato al download.
+const int kWebDavPreviewConfirmationBytesThreshold = 256 * 1024 * 1024;
+
+/// Somma byte saturata: totali enormi/legacy non traboccano in
+/// negativo (e restano sopra soglia conferma).
+int saturatingByteSum(Iterable<int> values) {
+  const max = 9223372036854775807;
+  var total = 0;
+  for (final value in values) {
+    if (value <= 0) continue;
+    if (total > max - value) return max;
+    total += value;
+  }
+  return total;
+}
+
 class WebDavConnectPreview {
   const WebDavConnectPreview({
     required this.host,
@@ -41,6 +60,9 @@ class WebDavConnectPreview {
     this.quotaUsedBytes,
     this.quotaAvailableBytes,
     this.preconditionsSupported,
+    this.remoteNoteBytes = 0,
+    this.remoteAttachmentCount = 0,
+    this.remoteAttachmentBytes = 0,
   });
 
   /// Host da mostrare (identità = host + cartella), mai l'URL completo.
@@ -62,6 +84,19 @@ class WebDavConnectPreview {
 
   /// Note attive nel manifest remoto (0 se cartella vuota/assente).
   final int remoteNoteCount;
+
+  /// Byte totali delle note attive remote (somma saturata delle
+  /// dimensioni dichiarate nel manifest).
+  final int remoteNoteBytes;
+
+  /// Allegati attivi nel manifest remoto e loro byte totali
+  /// (somma saturata).
+  final int remoteAttachmentCount;
+  final int remoteAttachmentBytes;
+
+  /// Totale byte remoti attivi (note+allegati), saturato.
+  int get remoteTotalBytes =>
+      saturatingByteSum([remoteNoteBytes, remoteAttachmentBytes]);
 
   /// File non Scripta nella cartella: consiglio cartella dedicata.
   /// Non vengono mai cancellati dalla sync (§6.12).
@@ -97,10 +132,19 @@ class WebDavConnectPreview {
   final bool? preconditionsSupported;
 
   /// Serve una conferma esplicita dell'anteprima prima del primo sync:
-  /// dati su entrambi i lati, vault diverso, HTTP LAN o file sconosciuti
-  /// in una cartella che contiene già dati Scripta.
+  /// dati su entrambi i lati, vault diverso, HTTP LAN, file sconosciuti,
+  /// credenziali solo in memoria, manifest recuperato dal prev, o
+  /// totale remoto sopra soglia (download massiccio al primo giro).
+  /// Ogni avviso mostrato nel dialog è anche un motivo di conferma:
+  /// nessun avviso aggirabile da un chiamante senza callback.
   bool get requiresConfirmation =>
-      vaultMismatch || isLanHttp || (localNoteCount > 0 && remoteNoteCount > 0);
+      vaultMismatch ||
+      isLanHttp ||
+      remoteHasUnknownFiles ||
+      memoryOnlyCredentials ||
+      manifestRecoveredFromPrev ||
+      remoteTotalBytes > kWebDavPreviewConfirmationBytesThreshold ||
+      (localNoteCount > 0 && remoteNoteCount > 0);
 
   @override
   String toString() =>

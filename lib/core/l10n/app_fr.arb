@@ -153,6 +153,7 @@
   "webdavSendCredentialsAction": "Envoyer et vérifier",
   "webdavPreviewTitle": "Aperçu de la première synchronisation",
   "webdavPreviewCounts": "Notes sur cet appareil : {local}.\nNotes déjà dans le dossier cloud : {remote}.\nElles seront fusionnées : rien n’est écrasé silencieusement.",
+  "webdavPreviewRemoteTotals": "Bibliothèque distante : {notes} notes ({noteBytes}), {attachments} pièces jointes ({attachmentBytes}).",
   "webdavPreviewRemoteEmpty": "Le dossier cloud est vide.\nNotes à envoyer depuis cet appareil : {local}.",
   "webdavPreviewUnknownFiles": "Le dossier contient aussi des fichiers qui ne sont pas des notes Scripta. Un dossier dédié est recommandé ; ces fichiers ne seront pas touchés.",
   "webdavPreviewVaultMismatch": "Ce dossier appartient à une autre bibliothèque Scripta. La connexion peut exiger le remplacement de la bibliothèque locale : une confirmation vous sera demandée avant toute suppression.",

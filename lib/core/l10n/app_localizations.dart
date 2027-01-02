@@ -1014,6 +1014,17 @@ abstract class AppLocalizations {
   /// **'Notes on this device: {local}.\nNotes already in the cloud folder: {remote}.\nThey will be merged: nothing is overwritten silently.'**
   String webdavPreviewCounts(int local, int remote);
 
+  /// No description provided for @webdavPreviewRemoteTotals.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote library: {notes} notes ({noteBytes}), {attachments} attachments ({attachmentBytes}).'**
+  String webdavPreviewRemoteTotals(
+    int notes,
+    String noteBytes,
+    int attachments,
+    String attachmentBytes,
+  );
+
   /// No description provided for @webdavPreviewRemoteEmpty.
   ///
   /// In en, this message translates to:

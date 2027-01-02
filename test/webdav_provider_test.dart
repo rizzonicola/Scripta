@@ -17,7 +17,9 @@ import 'package:scripta/features/attachments/providers/attachment_services_provi
 import 'package:scripta/features/attachments/services/attachment_store.dart';
 import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
+import 'package:scripta/features/sync/models/sync_models.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_manifest.dart';
 import 'package:scripta/features/sync/webdav/webdav_errors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -245,6 +247,84 @@ void main() {
     expect(container.read(syncProvider).isAuthenticated, isFalse);
     expect((await NotesDao().getActive()).single.content, 'locale');
   });
+
+  test(
+    'preview totali remoti attivi e soglia conferma oltre 256MiB',
+    () async {
+      String id(int n) =>
+          '00000000-0000-4000-8000-${n.toString().padLeft(12, '0')}';
+      final sha = 'a' * 64;
+      WebDavManifestNote manifestNote(int n, int size, {int? deletedAt}) =>
+          WebDavManifestNote(
+            note: NoteChangeDto(
+              id: id(n),
+              title: 'Nota $n',
+              content: '',
+              folderId: null,
+              isFavorite: false,
+              isPinned: false,
+              orderIndex: 0,
+              createdAt: 1000,
+              updatedAt: 2000,
+              deletedAt: deletedAt,
+            ),
+            contentUpdatedAt: 2000,
+            sha256: deletedAt == null ? sha : '',
+            size: size,
+          );
+      AttachmentChangeDto manifestAttachment(
+        int n,
+        int size, {
+        int? deletedAt,
+      }) => AttachmentChangeDto(
+        id: id(n),
+        name: 'doc$n.pdf',
+        folderId: null,
+        kind: 'pdf',
+        mime: 'application/pdf',
+        sizeBytes: size,
+        sha256: deletedAt == null ? sha : '',
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1000,
+        updatedAt: 2000,
+        deletedAt: deletedAt,
+      );
+      final manifest = WebDavManifest(
+        vaultId: id(900),
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: 2000,
+        notes: [
+          manifestNote(2, 100),
+          manifestNote(3, 200),
+          manifestNote(4, 999, deletedAt: 3000),
+        ],
+        attachments: [
+          manifestAttachment(7, 300 * 1024 * 1024),
+          manifestAttachment(8, 12345, deletedAt: 3000),
+        ],
+      );
+      server.seedCollection(baseSegments);
+      server.seedFile([...baseSegments, 'manifest.json'], manifest.encode());
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      final preview = await notifier.previewWebDavConnection(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+      );
+      // Solo attivi: tombstone esclusi da conteggi e byte.
+      expect(preview.remoteNoteCount, 2);
+      expect(preview.remoteNoteBytes, 300);
+      expect(preview.remoteAttachmentCount, 1);
+      expect(preview.remoteAttachmentBytes, 300 * 1024 * 1024);
+      expect(preview.remoteTotalBytes, 300 * 1024 * 1024 + 300);
+      // Oltre soglia 256MiB: conferma obbligatoria.
+      expect(preview.requiresConfirmation, isTrue);
+    },
+  );
 
   test('entrambi popolati senza conferma: abort, dati intatti', () async {
     await NotesDao().upsert(note(2, 'prima'));

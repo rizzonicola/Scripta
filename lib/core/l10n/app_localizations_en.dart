@@ -507,6 +507,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String webdavPreviewRemoteTotals(
+    int notes,
+    String noteBytes,
+    int attachments,
+    String attachmentBytes,
+  ) {
+    return 'Remote library: $notes notes ($noteBytes), $attachments attachments ($attachmentBytes).';
+  }
+
+  @override
   String webdavPreviewRemoteEmpty(int local) {
     return 'The cloud folder is empty.\nNotes to upload from this device: $local.';
   }

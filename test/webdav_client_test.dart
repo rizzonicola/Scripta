@@ -1586,4 +1586,55 @@ void main() {
       expect(candidates.any((c) => c.endsWith('/Scripta/Scripta')), isFalse);
     });
   });
+
+  group('preview requiresConfirmation', () {
+    WebDavConnectPreview preview({
+      bool unknown = false,
+      bool memoryOnly = false,
+      bool recovered = false,
+      int noteBytes = 0,
+      int attachmentBytes = 0,
+    }) => WebDavConnectPreview(
+      host: 'cloud.example.com',
+      folder: 'Scripta',
+      isLanHttp: false,
+      memoryOnlyCredentials: memoryOnly,
+      localNoteCount: 0,
+      remoteNoteCount: 1,
+      remoteHasUnknownFiles: unknown,
+      remoteEmpty: false,
+      vaultMismatch: false,
+      requiresAccountSwitchWipe: false,
+      manifestRecoveredFromPrev: recovered,
+      remoteNoteBytes: noteBytes,
+      remoteAttachmentBytes: attachmentBytes,
+    );
+
+    test('avvisi allineati: unknown/memoryOnly/recovered confermano', () {
+      expect(preview().requiresConfirmation, isFalse);
+      expect(preview(unknown: true).requiresConfirmation, isTrue);
+      expect(preview(memoryOnly: true).requiresConfirmation, isTrue);
+      expect(preview(recovered: true).requiresConfirmation, isTrue);
+    });
+
+    test('soglia totale >256MiB, somme saturate', () {
+      const threshold = kWebDavPreviewConfirmationBytesThreshold;
+      expect(
+        preview(noteBytes: threshold).requiresConfirmation,
+        isFalse,
+      );
+      expect(
+        preview(noteBytes: threshold, attachmentBytes: 1)
+            .requiresConfirmation,
+        isTrue,
+      );
+      final huge = preview(
+        noteBytes: 9223372036854775807,
+        attachmentBytes: 9223372036854775807,
+      );
+      expect(huge.remoteTotalBytes, 9223372036854775807);
+      expect(huge.requiresConfirmation, isTrue);
+      expect(saturatingByteSum([5, -1, 7]), 12);
+    });
+  });
 }

@@ -155,6 +155,8 @@
   "webdavPreviewTitle": "First sync preview",
   "webdavPreviewCounts": "Notes on this device: {local}.\nNotes already in the cloud folder: {remote}.\nThey will be merged: nothing is overwritten silently.",
   "@webdavPreviewCounts": {"placeholders": {"local": {"type": "int"}, "remote": {"type": "int"}}},
+  "webdavPreviewRemoteTotals": "Remote library: {notes} notes ({noteBytes}), {attachments} attachments ({attachmentBytes}).",
+  "@webdavPreviewRemoteTotals": {"placeholders": {"notes": {"type": "int"}, "noteBytes": {"type": "String"}, "attachments": {"type": "int"}, "attachmentBytes": {"type": "String"}}},
   "webdavPreviewRemoteEmpty": "The cloud folder is empty.\nNotes to upload from this device: {local}.",
   "@webdavPreviewRemoteEmpty": {"placeholders": {"local": {"type": "int"}}},
   "webdavPreviewUnknownFiles": "The folder also contains files that are not Scripta notes. A dedicated folder is recommended; those files will be left untouched.",

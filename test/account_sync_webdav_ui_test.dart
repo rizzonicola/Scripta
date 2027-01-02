@@ -875,6 +875,9 @@ void main() {
       quotaKnown: true,
       quotaUsedBytes: 1024,
       quotaAvailableBytes: 2048,
+      remoteNoteBytes: 2048,
+      remoteAttachmentCount: 2,
+      remoteAttachmentBytes: 1048576,
     );
     await tester.tap(find.text('WebDAV'));
     await tester.pump();
@@ -894,6 +897,12 @@ void main() {
     await tester.tap(find.text('Send and check'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('Notes on this device: 1'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Remote library: 1 notes (2.0 KB), 2 attachments (1.0 MB)',
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('Folder to create'), findsOneWidget);
     expect(find.textContaining('previous valid copy'), findsOneWidget);
     expect(find.textContaining('used: 1.0 KB'), findsOneWidget);

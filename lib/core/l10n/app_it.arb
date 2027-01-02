@@ -153,6 +153,7 @@
   "webdavSendCredentialsAction": "Invia e verifica",
   "webdavPreviewTitle": "Anteprima prima sincronizzazione",
   "webdavPreviewCounts": "Note su questo dispositivo: {local}.\nNote già nella cartella cloud: {remote}.\nVerranno unite: niente viene sovrascritto in silenzio.",
+  "webdavPreviewRemoteTotals": "Libreria remota: {notes} note ({noteBytes}), {attachments} allegati ({attachmentBytes}).",
   "webdavPreviewRemoteEmpty": "La cartella cloud è vuota.\nNote da caricare da questo dispositivo: {local}.",
   "webdavPreviewUnknownFiles": "La cartella contiene anche file che non sono note Scripta. È consigliata una cartella dedicata; quei file non verranno toccati.",
   "webdavPreviewVaultMismatch": "Questa cartella appartiene a una libreria Scripta diversa. Il collegamento potrebbe richiedere la sostituzione della libreria locale: ti verrà chiesta conferma prima di qualsiasi eliminazione.",

@@ -1733,6 +1733,16 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                         preview.remoteNoteCount,
                       ),
               ),
+              if (!preview.remoteEmpty)
+                infoLine(
+                  l10n.webdavPreviewRemoteTotals(
+                    preview.remoteNoteCount,
+                    _formatBytes(preview.remoteNoteBytes),
+                    preview.remoteAttachmentCount,
+                    _formatBytes(preview.remoteAttachmentBytes),
+                  ),
+                  Icons.storage_outlined,
+                ),
               if (!preview.folderExists)
                 infoLine(
                   l10n.webdavPreviewFolderWillBeCreated(preview.folder),
