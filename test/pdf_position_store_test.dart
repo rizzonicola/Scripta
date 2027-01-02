@@ -51,7 +51,7 @@ void main() {
       '${AppConstants.prefPdfLastPagePrefix}cancellato-altrove': 12,
       AppConstants.prefLocale: 'it',
     });
-    await PdfPositionStore.pruneOrphans({'attivo'});
+    await PdfPositionStore.pruneOrphans(() async => {'attivo'});
     expect(await PdfPositionStore.read('attivo'), 7);
     expect(await PdfPositionStore.read('cancellato-altrove'), 1);
     final prefs = await SharedPreferences.getInstance();
@@ -62,6 +62,23 @@ void main() {
       isFalse,
     );
     expect(prefs.getString(AppConstants.prefLocale), 'it');
+  });
+
+  test('prune con snapshot vecchio non cancella posizione scritta dopo '
+      'il suo avvio', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await PdfPositionStore.write('nuovo', 3);
+    // Prune avviato (unawaited dal refresh) con snapshot vuoto: la
+    // scrittura successiva è serializzata dopo il prune e vince.
+    final pruning = PdfPositionStore.pruneOrphans(() async => <String>{});
+    final writing = PdfPositionStore.write('nuovo', 7);
+    await Future.wait([pruning, writing]);
+    expect(await PdfPositionStore.read('nuovo'), 7);
+
+    // Con rilettura fresca degli id attivi la posizione di un
+    // allegato apparso dopo lo snapshot del refresh sopravvive.
+    await PdfPositionStore.pruneOrphans(() async => {'nuovo'});
+    expect(await PdfPositionStore.read('nuovo'), 7);
   });
 
   test('prune a ogni refresh: cancellazione remota senza riavvio', () async {

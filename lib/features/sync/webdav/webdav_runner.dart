@@ -513,40 +513,17 @@ class WebDavSyncRunner {
       );
     }
 
-    // Riallinea la guardia destinazione ai file verificati: un file
-    // mutato tra listing e verifica (pre-pass o download) è già
-    // stato preservato in copia dal replan; l'upload vincente non
-    // deve abortire 412 contro byte noti. Race successive allo stat
-    // restano coperte dal confronto pre-MOVE.
-    Future<void> refreshPlannedFiles() async {
-      for (final id in verifiedHashes.keys) {
-        final paths = <String>{
-          webDavNoteRemotePath(id),
-          ?attachmentRemotePath(
-            id,
-            local.attachmentsById[id]?.mime ??
-                snapshot.attachments
-                    .where((a) => a.dto.id == id)
-                    .firstOrNull
-                    ?.dto
-                    .mime ??
-                '',
-          ),
-        };
-        for (final path in paths) {
-          final stat = await client.stat(pathSegments(path));
-          if (stat == null) {
-            plannedFiles.remove(path);
-          } else {
-            plannedFiles[path] = WebDavRemoteFile(
-              path: path,
-              etag: stat.etag,
-              sizeBytes: stat.size,
-              mtimeMillis: stat.lastModified?.millisecondsSinceEpoch,
-            );
-          }
-        }
-      }
+    // Fingerprint dei file verificati, fissati AL MOMENTO della
+    // verifica (vedi _pinVerifiedFingerprint) e in attesa di
+    // riallineare la guardia destinazione. Mai uno stat fresco al
+    // refresh: un edit esterno arrivato dopo la verifica verrebbe
+    // adottato come pianificato e la guardia pre-MOVE lascerebbe
+    // sovrascrivere byte mai verificati. Il refresh drena solo i
+    // fingerprint appena verificati, sul path realmente scaricato.
+    final pendingVerifiedFingerprints = <String, WebDavRemoteFile>{};
+    void refreshPlannedFiles() {
+      plannedFiles.addAll(pendingVerifiedFingerprints);
+      pendingVerifiedFingerprints.clear();
     }
 
     var currentPlan = plan();
@@ -621,7 +598,8 @@ class WebDavSyncRunner {
       )) {
         _checkCurrent();
         if (download.kind == WebDavMergeEntityKind.note) {
-          final bytes = await _downloadNoteBytes(download);
+          final got = await _downloadNoteBytes(download);
+          final bytes = got.bytes;
           // Hash prima del decode: nota non UTF-8 = entità bloccata,
           // non giro abortito e mai decode lossy.
           try {
@@ -633,6 +611,12 @@ class WebDavSyncRunner {
           }
           verifiedHashes[download.entityId] = sha256Hex(bytes);
           verifiedSizes[download.entityId] = bytes.length;
+          await _pinVerifiedFingerprint(
+            pendingVerifiedFingerprints,
+            download.path,
+            etag: got.etag,
+            sizeBytes: bytes.length,
+          );
           downloadedCount++;
         } else if (download.kind == WebDavMergeEntityKind.attachment) {
           final remote = snapshot.attachments
@@ -658,6 +642,12 @@ class WebDavSyncRunner {
           } else {
             verifiedHashes[download.entityId] = verified.sha256;
             verifiedSizes[download.entityId] = verified.sizeBytes;
+            await _pinVerifiedFingerprint(
+              pendingVerifiedFingerprints,
+              download.path,
+              etag: verified.etag,
+              sizeBytes: verified.sizeBytes,
+            );
           }
           downloadedCount++;
         }
@@ -667,7 +657,7 @@ class WebDavSyncRunner {
     if (currentPlan.requiresExternalVerification) {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
     }
-    await refreshPlannedFiles();
+    refreshPlannedFiles();
 
     await ensureMassConfirmed();
     // Dry-run encode del manifest risultante PRIMA di applicare/caricare:
@@ -692,6 +682,7 @@ class WebDavSyncRunner {
           blockedExternalAttachmentIds: blockedExternalAttachmentIds,
           verifiedHashes: verifiedHashes,
           verifiedSizes: verifiedSizes,
+          pendingVerifiedFingerprints: pendingVerifiedFingerprints,
         );
         downloadedCount += outcome.count;
         if (outcome.mismatches.isEmpty && !outcome.replanNeeded) return;
@@ -700,7 +691,7 @@ class WebDavSyncRunner {
           verifiedSizes[entry.key] = entry.value.size;
           downloadedNoteContent[entry.key] = entry.value.content;
         }
-        await refreshPlannedFiles();
+        refreshPlannedFiles();
         currentPlan = plan();
         await ensureMassConfirmed();
         encodeCurrent();
@@ -1455,12 +1446,49 @@ class WebDavSyncRunner {
 
   // --- Download/applicazione ----------------------------------------------
 
-  Future<List<int>> _downloadNoteBytes(WebDavDownload download) async {
+  Future<({List<int> bytes, String? etag})> _downloadNoteBytes(
+    WebDavDownload download,
+  ) async {
     final got = await client.getBytes(
       pathSegments(download.path),
       maxBytes: kWebDavNoteMaxBytes,
     );
-    return got.bytes;
+    return (bytes: got.bytes, etag: got.etag);
+  }
+
+  /// Fissa il fingerprint dei byte appena verificati per la guardia
+  /// pre-MOVE: stat immediato, validato contro ETag e dimensione del
+  /// GET di verifica. Se il file è già cambiato (sparito, dimensione
+  /// diversa, ETag diverso da quello scaricato) è una mutazione
+  /// successiva alla verifica: 412 e giro ripianificato, mai
+  /// adottare il nuovo stato come pianificato. Lo stat immediato
+  /// (invece del solo ETag GET) tiene il fingerprint nella forma
+  /// PROPFIND che la guardia confronterà, e copre i server senza
+  /// ETag nel GET con dimensione verificata + mtime.
+  Future<void> _pinVerifiedFingerprint(
+    Map<String, WebDavRemoteFile> pending,
+    String path, {
+    required String? etag,
+    required int sizeBytes,
+  }) async {
+    final stat = await client.stat(pathSegments(path));
+    final diverged =
+        stat == null ||
+        (stat.size != null && stat.size != sizeBytes) ||
+        (etag != null && stat.etag != null && !sameETag(etag, stat.etag));
+    if (diverged) {
+      throw const WebDavException(
+        WebDavErrorKind.preconditionFailed,
+        statusCode: 412,
+        retryable: true,
+      );
+    }
+    pending[path] = WebDavRemoteFile(
+      path: path,
+      etag: stat.etag ?? etag,
+      sizeBytes: sizeBytes,
+      mtimeMillis: stat.lastModified?.millisecondsSinceEpoch,
+    );
   }
 
   String _decodeNote(List<int> bytes) {
@@ -1488,6 +1516,7 @@ class WebDavSyncRunner {
     required Set<String> blockedExternalAttachmentIds,
     required Map<String, String> verifiedHashes,
     required Map<String, int> verifiedSizes,
+    required Map<String, WebDavRemoteFile> pendingVerifiedFingerprints,
   }) async {
     var count = 0;
     var replanNeeded = false;
@@ -1507,7 +1536,8 @@ class WebDavSyncRunner {
                 download.reason == WebDavDownloadReason.remoteContent) {
               break;
             }
-            final bytes = await _downloadNoteBytes(download);
+            final got = await _downloadNoteBytes(download);
+            final bytes = got.bytes;
             final hash = sha256Hex(bytes);
             final String content;
             try {
@@ -1523,6 +1553,12 @@ class WebDavSyncRunner {
             }
             if (download.expectedSha256 != null &&
                 hash != download.expectedSha256) {
+              await _pinVerifiedFingerprint(
+                pendingVerifiedFingerprints,
+                download.path,
+                etag: got.etag,
+                sizeBytes: bytes.length,
+              );
               mismatches[download.entityId] = (
                 hash: hash,
                 size: bytes.length,
@@ -1591,6 +1627,12 @@ class WebDavSyncRunner {
                 } else {
                   verifiedHashes[download.entityId] = verified.sha256;
                   verifiedSizes[download.entityId] = verified.sizeBytes;
+                  await _pinVerifiedFingerprint(
+                    pendingVerifiedFingerprints,
+                    download.path,
+                    etag: verified.etag,
+                    sizeBytes: verified.sizeBytes,
+                  );
                   replanNeeded = true;
                 }
               }

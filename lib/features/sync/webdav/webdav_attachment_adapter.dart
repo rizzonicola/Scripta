@@ -37,8 +37,17 @@ class WebDavAttachmentAdapter {
   /// mentre lo sta caricando). Solo stessa direzione E stesso sha (o
   /// stesso path per la verifica) condividono l'esito; altrimenti si
   /// attende e poi si esegue il proprio trasferimento.
-  static final Map<String, ({String shareKey, Future<dynamic> future})>
-  _inFlight = {};
+  ///
+  /// Chi si aggancia a un upload condiviso NON salta il proprio
+  /// beforeMove: tutti i callback registrati prima della fase MOVE
+  /// vengono eseguiti dal proprietario del volo subito prima del
+  /// MOVE (guardia destinazione del runner e ricontrollo riga della
+  /// pump valgono entrambi, chiunque abbia iniziato). Se un callback
+  /// lancia, il MOVE non atterra: quel chiamante riceve la propria
+  /// eccezione, gli altri un 412 tipizzato — mai l'eccezione privata
+  /// di un altro chiamante. Chi arriva a callback già eseguiti (MOVE
+  /// in corso) si serializza ed esegue il proprio trasferimento.
+  static final Map<String, _Flight> _inFlight = {};
 
   /// Hash verificati memoizzati per path+size+mtime: la verifica
   /// pre-upload non ri-hasha un blob immutato a ogni giro.
@@ -47,35 +56,84 @@ class WebDavAttachmentAdapter {
   Future<T> _singleFlight<T>(
     String key,
     String shareKey,
-    Future<T> Function() action,
-  ) {
+    Future<T> Function(Future<void> Function() beforeMove) action, {
+    Future<void> Function()? beforeMove,
+  }) {
     final existing = _inFlight[key];
-    if (existing != null && existing.shareKey == shareKey) {
-      return existing.future.then((v) => v as T);
+    if (existing != null &&
+        existing.shareKey == shareKey &&
+        !existing.callbacksStarted) {
+      final waiter = _Waiter(beforeMove);
+      existing.waiters.add(waiter);
+      return _deliver<T>(existing, waiter);
     }
+    final flight = _Flight(shareKey);
+    final waiter = _Waiter(beforeMove);
+    flight.waiters.add(waiter);
+    Future<void> combinedBeforeMove() async {
+      // Da qui in poi nessun nuovo aggancio: chi arriva si serializza.
+      flight.callbacksStarted = true;
+      var failed = false;
+      for (final w in List.of(flight.waiters)) {
+        try {
+          await w.beforeMove?.call();
+        } catch (e, st) {
+          w.error = e;
+          w.stackTrace = st;
+          failed = true;
+        }
+      }
+      if (failed) throw const _CallbackFailure();
+    }
+
     final Future<T> future;
     if (existing == null) {
-      future = action();
+      future = action(combinedBeforeMove);
     } else {
-      // Stesso id, altro sha/direzione: serializza, poi esegui.
-      future = existing.future.then((_) => action(), onError: (_) => action());
+      // Stesso id, altro sha/direzione (o MOVE già in corso):
+      // serializza, poi esegui il proprio trasferimento.
+      future = existing.future.then(
+        (_) => action(combinedBeforeMove),
+        onError: (_) => action(combinedBeforeMove),
+      );
     }
-    _inFlight[key] = (shareKey: shareKey, future: future);
+    flight.future = future;
+    _inFlight[key] = flight;
     unawaited(
       future.then(
         (_) {
-          if (identical(_inFlight[key]?.future, future)) {
-            _inFlight.remove(key);
-          }
+          if (identical(_inFlight[key], flight)) _inFlight.remove(key);
         },
         onError: (_) {
-          if (identical(_inFlight[key]?.future, future)) {
-            _inFlight.remove(key);
-          }
+          if (identical(_inFlight[key], flight)) _inFlight.remove(key);
         },
       ),
     );
-    return future;
+    return _deliver<T>(flight, waiter);
+  }
+
+  /// Esito per il singolo chiamante di un volo (condiviso o no): la
+  /// propria eccezione beforeMove se è la sua a essere fallita, un
+  /// 412 tipizzato se è fallita quella di un altro, altrimenti
+  /// l'errore del trasferimento normalizzato a [WebDavException].
+  Future<T> _deliver<T>(_Flight flight, _Waiter waiter) async {
+    try {
+      return await flight.future as T;
+    } catch (e) {
+      final own = waiter.error;
+      if (own != null) {
+        Error.throwWithStackTrace(own, waiter.stackTrace ?? StackTrace.current);
+      }
+      if (e is _CallbackFailure) {
+        throw const WebDavException(
+          WebDavErrorKind.preconditionFailed,
+          statusCode: 412,
+          retryable: true,
+        );
+      }
+      if (e is WebDavException) rethrow;
+      throw const WebDavException(WebDavErrorKind.localError);
+    }
   }
 
   String _blobKey(String attachmentId) =>
@@ -121,12 +179,13 @@ class WebDavAttachmentAdapter {
     return _singleFlight(
       _blobKey(row.id),
       'up|${row.sha256}',
-      () => _uploadVerified(
+      (combined) => _uploadVerified(
         row,
         segments,
         onProgress: onProgress,
-        beforeMove: beforeMove,
+        beforeMove: combined,
       ),
+      beforeMove: beforeMove,
     );
   }
 
@@ -208,7 +267,7 @@ class WebDavAttachmentAdapter {
     return _singleFlight(
       _blobKey(row.id),
       'down|${row.sha256}|${remotePath ?? ''}',
-      () => _downloadVerified(row, segments, onProgress: onProgress),
+      (_) => _downloadVerified(row, segments, onProgress: onProgress),
     );
   }
 
@@ -257,7 +316,12 @@ class WebDavAttachmentAdapter {
   /// senza conservarlo: l'hash serve al planner, i byte incoerenti
   /// non entrano nello store e il chiamante blocca l'entità invece
   /// di adottare l'hash.
-  Future<({String sha256, int sizeBytes, bool stored, String? mime})>
+  /// [etag] è quello del GET di verifica: il chiamante lo fissa come
+  /// fingerprint dei byte verificati, così una mutazione successiva
+  /// alla verifica non viene adottata come pianificata.
+  Future<
+    ({String sha256, int sizeBytes, bool stored, String? mime, String? etag})
+  >
   verifyExternal(
     String remotePath, {
     required String attachmentId,
@@ -268,11 +332,13 @@ class WebDavAttachmentAdapter {
     return _singleFlight(
       _blobKey(attachmentId),
       'verify|$remotePath|$mime',
-      () => _verifyExternal(remotePath, mime: mime),
+      (_) => _verifyExternal(remotePath, mime: mime),
     );
   }
 
-  Future<({String sha256, int sizeBytes, bool stored, String? mime})>
+  Future<
+    ({String sha256, int sizeBytes, bool stored, String? mime, String? etag})
+  >
   _verifyExternal(String remotePath, {required String mime}) async {
     final ext = webDavAttachmentExtension(mime);
     final download = await client.download(
@@ -286,6 +352,7 @@ class WebDavAttachmentAdapter {
         sizeBytes: hashed.sizeBytes,
         stored: false,
         mime: sniffMime(hashed.head),
+        etag: download.etag,
       );
     }
     // Tee: ingest consuma lo stream; se il contenuto non è un tipo
@@ -315,6 +382,7 @@ class WebDavAttachmentAdapter {
         sizeBytes: result.sizeBytes,
         stored: true,
         mime: result.mime,
+        etag: download.etag,
       );
     } on AttachmentUnsupportedException {
       hashInput.close();
@@ -323,6 +391,7 @@ class WebDavAttachmentAdapter {
         sizeBytes: size,
         stored: false,
         mime: sniffMime(Uint8List.fromList(head)),
+        etag: download.etag,
       );
     } on AttachmentTooLargeException {
       throw const WebDavException(WebDavErrorKind.invalidResponse);
@@ -350,6 +419,31 @@ class WebDavAttachmentAdapter {
       head: Uint8List.fromList(head),
     );
   }
+}
+
+/// Volo single-flight per id: esito condiviso, callback beforeMove
+/// di tutti i chiamanti agganciati prima della fase MOVE.
+class _Flight {
+  _Flight(this.shareKey);
+
+  final String shareKey;
+  late final Future<dynamic> future;
+  final List<_Waiter> waiters = [];
+  bool callbacksStarted = false;
+}
+
+class _Waiter {
+  _Waiter(this.beforeMove);
+
+  final Future<void> Function()? beforeMove;
+  Object? error;
+  StackTrace? stackTrace;
+}
+
+/// Almeno un beforeMove del volo ha lanciato: il MOVE non è
+/// atterrato. Tradotto per ciascun chiamante da `_deliver`.
+class _CallbackFailure implements Exception {
+  const _CallbackFailure();
 }
 
 class _DigestSink implements Sink<Digest> {

@@ -394,7 +394,10 @@ void main() {
         ),
       );
     });
-    server.seedFile([...baseSegments, 'attachments', uuid(7)], foreign);
+    server.seedFile(
+      [...baseSegments, 'attachments', '${uuid(7)}.pdf'],
+      foreign,
+    );
     await expectLater(
       a.sync(server),
       throwsA(
@@ -406,7 +409,112 @@ void main() {
       ),
     );
     expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
-    expect(server.fileBytes([...baseSegments, 'attachments', uuid(7)]), foreign);
+    expect(
+      server.fileBytes([...baseSegments, 'attachments', '${uuid(7)}.pdf']),
+      foreign,
+    );
+  });
+
+  test('ripresa primo sync: nota estranea rifiutata', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'locale')));
+    server.seedFile([
+      ...baseSegments,
+      'notes',
+      '${uuid(2)}.md',
+    ], utf8.encode('estraneo'));
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.manifestMissingWithFiles,
+        ),
+      ),
+    );
+    expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'estraneo',
+    );
+  });
+
+  test('mutazione dopo la verifica esterna, prima del refresh: 412, '
+      'byte mai verificati non sovrascritti', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'base')));
+    await a.sync(server);
+    await a.on(
+      () => NotesDao().upsert(
+        note(2, content: 'locale nuovo', updatedAt: 1800000000000),
+      ),
+    );
+    // Edit esterno presente al listing: verrà verificato nel pre-pass.
+    server.seedFile([
+      ...baseSegments,
+      'notes',
+      '${uuid(2)}.md',
+    ], utf8.encode('esterno uno!'));
+    var mutated = false;
+    server.intercept = (request) {
+      if (!mutated &&
+          request.method == 'GET' &&
+          request.url.path.endsWith('/notes/${uuid(2)}.md')) {
+        mutated = true;
+        // Il GET di verifica legge 'esterno uno!' (risposta qui
+        // sotto), ma sul server atterra subito un secondo edit mai
+        // verificato, stessa dimensione. Il vecchio refresh con stat
+        // fresco lo adottava come pianificato e l'upload locale lo
+        // sovrascriveva; ora il fingerprint è fissato alla verifica
+        // e la divergenza abortisce 412.
+        server.seedFile([
+          ...baseSegments,
+          'notes',
+          '${uuid(2)}.md',
+        ], utf8.encode('esterno due!'));
+        return http.Response.bytes(
+          utf8.encode('esterno uno!'),
+          200,
+          headers: {'etag': '"verificato-1"'},
+        );
+      }
+      return null;
+    };
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    expect(mutated, isTrue);
+    server.intercept = null;
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'esterno due!',
+    );
+    // Giro di recupero: verifica il secondo edit, copia di conflitto,
+    // locale (più recente) vince senza perdere l'esterno.
+    final result = await a.sync(server);
+    expect(result.conflictCopyIds, hasLength(1));
+    await a.on(() async {
+      final contents = (await NotesDao().getActive())
+          .map((n) => n.content)
+          .toSet();
+      expect(contents, containsAll(['locale nuovo', 'esterno due!']));
+    });
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'locale nuovo',
+    );
   });
 
   test('manifest corrotto: fallback prev valido', () async {

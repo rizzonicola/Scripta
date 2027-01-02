@@ -302,6 +302,104 @@ void main() {
     expect(server.requests.where((req) => req.method == 'PUT'), hasLength(1));
   });
 
+  test('adapter: upload concorrenti stesso blob, entrambi i beforeMove '
+      'eseguiti, destinazione mutata non sovrascritta', () async {
+    final bytes = pdf();
+    final mutated = pdf()..[20] = 0x21;
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    final server = FakeWebDavServer();
+    server.seedCollection(['dav', 'Scripta', 'attachments']);
+    const id = '00000000-0000-4000-8000-000000000015';
+    // Destinazione già mutata da un edit esterno rispetto al piano.
+    server.seedFile(['dav', 'Scripta', 'attachments', '$id.pdf'], mutated);
+    WebDavAttachmentAdapter make() => WebDavAttachmentAdapter(
+      client: WebDavClient(
+        baseUrl: 'https://dav.example.com/dav/Scripta',
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+      ),
+      store: store,
+    );
+    final r = row(id, bytes, 1);
+    var pumpChecked = false;
+    // Pump per prima (ricontrollo riga ok), runner agganciato allo
+    // stesso volo: la sua guardia destinazione deve girare comunque
+    // prima del MOVE e abortire, senza sovrascrivere il mutato.
+    final pumping = make().upload(
+      r,
+      beforeMove: () async => pumpChecked = true,
+    );
+    final running = make().upload(
+      r,
+      beforeMove: () async => throw const WebDavException(
+        WebDavErrorKind.preconditionFailed,
+        statusCode: 412,
+        retryable: true,
+      ),
+    );
+    final pumpingExpect = expectLater(
+      pumping,
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    final runningExpect = expectLater(
+      running,
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    await pumpingExpect;
+    await runningExpect;
+    expect(pumpChecked, isTrue);
+    expect(
+      server.fileBytes(['dav', 'Scripta', 'attachments', '$id.pdf']),
+      mutated,
+    );
+    expect(server.requests.where((req) => req.method == 'MOVE'), isEmpty);
+
+    // Ordine inverso: il callback specifico della pump (eccezione
+    // privata, es. riga sostituita) abortisce il MOVE; la pump
+    // riceve la propria eccezione, il runner un 412 tipizzato, mai
+    // l'eccezione privata dell'altro chiamante.
+    final running2 = make().upload(r, beforeMove: () async {});
+    final pumping2 = make().upload(
+      r,
+      beforeMove: () async => throw StateError('riga sostituita'),
+    );
+    final running2Expect = expectLater(
+      running2,
+      throwsA(
+        isA<WebDavException>().having(
+          (e) => e.kind,
+          'kind',
+          WebDavErrorKind.preconditionFailed,
+        ),
+      ),
+    );
+    final pumping2Expect = expectLater(pumping2, throwsStateError);
+    await running2Expect;
+    await pumping2Expect;
+    expect(
+      server.fileBytes(['dav', 'Scripta', 'attachments', '$id.pdf']),
+      mutated,
+    );
+    expect(server.requests.where((req) => req.method == 'MOVE'), isEmpty);
+  });
+
   test(
     'adapter: stesso id sha diverso serializzati, verify nel lock',
     () async {

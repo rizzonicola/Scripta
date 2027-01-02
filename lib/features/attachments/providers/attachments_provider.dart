@@ -174,8 +174,14 @@ class AttachmentsNotifier extends StateNotifier<AttachmentsState>
     // posizioni PDF di allegati cancellati da un altro dispositivo
     // anche senza riavvio. Costo trascurabile (chiavi già in
     // memoria) e gli id non attivi sono orfani per definizione.
+    // Gli id attivi si rileggono dentro il prune (serializzato con
+    // le scritture di posizione): lo snapshot [rows] di questo
+    // refresh potrebbe precedere un allegato nuovo con posizione
+    // già scritta, che un prune su snapshot cancellerebbe.
     unawaited(
-      PdfPositionStore.pruneOrphans({for (final row in rows) row.id}),
+      PdfPositionStore.pruneOrphans(
+        () async => {for (final row in await _dao.getAllActive()) row.id},
+      ),
     );
   }
 
