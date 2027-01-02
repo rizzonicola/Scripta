@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
@@ -37,10 +38,18 @@ class LocalNetworkPermissionService {
   const LocalNetworkPermissionService({
     this._channel = const MethodChannel('io.github.scripta/local_network'),
     this._isAndroid,
+    this._interactiveTimeout = const Duration(seconds: 120),
   });
 
   final MethodChannel _channel;
   final bool? _isAndroid;
+
+  /// Timeout di sicurezza SOLO per il prompt interattivo: lungo
+  /// (l'utente deve poter leggere e decidere), serve unicamente a
+  /// non restare appesi per sempre se il lato nativo non risponde
+  /// mai (activity distrutta col prompt aperto). Il controllo non
+  /// interattivo è sincrono lato Kotlin e non ha timeout.
+  final Duration _interactiveTimeout;
 
   bool get _supported => _isAndroid ?? Platform.isAndroid;
 
@@ -59,15 +68,23 @@ class LocalNetworkPermissionService {
       return LocalNetworkPermissionResult.notNeeded;
     }
     try {
-      final granted = await _channel.invokeMethod<bool>(
+      final pending = _channel.invokeMethod<bool>(
         interactive ? 'requestPermission' : 'checkPermission',
       );
+      final granted = interactive
+          ? await pending.timeout(_interactiveTimeout)
+          : await pending;
       return granted == true
           ? LocalNetworkPermissionResult.granted
           : LocalNetworkPermissionResult.denied;
     } on MissingPluginException {
       return LocalNetworkPermissionResult.notNeeded;
     } on PlatformException {
+      return LocalNetworkPermissionResult.notNeeded;
+    } on TimeoutException {
+      // Prompt mai risolto: come un canale in errore, non blocca il
+      // tentativo (il sistema operativo applica comunque la Local
+      // Network Protection alla connessione vera).
       return LocalNetworkPermissionResult.notNeeded;
     }
   }

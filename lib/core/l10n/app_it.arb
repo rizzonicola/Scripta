@@ -214,7 +214,7 @@
   "webdav_connect_error_manifestUnreadable": "Sincronizzazione sospesa: manifest remoto illeggibile. Dati locali conservati.",
   "webdav_connect_error_vaultMismatch": "Sincronizzazione sospesa: la cartella contiene una libreria diversa da quella di questo dispositivo.",
   "webdav_connect_error_confirmationRequired": "Collegamento annullato: conferma richiesta.",
-  "webdav_connect_error_accountSwitchConfirmationRequired": "Collegamento annullato: dati locali conservati.",
+  "webdav_connect_error_accountSwitchConfirmationRequired": "Sincronizzazione sospesa: l'account salvato non corrisponde ai dati locali. Ricollega per confermare.",
   "webdav_connect_error_localNetworkPermissionDenied": "Accesso alla rete locale negato. Consenti a Scripta di accedere ai dispositivi sulla rete locale (Impostazioni, App, Scripta, Autorizzazioni, Dispositivi nelle vicinanze) per raggiungere un server WebDAV in LAN.",
   "logoutAllDevices": "Esci da tutti i dispositivi",
   "logoutAllDevicesConfirmTitle": "Uscire da tutti i dispositivi?",

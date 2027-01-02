@@ -1405,4 +1405,33 @@ void main() {
     notifier.connectGateAfterPreview!.complete();
     await tester.pump(const Duration(milliseconds: 300));
   });
+
+  testWidgets(
+    'mismatch startup: messaggio sincronizzazione sospesa, non annullamento',
+    (tester) async {
+      await _pumpSection(
+        tester,
+        config: const SyncConfig(
+          transport: SyncTransport.webdav,
+          username: 'mario.rossi',
+          webdavHost: 'cloud.example.com',
+          webdavFolder: 'Note',
+          isAuthenticated: false,
+          webdavConnectError:
+              WebDavConnectError.accountSwitchConfirmationRequired,
+        ),
+      );
+      expect(
+        find.textContaining(
+          'Sync paused: the saved account does not match the local data. '
+          'Reconnect to confirm.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Connection cancelled: local data kept'),
+        findsNothing,
+      );
+    },
+  );
 }

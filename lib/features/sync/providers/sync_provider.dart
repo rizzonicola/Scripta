@@ -544,18 +544,36 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<bool> acceptPendingFullResync() async {
     final pending = _pendingFullResync;
     if (pending == null || !state.isAuthenticated) return false;
-    _fullResyncAccepted = pending;
-    _fullResyncAcceptedCursor = await _syncMetaDao.getSyncCursor();
-    if (state.isWebDav) {
-      final credentials = await _secureStorage.getWebDavCredentials();
-      _fullResyncAcceptedServerUrl = credentials == null
-          ? null
-          : _webDavIdentity(credentials);
-    } else {
-      _fullResyncAcceptedServerUrl = state.serverUrl;
+    // Snapshot per rollback: se la lettura di cursore/credenziali
+    // fallisce, l'accettazione non deve restare armata a metà né il
+    // blocco pendente sparire dalla UI. L'errore è un esito (false),
+    // non un'eccezione per il chiamante.
+    final previousAccepted = _fullResyncAccepted;
+    final previousCursor = _fullResyncAcceptedCursor;
+    final previousServerUrl = _fullResyncAcceptedServerUrl;
+    try {
+      _fullResyncAccepted = pending;
+      _fullResyncAcceptedCursor = await _syncMetaDao.getSyncCursor();
+      if (state.isWebDav) {
+        final credentials = await _secureStorage.getWebDavCredentials();
+        _fullResyncAcceptedServerUrl = credentials == null
+            ? null
+            : _webDavIdentity(credentials);
+      } else {
+        _fullResyncAcceptedServerUrl = state.serverUrl;
+      }
+    } catch (_) {
+      _fullResyncAccepted = previousAccepted;
+      _fullResyncAcceptedCursor = previousCursor;
+      _fullResyncAcceptedServerUrl = previousServerUrl;
+      return false;
     }
     _pendingFullResync = null;
-    return triggerSync();
+    try {
+      return await triggerSync();
+    } catch (_) {
+      return false;
+    }
   }
 
   /// L'utente sceglie di conservare i dati locali: il blocco pendente sparisce
@@ -1066,52 +1084,147 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     super.dispose();
   }
 
+  /// Init best-effort totale: NON lancia mai. Ogni sorgente (prefs,
+  /// sessione backend, URL/username legacy, bundle WebDAV, identità)
+  /// è letta separatamente: su Linux senza Secret Service, ad esempio,
+  /// `getSession` può lanciare mentre il collegamento WebDAV
+  /// memory-only deve restare raggiungibile da disconnessi. Un
+  /// fallimento degrada a "disconnesso ricollegabile", mai a un
+  /// `initialized` in errore che bloccherebbe login/connect/logout.
   Future<void> _init() async {
-    final prefs = await SharedPreferences.getInstance();
+    try {
+      await _initBestEffort();
+    } catch (_) {
+      // Rete di sicurezza finale: le letture sotto sono già
+      // best-effort singolarmente; qualunque altro errore lascia lo
+      // stato com'è (di default: disconnesso) invece di propagare.
+    }
+  }
 
-    final launchSync = prefs.getBool(_prefLaunchSync) ?? true;
-    final lifecycleSync = prefs.getBool(_prefLifecycleSync) ?? true;
-    final noteSwitchSync = prefs.getBool(_prefNoteSwitchSync) ?? true;
-    final inactivitySync = prefs.getBool(_prefInactivitySync) ?? false;
-    final inactivitySeconds = prefs.getInt(_prefInactivitySeconds) ?? 30;
-    final orderingSync = prefs.getBool(_prefSyncOrdering) ?? true;
-    final persistedQuotaExceeded = prefs.getBool(_prefQuotaExceeded) ?? false;
-    _orderingVersion = prefs.getInt(_prefOrderingVersion) ?? 0;
+  Future<void> _initBestEffort() async {
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      prefs = null;
+    }
+    T prefOr<T>(T Function(SharedPreferences prefs) read, T fallback) {
+      final current = prefs;
+      if (current == null) return fallback;
+      try {
+        return read(current);
+      } catch (_) {
+        return fallback;
+      }
+    }
+
+    final launchSync = prefOr((p) => p.getBool(_prefLaunchSync), null) ?? true;
+    final lifecycleSync =
+        prefOr((p) => p.getBool(_prefLifecycleSync), null) ?? true;
+    final noteSwitchSync =
+        prefOr((p) => p.getBool(_prefNoteSwitchSync), null) ?? true;
+    final inactivitySync =
+        prefOr((p) => p.getBool(_prefInactivitySync), null) ?? false;
+    final inactivitySeconds =
+        prefOr((p) => p.getInt(_prefInactivitySeconds), null) ?? 30;
+    final orderingSync =
+        prefOr((p) => p.getBool(_prefSyncOrdering), null) ?? true;
+    final persistedQuotaExceeded =
+        prefOr((p) => p.getBool(_prefQuotaExceeded), null) ?? false;
+    _orderingVersion = prefOr((p) => p.getInt(_prefOrderingVersion), null) ?? 0;
     _orderingSnapshot =
-        prefs.getString(_prefOrderingSnapshot) ?? _emptyOrderingJson;
+        prefOr((p) => p.getString(_prefOrderingSnapshot), null) ??
+        _emptyOrderingJson;
 
-    final lastSyncMillis = prefs.getInt(_prefLastSyncTime);
+    final lastSyncMillis = prefOr((p) => p.getInt(_prefLastSyncTime), null);
     final lastSyncTime = lastSyncMillis != null
         ? DateTime.fromMillisecondsSinceEpoch(lastSyncMillis)
         : null;
-    final savedOnline = prefs.getBool(_prefLastOnline);
+    final savedOnline = prefOr((p) => p.getBool(_prefLastOnline), null);
 
     // La sessione è un UNICO record: token, URL e userId provengono dalla
     // stessa scrittura atomica. Se manca anche uno solo dei campi la sessione
     // non è utilizzabile (evita di mandare un token al server sbagliato).
-    final savedSession = await _secureStorage.getSession();
-    final savedServerUrl =
-        savedSession?.serverUrl ?? await _secureStorage.getServerUrl() ?? '';
-    final savedUsername =
-        savedSession?.username ?? await _secureStorage.getUsername();
-    final savedWebDav = await _secureStorage.getWebDavCredentials();
-    // Best effort: se il DB non è ancora disponibile si ricade sulla
-    // regola storica (backend, o WebDAV se è l'unico bundle presente).
+    // Letture separate: un errore su una non deve nascondere le altre
+    // (es. bundle WebDAV leggibile con sessione backend illeggibile).
+    StoredSession? savedSession;
+    try {
+      savedSession = await _secureStorage.getSession();
+    } catch (_) {
+      savedSession = null;
+    }
+    var savedServerUrl = savedSession?.serverUrl ?? '';
+    if (savedSession == null) {
+      try {
+        savedServerUrl = await _secureStorage.getServerUrl() ?? '';
+      } catch (_) {
+        savedServerUrl = '';
+      }
+    }
+    var savedUsername = savedSession?.username;
+    if (savedSession == null) {
+      try {
+        savedUsername = await _secureStorage.getUsername();
+      } catch (_) {
+        savedUsername = null;
+      }
+    }
+    StoredWebDavCredentials? savedWebDav;
+    try {
+      savedWebDav = await _secureStorage.getWebDavCredentials();
+    } catch (_) {
+      savedWebDav = null;
+    }
+    // Best effort separati: se il trasporto non è leggibile si ricade
+    // sulla regola storica (backend, o WebDAV se è l'unico bundle
+    // presente); se l'identità non è leggibile, [identityReadable]
+    // resta falso e la guardia sotto lascia tutto disconnesso.
     String? persistedTransport;
+    try {
+      persistedTransport = await _syncMetaDao.getMetaValue(_transportMetaKey);
+    } catch (_) {
+      persistedTransport = null;
+    }
     String? accountIdentity;
     var identityReadable = true;
     try {
-      persistedTransport = await _syncMetaDao.getMetaValue(_transportMetaKey);
       accountIdentity = await _syncMetaDao.getAccountIdentity();
     } catch (_) {
-      persistedTransport = null;
+      accountIdentity = null;
       identityReadable = false;
     }
 
     if (!mounted) return;
 
     final hasToken = savedSession != null && savedSession.isUsable;
-    final hasWebDav = savedWebDav != null && savedWebDav.isUsable;
+    var hasWebDav = savedWebDav != null && savedWebDav.isUsable;
+    // Cleanup bundle residuo (sicurezza): trasporto persistito
+    // backend + identità registrata backend COERENTE con la sessione
+    // backend presente + bundle WebDAV ancora presente = rimozione
+    // del bundle inattivo fallita durante il login backend; si
+    // ritenta qui, best-effort. La coerenza con la sessione è ciò
+    // che distingue il residuo da un crash a metà connect WebDAV:
+    // lì la sessione backend è già stata chiusa prima di salvare il
+    // bundle, quindi il bundle va conservato per il ricollegamento.
+    // Senza sessione coerente le due situazioni sono
+    // indistinguibili e non si cancella nulla.
+    if (persistedTransport == 'backend' &&
+        identityReadable &&
+        accountIdentity != null &&
+        savedWebDav != null &&
+        hasToken &&
+        accountIdentity ==
+            _accountIdentity(savedSession.serverUrl, savedSession.userId)) {
+      try {
+        await _secureStorage.clearWebDavCredentials();
+        savedWebDav = null;
+        hasWebDav = false;
+      } catch (_) {
+        // Resta inattivo: trasporto persistito e guardia identità
+        // impediscono comunque di usarlo; si ritenta al prossimo avvio.
+      }
+      if (!mounted) return;
+    }
     // Entrambi i bundle possono coesistere (cambio trasporto mai
     // completato, credenziali solo-in-memoria perse): vince il trasporto
     // persistito, mai un merge silenzioso né uno switch automatico
@@ -1134,15 +1247,24 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // (crash tra salvataggio bundle e registrazione identità).
     var identityMismatch = !identityReadable;
     if (isWebDav && hasWebDav) {
-      final activeIdentity = _webDavIdentity(savedWebDav);
+      final activeIdentity = _webDavIdentity(savedWebDav!);
       if (accountIdentity != null && accountIdentity != activeIdentity) {
         identityMismatch = true;
       } else if (accountIdentity == null && identityReadable) {
-        final hasLocalData =
-            await _notesDao.hasAny() ||
-            await _foldersDao.hasAny() ||
-            (await _attachmentsDao.getAllActive()).isNotEmpty;
-        if (hasLocalData && !await _syncMetaDao.hasFreshLibraryMarker()) {
+        bool adoptable;
+        try {
+          final hasLocalData =
+              await _notesDao.hasAny() ||
+              await _foldersDao.hasAny() ||
+              (await _attachmentsDao.getAllActive()).isNotEmpty;
+          adoptable =
+              !hasLocalData || await _syncMetaDao.hasFreshLibraryMarker();
+        } catch (_) {
+          // Dati locali non verificabili: fail-closed, disconnesso
+          // ricollegabile invece di adottare alla cieca.
+          adoptable = false;
+        }
+        if (!adoptable) {
           identityMismatch = true;
         } else {
           try {
@@ -1163,7 +1285,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     // prodotta: da disconnessi o con identità in mismatch è un avviso
     // fantasma di una sessione morta, si azzera anche su disco.
     final quotaExceeded = persistedQuotaExceeded && isConnected;
-    if (persistedQuotaExceeded && !isConnected) {
+    if (persistedQuotaExceeded && !isConnected && prefs != null) {
       try {
         await prefs.setBool(_prefQuotaExceeded, false);
       } catch (_) {}
@@ -1213,6 +1335,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final initialOnline = isConnected ? (savedOnline ?? true) : false;
     _lastPersistedOnline = initialOnline;
 
+    if (!mounted) return;
     state = state.copyWith(
       syncOnAppLaunch: launchSync,
       syncOnAppLifecycle: lifecycleSync,
@@ -1668,47 +1791,61 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (_webDavAuthBlocked && !manual) return false;
     if (manual) _webDavAuthBlocked = false;
     final generation = _sessionGeneration;
-    final credentials = await _secureStorage.getWebDavCredentials();
-    if (credentials == null ||
-        _inTransition ||
-        !_isCurrentSession(generation) ||
-        _activeWebDavIdentity != _webDavIdentity(credentials)) {
-      return false;
-    }
-    final client = _makeWebDavClient(credentials);
+    // Wrap totale: lettura credenziali e costruzione client sono
+    // fuori dal try del PROPFIND e possono lanciare (storage sicuro
+    // irraggiungibile, config corrotta). Un watchdog non deve mai
+    // produrre un'eccezione non gestita: esito = offline/false.
     try {
-      await client.propfind(const [], depth: 0);
-      if (!mounted || !_isCurrentSession(generation)) return true;
-      _networkSuccessCount++;
-      state = state.copyWith(isOnline: true);
-      _rememberOnline(true);
-      return true;
-    } on WebDavException catch (e) {
-      if (!mounted || !_isCurrentSession(generation)) return false;
-      if (e.kind == WebDavErrorKind.authentication ||
-          e.kind == WebDavErrorKind.forbidden) {
-        _webDavAuthBlocked = true;
-        _stopConnectivityWatchdog();
-        state = state.copyWith(
-          isOnline: true,
-          webdavErrorKind: () => e.kind,
-          webdavConnectError: () => null,
-          lastError: () => null,
-          lastSyncMessage: () => null,
-          lastSyncMessageKind: () => SyncMessageKind.error,
-          lastSyncMessageReason: () => SyncMessageReason.auth,
-        );
+      final credentials = await _secureStorage.getWebDavCredentials();
+      if (credentials == null ||
+          _inTransition ||
+          !_isCurrentSession(generation) ||
+          _activeWebDavIdentity != _webDavIdentity(credentials)) {
         return false;
       }
-      final responded =
-          e.kind != WebDavErrorKind.network &&
-          e.kind != WebDavErrorKind.timeout &&
-          e.kind != WebDavErrorKind.tls;
-      state = state.copyWith(isOnline: responded);
-      _rememberOnline(responded);
-      return responded;
-    } finally {
-      client.close();
+      final client = _makeWebDavClient(credentials);
+      try {
+        await client.propfind(const [], depth: 0);
+        if (!mounted || !_isCurrentSession(generation)) return true;
+        _networkSuccessCount++;
+        state = state.copyWith(isOnline: true);
+        _rememberOnline(true);
+        return true;
+      } on WebDavException catch (e) {
+        if (!mounted || !_isCurrentSession(generation)) return false;
+        if (e.kind == WebDavErrorKind.authentication ||
+            e.kind == WebDavErrorKind.forbidden) {
+          _webDavAuthBlocked = true;
+          _stopConnectivityWatchdog();
+          state = state.copyWith(
+            isOnline: true,
+            webdavErrorKind: () => e.kind,
+            webdavConnectError: () => null,
+            lastError: () => null,
+            lastSyncMessage: () => null,
+            lastSyncMessageKind: () => SyncMessageKind.error,
+            lastSyncMessageReason: () => SyncMessageReason.auth,
+          );
+          return false;
+        }
+        final responded =
+            e.kind != WebDavErrorKind.network &&
+            e.kind != WebDavErrorKind.timeout &&
+            e.kind != WebDavErrorKind.tls;
+        state = state.copyWith(isOnline: responded);
+        _rememberOnline(responded);
+        return responded;
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      // Solo se è ancora la stessa sessione: un fallimento vecchio
+      // non deve riportare offline la sessione nuova.
+      if (_isCurrentSession(generation)) {
+        state = state.copyWith(isOnline: false);
+        _rememberOnline(false);
+      }
+      return false;
     }
   }
 
@@ -2154,6 +2291,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   }
 
   Future<void> logout() async {
+    // Contratto pubblico: sul trasporto WebDAV il logout È la
+    // disconnessione WebDAV (niente revoca backend, bundle rimosso).
+    // `initialized` è sicuro: _init non lancia mai.
+    await initialized;
+    if (state.isWebDav) {
+      await disconnectWebDav();
+      return;
+    }
     final generation = ++_sessionGeneration;
     final transition = _beginTransition();
     // Tutto il corpo nel try/finally: se anche solo la lettura della
@@ -2203,6 +2348,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// la revoca lato server (con refresh automatico se l'access token è
   /// scaduto), poi chiude comunque la sessione locale.
   Future<bool> logoutAllDevices() async {
+    await initialized;
+    if (state.isWebDav) {
+      // Nessuna revoca "tutti i dispositivi" su WebDAV: si disconnette
+      // localmente e si dichiara false (revoca globale non avvenuta).
+      await disconnectWebDav();
+      return false;
+    }
     final generation = _sessionGeneration;
     final transition = _beginTransition();
     var revoked = false;
@@ -3074,12 +3226,18 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (state.isWebDav) {
       // Ordering nel manifest: azzera localmente e lascia che il giro
       // pubblichi il blob vuoto con versione incrementata dal planner.
-      final changed = await _applyOrdering(const {});
-      _orderingSnapshot = '';
-      if (changed) {
-        await _ref.read(folderProvider.notifier).refreshFromDb();
+      // Un errore DAO/refresh è un esito false, non un'eccezione per
+      // la UI (che altrimenti resterebbe col flag busy appeso).
+      try {
+        final changed = await _applyOrdering(const {});
+        _orderingSnapshot = '';
+        if (changed) {
+          await _ref.read(folderProvider.notifier).refreshFromDb();
+        }
+        return await triggerSync();
+      } catch (_) {
+        return false;
       }
-      return triggerSync();
     }
     final generation = _sessionGeneration;
     final serverUrl = state.serverUrl;

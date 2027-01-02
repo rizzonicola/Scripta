@@ -214,7 +214,7 @@
   "webdav_connect_error_manifestUnreadable": "Synchronisation suspendue : manifeste distant illisible. Données locales conservées.",
   "webdav_connect_error_vaultMismatch": "Synchronisation suspendue : le dossier contient une bibliothèque différente de celle de cet appareil.",
   "webdav_connect_error_confirmationRequired": "Connexion annulée : confirmation requise.",
-  "webdav_connect_error_accountSwitchConfirmationRequired": "Connexion annulée : données locales conservées.",
+  "webdav_connect_error_accountSwitchConfirmationRequired": "Synchronisation suspendue : le compte enregistré ne correspond pas aux données locales. Reconnectez-vous pour confirmer.",
   "webdav_connect_error_localNetworkPermissionDenied": "Accès au réseau local refusé. Autorisez Scripta à accéder aux appareils de votre réseau local (Paramètres, Applications, Scripta, Autorisations, Appareils à proximité) pour joindre un serveur WebDAV sur votre LAN.",
   "logoutAllDevices": "Se déconnecter de tous les appareils",
   "logoutAllDevicesConfirmTitle": "Se déconnecter de tous les appareils ?",

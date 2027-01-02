@@ -80,6 +80,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        // Prompt ACCESS_LOCAL_NETWORK ancora aperto: i Result in
+        // attesa vanno risolti (negato), altrimenti il Future Dart
+        // resta pendente per sempre. Stesso pattern copia-e-svuota
+        // di onRequestPermissionsResult, così nessun Result viene
+        // risolto due volte.
+        val results = pendingLocalNetworkResults.toList()
+        pendingLocalNetworkResults.clear()
+        results.forEach { it.success(false) }
         // Le copie già accodate possono terminare; non ne partono altre.
         externalOpenExecutor.shutdown()
         super.onDestroy()

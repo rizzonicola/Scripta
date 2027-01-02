@@ -129,7 +129,8 @@ String webDavErrorMessage(Object error) {
       WebDavConnectError.confirmationRequired =>
         'Collegamento annullato: conferma richiesta.',
       WebDavConnectError.accountSwitchConfirmationRequired =>
-        'Collegamento annullato: dati locali conservati.',
+        'Sincronizzazione sospesa: l\'account salvato non corrisponde '
+            'ai dati locali. Ricollega per confermare.',
       WebDavConnectError.localNetworkPermissionDenied =>
         'Accesso alla rete locale negato: consenti a Scripta di '
             'accedere ai dispositivi sulla rete locale per raggiungere '

@@ -220,8 +220,18 @@ class _Server {
   }
 }
 
+class _ThrowingCursorDao extends SyncMetaDao {
+  bool throwOnCursor = false;
+
+  @override
+  Future<int> getSyncCursor() async {
+    if (throwOnCursor) throw StateError('sync_meta illeggibile');
+    return super.getSyncCursor();
+  }
+}
+
 class _Harness {
-  _Harness(this.server) {
+  _Harness(this.server, {SyncMetaDao? syncMetaDao}) {
     container = ProviderContainer(
       overrides: [
         syncProvider.overrideWith(
@@ -229,6 +239,7 @@ class _Harness {
             ref,
             SyncApiService(server.client),
             storage,
+            syncMetaDao: syncMetaDao,
             retryWait: (d) async {},
           ),
         ),
@@ -273,12 +284,16 @@ NoteRow _note(String id, {int updatedAt = 1000}) => NoteRow(
 
 /// Semina [ids] e fa login: la sync iniziale le pusha e le rende pulite,
 /// cursore a 1000.
-Future<_Harness> _seededCleanNotes(_Server server, List<String> ids) async {
+Future<_Harness> _seededCleanNotes(
+  _Server server,
+  List<String> ids, {
+  SyncMetaDao? syncMetaDao,
+}) async {
   final dao = NotesDao();
   for (final id in ids) {
     await dao.upsert(_note(id));
   }
-  final h = _Harness(server);
+  final h = _Harness(server, syncMetaDao: syncMetaDao);
   expect(await h.login('A'), isTrue);
   expect(await dao.listDirty(), isEmpty, reason: 'note pulite dopo il push');
   expect(await SyncMetaDao().getSyncCursor(), 1000);
@@ -361,6 +376,43 @@ void main() {
       expect((await dao.getById('a'))!.content, 'MODIFICATO');
       expect(await SyncMetaDao().getSyncCursor(), 2000);
     });
+
+    test(
+      'accettazione con DAO che lancia: false, blocco pendente intatto',
+      () async {
+        final server = _Server();
+        final metaDao = _ThrowingCursorDao();
+        final h = await _seededCleanNotes(server, [
+          'a',
+          'b',
+          'c',
+          'd',
+        ], syncMetaDao: metaDao);
+        addTearDown(h.container.dispose);
+        Map<String, Object?> anomalous() => _syncBody(
+          serverTime: 2000,
+          fullResync: true,
+          notes: [_remoteNote('a')],
+        );
+        server.syncScript.add(_Reply(200, anomalous()));
+        expect(await h.notifier.triggerSync(), isFalse);
+        expect(h.notifier.pendingFullResync, isNotNull);
+
+        metaDao.throwOnCursor = true;
+        expect(await h.notifier.acceptPendingFullResync(), isFalse);
+        expect(
+          h.notifier.pendingFullResync,
+          isNotNull,
+          reason: 'il blocco resta in attesa, non consumato',
+        );
+        expect((await NotesDao().getActive()).length, 4);
+
+        metaDao.throwOnCursor = false;
+        server.syncScript.add(_Reply(200, anomalous()));
+        expect(await h.notifier.acceptPendingFullResync(), isTrue);
+        expect((await NotesDao().getActive()).map((n) => n.id), ['a']);
+      },
+    );
 
     test('sotto soglia (esattamente metà): comportamento invariato', () async {
       final server = _Server();
@@ -513,8 +565,7 @@ void main() {
       expect(await SyncMetaDao().getSyncCursor(), 2000);
     });
 
-    test('P2-1: full_resync di soli tombstone non aggira la guardia',
-        () async {
+    test('P2-1: full_resync di soli tombstone non aggira la guardia', () async {
       final server = _Server();
       final h = await _seededCleanNotes(server, ['a', 'b', 'c', 'd']);
       addTearDown(h.container.dispose);
@@ -632,10 +683,7 @@ void main() {
       );
       // Visibilità nel giro delta: in lista e con banner, senza refresh
       // completo.
-      expect(
-        notesNotifier.state.notes.map((n) => n.id),
-        contains(copy.id),
-      );
+      expect(notesNotifier.state.notes.map((n) => n.id), contains(copy.id));
       expect(notesNotifier.state.lastWriteError, contains('Conflitto'));
     });
   });

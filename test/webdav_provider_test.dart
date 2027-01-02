@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/database/sync_meta_dao.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
@@ -29,6 +30,7 @@ class MockStorage extends SecureStorageService {
   StoredWebDavCredentials? webdav;
   bool memoryOnly = false;
   bool getSessionThrows = false;
+  bool getWebDavThrows = false;
   Completer<void>? clearGate;
 
   @override
@@ -77,11 +79,25 @@ class MockStorage extends SecureStorageService {
   Future<void> saveWebDavCredentials(StoredWebDavCredentials c) async =>
       webdav = c;
   @override
-  Future<StoredWebDavCredentials?> getWebDavCredentials() async => webdav;
+  Future<StoredWebDavCredentials?> getWebDavCredentials() async {
+    if (getWebDavThrows) throw StateError('storage sicuro irraggiungibile');
+    return webdav;
+  }
+
   @override
   Future<void> clearWebDavCredentials() async {
     if (clearGate != null) await clearGate!.future;
     webdav = null;
+  }
+}
+
+class ThrowingFoldersDao extends FoldersDao {
+  bool throwOnGetActive = false;
+
+  @override
+  Future<List<FolderRow>> getActive() async {
+    if (throwOnGetActive) throw StateError('DAO cartelle illeggibile');
+    return super.getActive();
   }
 }
 
@@ -106,7 +122,7 @@ void main() {
   http.Client Function()? clientFactoryOverride;
   Future<http.Response> Function(http.Request request)? apiHandlerOverride;
 
-  ProviderContainer makeContainer() {
+  ProviderContainer makeContainer({FoldersDao? foldersDao}) {
     final api = SyncApiService(
       MockClient(
         (request) async =>
@@ -128,6 +144,7 @@ void main() {
             ref,
             api,
             storage,
+            foldersDao: foldersDao,
             webDavHttpClientFactory: () =>
                 clientFactoryOverride?.call() ?? server.client,
           ),
@@ -1190,5 +1207,153 @@ void main() {
     expect(accepted.coversDeletionsOf(conf({'a': 'h1'})), isTrue);
     expect(accepted.coversDeletionsOf(conf({'a': 'h1', 'b': 'hX'})), isFalse);
     expect(accepted.coversDeletionsOf(conf({'c': 'h1'})), isFalse);
+  });
+
+  test('init: getSession lancia (niente Secret Service): disconnesso, '
+      'connect WebDAV memory-only raggiungibile', () async {
+    storage.getSessionThrows = true;
+    storage.memoryOnly = true;
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    // initialized non deve lanciare.
+    await notifier.initialized;
+    var state = container.read(syncProvider);
+    expect(state.isAuthenticated, isFalse);
+    expect(state.isOnline, isFalse);
+
+    final preview = await notifier.previewWebDavConnection(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+    );
+    expect(preview.memoryOnlyCredentials, isTrue);
+    final ok = await notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+    );
+    expect(ok, isTrue);
+    state = container.read(syncProvider);
+    expect(state.isWebDav, isTrue);
+    expect(state.isAuthenticated, isTrue);
+  });
+
+  test('checkConnection WebDAV: storage che lancia = false/offline, '
+      'nessuna eccezione', () async {
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+      ),
+      isTrue,
+    );
+    expect(container.read(syncProvider).isOnline, isTrue);
+
+    storage.getWebDavThrows = true;
+    expect(await notifier.checkConnection(manual: true), isFalse);
+    expect(container.read(syncProvider).isOnline, isFalse);
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+  });
+
+  test('logout/logoutAll su sessione WebDAV: delegano a disconnect, '
+      'niente revoca backend', () async {
+    var backendLogoutCalls = 0;
+    apiHandlerOverride = (request) async {
+      if (request.url.path.contains('logout')) backendLogoutCalls++;
+      return http.Response('{"ok":true}', 200);
+    };
+    final container = makeContainer();
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    Future<bool> connect() => notifier.connectWebDav(
+      url: 'https://cloud.example.com',
+      username: 'user',
+      password: 'app-password',
+      confirmPreview: (_) async => true,
+    );
+    expect(await connect(), isTrue);
+    expect(storage.webdav, isNotNull);
+
+    await notifier.logout();
+    expect(storage.webdav, isNull);
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+    expect(container.read(syncProvider).isWebDav, isTrue);
+    expect(backendLogoutCalls, 0);
+
+    expect(await connect(), isTrue);
+    expect(await notifier.logoutAllDevices(), isFalse);
+    expect(storage.webdav, isNull);
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+    expect(backendLogoutCalls, 0);
+  });
+
+  test(
+    'resetOrdering WebDAV: DAO che lancia = false, nessuna eccezione',
+    () async {
+      final foldersDao = ThrowingFoldersDao();
+      final container = makeContainer(foldersDao: foldersDao);
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      foldersDao.throwOnGetActive = true;
+      expect(await notifier.resetOrdering(), isFalse);
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+    },
+  );
+
+  test('startup: bundle residuo con sessione backend coerente rimosso; '
+      'senza sessione (crash metà connect) conservato', () async {
+    const bundle = StoredWebDavCredentials(
+      url: 'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+    // Residuo da login backend: trasporto+identità backend, sessione
+    // backend coerente presente, bundle inattivo mai rimosso.
+    await storage.saveSession(
+      const StoredSession(
+        token: 'tok',
+        refreshToken: 'ref',
+        serverUrl: 'https://backend.example.com',
+        username: 'nicola',
+        userId: 'uid-1',
+      ),
+    );
+    storage.webdav = bundle;
+    await SyncMetaDao().setMetaValue('transport:v1:selected', 'backend');
+    await SyncMetaDao().setAccountIdentity('https://backend.example.com|uid-1');
+    var container = makeContainer();
+    var notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(storage.webdav, isNull, reason: 'bundle residuo rimosso');
+    expect(container.read(syncProvider).isWebDav, isFalse);
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+    container.dispose();
+
+    // Crash a metà connect WebDAV: sessione backend già chiusa,
+    // bundle appena salvato, trasporto/identità ancora backend.
+    // Indistinguibile dal residuo senza la sessione: si conserva.
+    await storage.clearAuth();
+    storage.webdav = bundle;
+    container = makeContainer();
+    notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    expect(storage.webdav, isNotNull, reason: 'bundle conservato');
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/services/local_network_permission_service.dart';
@@ -10,8 +12,14 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final calls = <String>[];
 
-  LocalNetworkPermissionService service({bool isAndroid = true}) =>
-      LocalNetworkPermissionService(channel: channel, isAndroid: isAndroid);
+  LocalNetworkPermissionService service({
+    bool isAndroid = true,
+    Duration interactiveTimeout = const Duration(seconds: 120),
+  }) => LocalNetworkPermissionService(
+    channel: channel,
+    isAndroid: isAndroid,
+    interactiveTimeout: interactiveTimeout,
+  );
 
   void mockNative(Future<Object?> Function(MethodCall call) handler) {
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -89,4 +97,17 @@ void main() {
       LocalNetworkPermissionResult.notNeeded,
     );
   });
+
+  test(
+    'prompt interattivo mai risolto: timeout di sicurezza, non blocca',
+    () async {
+      final never = Completer<Object?>();
+      mockNative((_) => never.future);
+      final result = await service(
+        interactiveTimeout: const Duration(milliseconds: 20),
+      ).ensureForUrl('http://192.168.1.128:8888', interactive: true);
+      expect(result, LocalNetworkPermissionResult.notNeeded);
+      expect(calls, ['requestPermission']);
+    },
+  );
 }

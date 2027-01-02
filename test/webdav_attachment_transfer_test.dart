@@ -39,6 +39,17 @@ AttachmentRow row(String id, List<int> bytes, int uploadState) => AttachmentRow(
   uploadState: uploadState,
 );
 
+class _ThrowingGetByIdDao extends AttachmentsDao {
+  _ThrowingGetByIdDao(this.badId);
+  final String badId;
+
+  @override
+  Future<AttachmentRow?> getById(String id) async {
+    if (id == badId) throw StateError('riga illeggibile');
+    return super.getById(id);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory tmp;
@@ -67,13 +78,15 @@ void main() {
     required WebDavBlobTransfer download,
     void Function()? onUploaded,
     void Function()? onQuota,
+    AttachmentsDao? daoOverride,
+    AttachmentAutoDownload policy = AttachmentAutoDownload.never,
   }) => AttachmentTransferService(
-    dao: dao,
+    dao: daoOverride ?? dao,
     store: store,
     api: BlobApiService(),
     authorized: <T>(call) async => throw StateError('backend non usato'),
     canTransfer: () => true,
-    autoDownloadPolicy: () => AttachmentAutoDownload.never,
+    autoDownloadPolicy: () => policy,
     isWebDavTransport: () => true,
     webdavUpload: upload,
     webdavDownload: download,
@@ -338,6 +351,43 @@ void main() {
       await Future.wait([uploading2, verifying]);
       methods = server.requests.map((req) => req.method).toList();
       expect(methods.indexOf('GET'), greaterThan(methods.indexOf('MOVE')));
+    },
+  );
+
+  test(
+    'download WebDAV: errore pre-job su un id non abbandona gli altri',
+    () async {
+      // Tre placeholder: il primo (per id in coda) fa lanciare
+      // getById; gli altri due devono comunque scaricare.
+      final rows = <AttachmentRow>[];
+      for (var i = 0; i < 3; i++) {
+        final bytes = pdf()..[20] = 0x30 + i;
+        // updatedAt decrescente: getAllActive ordina DESC, quindi
+        // l'id che lancia è davvero il primo in coda.
+        final r = row(
+          '00000000-0000-4000-8000-${(20 + i).toString().padLeft(12, '0')}',
+          bytes,
+          0,
+        ).copyWith(updatedAt: 3000 - i);
+        rows.add(r);
+        await dao.insert(r);
+      }
+      final downloaded = <String>[];
+      final svc = service(
+        daoOverride: _ThrowingGetByIdDao(rows.first.id),
+        policy: AttachmentAutoDownload.always,
+        upload: (r, onProgress) async => fail('nessun upload atteso'),
+        download: (r, onProgress) async {
+          downloaded.add(r.id);
+          onProgress(r.sizeBytes, r.sizeBytes);
+        },
+      );
+      await svc.pump();
+      expect(
+        downloaded,
+        unorderedEquals([rows[1].id, rows[2].id]),
+        reason: 'il worker sopravvive all\'errore sul primo id',
+      );
     },
   );
 }

@@ -742,7 +742,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get webdav_connect_error_accountSwitchConfirmationRequired =>
-      'Connexion annulée : données locales conservées.';
+      'Synchronisation suspendue : le compte enregistré ne correspond pas aux données locales. Reconnectez-vous pour confirmer.';
 
   @override
   String get webdav_connect_error_localNetworkPermissionDenied =>

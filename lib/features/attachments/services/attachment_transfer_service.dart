@@ -426,7 +426,17 @@ class AttachmentTransferService {
         if (_disposed || gen != _generation) return;
         final id = queue.removeAt(0);
         _downloadQueue.remove(id);
-        await _downloadOneWebDav(id, gen, download);
+        // Come il worker backend: un errore pre-job su un id (DAO,
+        // store) non deve uccidere il worker e abbandonare gli id
+        // restanti in coda.
+        try {
+          await _downloadOneWebDav(id, gen, download);
+        } catch (e) {
+          debugPrint(
+            'AttachmentTransferService: download WebDAV interrotto '
+            '(${e.runtimeType})',
+          );
+        }
       }
     }
 

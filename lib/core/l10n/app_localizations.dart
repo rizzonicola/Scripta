@@ -1359,7 +1359,7 @@ abstract class AppLocalizations {
   /// No description provided for @webdav_connect_error_accountSwitchConfirmationRequired.
   ///
   /// In en, this message translates to:
-  /// **'Connection cancelled: local data kept.'**
+  /// **'Sync paused: the saved account does not match the local data. Reconnect to confirm.'**
   String get webdav_connect_error_accountSwitchConfirmationRequired;
 
   /// No description provided for @webdav_connect_error_localNetworkPermissionDenied.

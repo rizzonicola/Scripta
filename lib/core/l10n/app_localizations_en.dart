@@ -732,7 +732,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdav_connect_error_accountSwitchConfirmationRequired =>
-      'Connection cancelled: local data kept.';
+      'Sync paused: the saved account does not match the local data. Reconnect to confirm.';
 
   @override
   String get webdav_connect_error_localNetworkPermissionDenied =>
