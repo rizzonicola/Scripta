@@ -368,18 +368,35 @@ class NotesDao {
     List<NoteRow> rows, {
     DatabaseExecutor? executor,
     Set<String> dirtyIds = const {},
+
+    /// Impronte GIÀ verificate dal chiamante contro il contenuto
+    /// esatto della riga (sync WebDAV: hash scaricato/verificato o
+    /// contenuto locale verificato contro l'impronta snapshot).
+    /// Solo per queste righe il DAO non ricalcola l'hash: il
+    /// chiamante dichiara che [NoteContentFingerprint] è l'impronta
+    /// di `row.content`. Righe assenti dalla mappa: ricalcolo
+    /// completo come sempre.
+    Map<String, NoteContentFingerprint> verifiedFingerprints = const {},
   }) async {
     if (rows.isEmpty) return;
     final db = executor ?? await _db;
     final batch = db.batch();
     for (final row in rows) {
+      final map = {
+        ...row.toMap(),
+        'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
+        'dirty': dirtyIds.contains(row.id) ? 1 : 0,
+      };
+      final verified = verifiedFingerprints[row.id];
       batch.insert(
         'notes',
-        _withFingerprint({
-          ...row.toMap(),
-          'created_at': _normalizeCreatedAt(row.createdAt, row.updatedAt),
-          'dirty': dirtyIds.contains(row.id) ? 1 : 0,
-        }, row.content),
+        verified == null
+            ? _withFingerprint(map, row.content)
+            : {
+                ...map,
+                noteContentHashColumn: verified.hash,
+                noteContentBytesColumn: verified.bytes,
+              },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
@@ -852,16 +869,64 @@ class NotesDao {
   /// chiamante la ricontrollerà al giro successivo).
   Future<bool> repairFingerprintIfContentUnchanged(
     String id,
-    String expectedContent,
-  ) async {
+    String expectedContent, {
+
+    /// Impronta già calcolata dal chiamante su [expectedContent]
+    /// (verificatore/preload): evita il secondo hash dello stesso
+    /// contenuto. Assente: ricalcolo come sempre.
+    NoteContentFingerprint? fingerprint,
+  }) async {
     final db = await _db;
-    final fp = computeNoteContentFingerprint(expectedContent);
+    final fp = fingerprint ?? computeNoteContentFingerprint(expectedContent);
     final updated = await db.rawUpdate(
       'UPDATE notes SET $noteContentHashColumn = ?, '
       '$noteContentBytesColumn = ? WHERE id = ? AND content = ?',
       [fp.hash, fp.bytes, id, expectedContent],
     );
     return updated > 0;
+  }
+
+  /// Riparazione protetta in batch di [repairFingerprintIfContentUnchanged]:
+  /// una sola transazione e un solo batch di UPDATE, ciascuno con la
+  /// stessa guardia `WHERE id = ? AND content = ?` e l'impronta già
+  /// calcolata dal chiamante sul contenuto atteso (niente secondo
+  /// hash, niente N round-trip al primo giro con impronte NULL).
+  /// Restituisce quante righe sono state davvero riparate.
+  Future<int> repairFingerprintsBatch(
+    List<({String id, String content, NoteContentFingerprint fingerprint})>
+    repairs, {
+
+    /// True quando la riparazione nasce da un mismatch scoperto in
+    /// sync (contenuto vero diverso dall'impronta snapshot): la riga
+    /// è una divergenza locale non sincronizzata e va marcata
+    /// `dirty = 1`, altrimenti un giro no-op successivo la
+    /// ignorerebbe per sempre. Il verificatore di manutenzione non
+    /// lo usa mai: lì la sola impronta si ripara, senza traffico.
+    bool markDirty = false,
+  }) async {
+    if (repairs.isEmpty) return 0;
+    final db = await _db;
+    var repaired = 0;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final repair in repairs) {
+        batch.rawUpdate(
+          'UPDATE notes SET $noteContentHashColumn = ?, '
+          '$noteContentBytesColumn = ?'
+          '${markDirty ? ', dirty = 1' : ''} '
+          'WHERE id = ? AND content = ?',
+          [
+            repair.fingerprint.hash,
+            repair.fingerprint.bytes,
+            repair.id,
+            repair.content,
+          ],
+        );
+      }
+      final results = await batch.commit();
+      repaired = results.whereType<int>().fold(0, (sum, n) => sum + n);
+    });
+    return repaired;
   }
 
   /// Chunk keyset per il verificatore in background: righe (tombstone

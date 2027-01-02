@@ -394,20 +394,28 @@ void main() {
       expect(rows.single.content, 'edit durante il giro');
       expect(await NotesDao().dirtyIds(), contains(uuid(2)));
     });
-    // Giro di recupero: l'edit locale parte (fallback per-nota
-    // ricalcola e ripara l'impronta) e arriva ad A.
-    await b.sync(server);
+    // Giro di recupero: la base della nota saltata non è avanzata,
+    // quindi è un conflitto vero (vince il remoto più recente) e
+    // l'edit locale resta come copia, invece di partire in upload
+    // cancellando l'edit remoto. Entrambe le versioni arrivano ad A.
+    final recovery = await b.sync(server);
+    expect(recovery.conflictCopyIds, hasLength(1));
     await b.on(() async {
       expect(
+        (await NotesDao().getActive()).map((n) => n.content).toSet(),
+        containsAll(['v2 remota', 'edit durante il giro']),
+      );
+      expect(
         (await metaOf(uuid(2))).fingerprint,
-        computeNoteContentFingerprint('edit durante il giro'),
+        computeNoteContentFingerprint('v2 remota'),
       );
     });
+    await b.sync(server);
     await a.sync(server);
     await a.on(() async {
       expect(
-        (await NotesDao().getActive()).map((n) => n.content),
-        contains('edit durante il giro'),
+        (await NotesDao().getActive()).map((n) => n.content).toSet(),
+        containsAll(['v2 remota', 'edit durante il giro']),
       );
     });
   });
@@ -694,6 +702,99 @@ void main() {
     );
     await a.on(() async {
       expect(await NotesDao().dirtyIds(), isEmpty);
+    });
+  });
+
+  test('impronta stantia pre-giro + edit remoto: apply saltato, '
+      'contenuto locale preservato, giro dopo conflitto vero', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await b.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2 remota', updatedAt: 5000)),
+    );
+    await a.sync(server);
+
+    await b.on(() async {
+      // Edit fuori dal DAO prima del giro: solo il contenuto cambia,
+      // impronta ben formata ma stantia (ancora quella di v1, uguale
+      // alla base), dirty e updated_at intatti. Il planner crede la
+      // nota locale invariata e pianifica l'apply remoto: senza
+      // verifica del contenuto locale l'edit sparirebbe in silenzio.
+      final db = await AppDatabase.instance.db;
+      await db.rawUpdate('UPDATE notes SET content = ? WHERE id = ?', [
+        'edit locale fuori dal DAO',
+        uuid(2),
+      ]);
+    });
+    await b.sync(server);
+    await b.on(() async {
+      expect(
+        (await NotesDao().getActive()).single.content,
+        'edit locale fuori dal DAO',
+      );
+      // Impronta riparata protetta sul contenuto vero.
+      expect(
+        (await metaOf(uuid(2))).fingerprint,
+        computeNoteContentFingerprint('edit locale fuori dal DAO'),
+      );
+    });
+
+    // Giro dopo: divergenza vera da entrambi i lati, vince il più
+    // recente e la versione locale resta come copia di conflitto.
+    final result = await b.sync(server);
+    expect(result.conflictCopyIds, hasLength(1));
+    await b.on(() async {
+      expect(
+        (await NotesDao().getActive()).map((n) => n.content).toSet(),
+        containsAll(['v2 remota', 'edit locale fuori dal DAO']),
+      );
+    });
+  });
+
+  test('edit fuori dal DAO dopo il download: apply saltato, '
+      'contenuto preservato, giro dopo conflitto vero', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server);
+    await b.sync(server);
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2 remota', updatedAt: 5000)),
+    );
+    await a.sync(server);
+
+    await b.sync(
+      server,
+      faultHook: (step) async {
+        if (step == 'afterDownloads') {
+          // Solo contenuto, fuori dal DAO: metadati, dirty e impronta
+          // (ben formata, di v1) restano quelli snapshot. Lo
+          // stale-check su metadati+impronta da solo non lo vede.
+          final db = await AppDatabase.instance.db;
+          await db.rawUpdate('UPDATE notes SET content = ? WHERE id = ?', [
+            'edit durante il giro',
+            uuid(2),
+          ]);
+        }
+      },
+    );
+    await b.on(() async {
+      expect(
+        (await NotesDao().getActive()).single.content,
+        'edit durante il giro',
+      );
+      expect(
+        (await metaOf(uuid(2))).fingerprint,
+        computeNoteContentFingerprint('edit durante il giro'),
+      );
+    });
+
+    final result = await b.sync(server);
+    expect(result.conflictCopyIds, hasLength(1));
+    await b.on(() async {
+      expect(
+        (await NotesDao().getActive()).map((n) => n.content).toSet(),
+        containsAll(['v2 remota', 'edit durante il giro']),
+      );
     });
   });
 }
