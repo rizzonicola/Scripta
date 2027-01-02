@@ -451,6 +451,12 @@ void main() {
           f['deleted_at'] = 2000;
           f['descendant_ids'] = [folderId];
         },
+        // descendant = vaultId: il vault non è una vittima
+        (p) {
+          final f = (p['folders'] as List).first;
+          f['deleted_at'] = 2000;
+          f['descendant_ids'] = [vaultId];
+        },
         (p) => (p['notes'] as List).first['deleted_at'] = 1,
         (p) => p['generation'] = 1, // prev presente con generation 1
         (p) => p['prev_manifest_sha256'] = null, // generation 7 senza prev

@@ -938,6 +938,76 @@ void main() {
     });
   });
 
+  test(
+    'fork gen 2 da gen 1 riscritto rifiutato (prevHash null normale)',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+      await a.sync(server); // gen 1
+      await b.sync(server); // B ha visto gen 1, prevHash null
+      final seen = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      // Fork: gen 1 riscritto (stesso vault/contenuto, altro hash) e
+      // gen 2 costruito su quello, prev file coerente col fork.
+      final forkGen1 = WebDavManifest(
+        vaultId: seen.vaultId,
+        generation: 1,
+        prevManifestSha256: null,
+        generatedAt: seen.generatedAt + 999999,
+        folders: seen.folders,
+        notes: seen.notes,
+        attachments: seen.attachments,
+        ordering: seen.ordering,
+      );
+      final forkGen1Bytes = forkGen1.encode();
+      final forkGen2 = WebDavManifest(
+        vaultId: seen.vaultId,
+        generation: 2,
+        prevManifestSha256: sha256Hex(forkGen1Bytes),
+        generatedAt: seen.generatedAt + 1000000,
+        folders: seen.folders,
+        notes: seen.notes,
+        attachments: seen.attachments,
+        ordering: seen.ordering,
+      );
+      server.seedFile([...baseSegments, 'manifest.prev.json'], forkGen1Bytes);
+      server.seedFile([...baseSegments, 'manifest.json'], forkGen2.encode());
+      await expectLater(
+        b.sync(server),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.checksumMismatch,
+          ),
+        ),
+      );
+    },
+  );
+
+  test('recovery legittimo da prev gen 1 accettato', () async {
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    await a.sync(server); // gen 1
+    await b.sync(server); // B ha visto gen 1
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    await a.sync(server); // gen 2, prev = gen 1; B non l'ha visto
+    server.seedFile([...baseSegments, 'manifest.json'], utf8.encode('{rotto'));
+    // B recupera il prev gen 1 (quello visto): non è una regressione
+    // né un fork, il giro converge riscrivendo il main.
+    final result = await b.sync(server);
+    expect(result.manifestGeneration, greaterThanOrEqualTo(1));
+    await b.on(() async {
+      // Il file nota sul server è già v2: verifica external lo adotta.
+      expect((await NotesDao().getActive()).single.content, 'v2');
+    });
+    final rewritten = WebDavManifest.decode(
+      server.fileBytes([...baseSegments, 'manifest.json'])!,
+    );
+    expect(rewritten.vaultId, isNotEmpty);
+  });
+
   test('prev fallback 503: errore vero, non mascherato', () async {
     await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
     await a.sync(server);

@@ -541,10 +541,14 @@ class WebDavManifest {
     }
 
     // descendant_ids: solo entità note nel manifest, mai la cartella
-    // stessa (un tombstone ostile non inventa vittime).
+    // stessa e mai il vaultId (allIds lo contiene per l'unicità degli
+    // id entità, ma il vault non è una vittima di tombstone: un
+    // tombstone ostile non inventa vittime).
     for (final entry in folders) {
       for (final id in entry.descendantIds) {
-        if (id == entry.folder.id || !allIds.contains(id)) throw _invalid();
+        if (id == entry.folder.id || id == vaultId || !allIds.contains(id)) {
+          throw _invalid();
+        }
       }
     }
 

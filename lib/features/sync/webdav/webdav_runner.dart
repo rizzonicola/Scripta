@@ -1338,13 +1338,19 @@ class WebDavSyncRunner {
       }
     }
     // Solo +1: +2 è anche la normale progressione di un peer che ha
-    // scritto due volte, e non va bloccata.
+    // scritto due volte, e non va bloccata (salti >+1 non verificati).
+    // prevHash null con generation vista > 1 è uno stato legacy senza
+    // il campo: invariato, niente verifica (guardia massa a protezione).
+    // Ma con generation vista == 1 prevHash null è la forma normale
+    // (il primo manifest non ha prev), non un legacy: senza questa
+    // condizione un fork gen 2 costruito su un gen 1 riscritto
+    // passava senza verifica.
     if (manifest.generation == seenGeneration + 1 &&
         state.manifestHash != null &&
         manifest.prevManifestSha256 != state.manifestHash &&
         !fetch.recoveredFromPrev &&
         !peerRecovery &&
-        state.manifestPrevHash != null) {
+        (state.manifestPrevHash != null || seenGeneration == 1)) {
       // Seconda scrittura dopo un recovery da prev di un peer
       // indietro: il recovery riscrive il main con prev = prev del
       // main visto (riconosciuto sopra), poi un altro dispositivo
@@ -1364,6 +1370,11 @@ class WebDavSyncRunner {
     WebDavSyncState state,
     WebDavManifest manifest,
   ) async {
+    // Senza prevHash visto (generation 1: il primo manifest non ha
+    // prev) non esiste ancoraggio per una catena di recovery: un prev
+    // file gen 1 con prev null coinciderebbe con qualunque gen 1
+    // riscritto, cioè esattamente il fork da rifiutare.
+    if (state.manifestPrevHash == null) return false;
     try {
       final prev = await client.getBytes(
         WebDavClient.manifestPrevSegments,
