@@ -436,16 +436,12 @@ class AppLocalizationsFr extends AppLocalizations {
       'Autoriser HTTP non chiffré vers les noms de serveur et les adresses publiques ?';
 
   @override
-  String get blockUnencryptedHttpDisableIntro =>
-      'Si vous désactivez cette protection, Scripta acceptera les adresses http:// avec un nom de serveur ou une adresse publique — y compris sur Internet public — pour le serveur Scripta comme pour WebDAV. Lisez d\'abord ces avertissements : c\'est un risque de sécurité grave.';
-
-  @override
   String get blockUnencryptedHttpDisableClearTextTitle =>
-      'Identifiants, notes et pièces jointes circulent en clair sur Internet';
+      'Identifiants, notes et pièces jointes en clair sur Internet';
 
   @override
   String get blockUnencryptedHttpDisableClearTextMessage =>
-      'Votre mot de passe, votre mot de passe d\'application et votre jeton d\'accès, ainsi que vos notes et pièces jointes, circulent sans chiffrement. Toute personne sur le trajet — Wi-Fi public, votre fournisseur, tout réseau intermédiaire — peut les lire, les copier et les modifier.';
+      'Votre mot de passe, votre mot de passe d\'application et votre jeton d\'accès, ainsi que vos notes et pièces jointes, circulent sans chiffrement. Toute personne sur le trajet peut les lire, les copier et les modifier.';
 
   @override
   String get blockUnencryptedHttpDisableImpersonationTitle =>
@@ -453,15 +449,15 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpDisableImpersonationMessage =>
-      'HTTP non chiffré n\'a aucun certificat pour vérifier le serveur. Un faux serveur ou une redirection DNS peut répondre à la place de votre vrai serveur, recueillir vos identifiants et fournir des données altérées à Scripta.';
+      'Un faux serveur ou une redirection DNS peut usurper votre serveur, recueillir vos identifiants et fournir des données altérées à Scripta.';
 
   @override
   String get blockUnencryptedHttpDisableScopeTitle =>
-      'Vaut pour les deux transports, maintenant et à l\'avenir';
+      'Les deux transports, chaque adresse, jusqu\'à réactivation';
 
   @override
   String get blockUnencryptedHttpDisableScopeMessage =>
-      'Cela vaut pour chaque connexion http://, présente et future, pour le serveur Scripta et pour WebDAV, jusqu\'à réactivation de la protection. La désactiver à nouveau demandera à nouveau cette confirmation.';
+      'Serveur Scripta et WebDAV : chaque connexion http://, présente et future. La désactiver à nouveau demandera à nouveau cette confirmation.';
 
   @override
   String get blockUnencryptedHttpDisableRedirectTitle =>
@@ -469,11 +465,23 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpDisableRedirectMessage =>
-      'Même si le serveur redirige ensuite vers https://, la première requête http:// a déjà été envoyée en clair, identifiants inclus.';
+      'La première requête http:// a déjà été envoyée en clair, identifiants inclus.';
 
   @override
   String get blockUnencryptedHttpDisableAction =>
       'Désactiver et autoriser HTTP public';
+
+  @override
+  String get blockUnencryptedHttpDisableDetailTitle => 'À savoir aussi';
+
+  @override
+  String blockUnencryptedHttpDisableActionWait(int seconds) {
+    return 'Désactiver et autoriser HTTP public ($seconds s)';
+  }
+
+  @override
+  String get blockUnencryptedHttpDisableWaitSemantics =>
+      'Désactiver et autoriser HTTP public. Attendez 5 secondes : lisez les avertissements, puis confirmez.';
 
   @override
   String get httpBlockedBySettingHintTitle =>

@@ -876,22 +876,16 @@ abstract class AppLocalizations {
   /// **'Allow unencrypted HTTP to server names and public addresses?'**
   String get blockUnencryptedHttpDisableTitle;
 
-  /// No description provided for @blockUnencryptedHttpDisableIntro.
-  ///
-  /// In en, this message translates to:
-  /// **'If you turn this protection off, Scripta will accept http:// addresses with a server name or a public address — including on the public internet — for both the Scripta server and WebDAV. Read these warnings first: this is a serious security risk.'**
-  String get blockUnencryptedHttpDisableIntro;
-
   /// No description provided for @blockUnencryptedHttpDisableClearTextTitle.
   ///
   /// In en, this message translates to:
-  /// **'Credentials, notes and attachments travel in clear text over the internet'**
+  /// **'Credentials, notes and attachments in clear text on the internet'**
   String get blockUnencryptedHttpDisableClearTextTitle;
 
   /// No description provided for @blockUnencryptedHttpDisableClearTextMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your password, app password and access token, together with your notes and attachments, travel unencrypted. Anyone on the path — public Wi-Fi, your provider, any network in between — can read them, copy them and change them.'**
+  /// **'Your password, app password and access token, together with your notes and attachments, travel unencrypted. Anyone on the path can read, copy and change them.'**
   String get blockUnencryptedHttpDisableClearTextMessage;
 
   /// No description provided for @blockUnencryptedHttpDisableImpersonationTitle.
@@ -903,19 +897,19 @@ abstract class AppLocalizations {
   /// No description provided for @blockUnencryptedHttpDisableImpersonationMessage.
   ///
   /// In en, this message translates to:
-  /// **'Unencrypted HTTP has no certificate to verify the server. A fake server or a DNS redirect can answer instead of your real server, collect your credentials and feed Scripta altered data.'**
+  /// **'A fake server or a DNS redirect can impersonate your server, collect your credentials and feed Scripta altered data.'**
   String get blockUnencryptedHttpDisableImpersonationMessage;
 
   /// No description provided for @blockUnencryptedHttpDisableScopeTitle.
   ///
   /// In en, this message translates to:
-  /// **'Applies to both transports, now and in the future'**
+  /// **'Both transports, every address, until you turn it back on'**
   String get blockUnencryptedHttpDisableScopeTitle;
 
   /// No description provided for @blockUnencryptedHttpDisableScopeMessage.
   ///
   /// In en, this message translates to:
-  /// **'This applies to every http:// connection, present and future, for the Scripta server and for WebDAV, until you turn the protection back on. Turning it off again will ask for this confirmation again.'**
+  /// **'Scripta server and WebDAV: every http:// connection, present and future. Turning it off again will ask for this confirmation again.'**
   String get blockUnencryptedHttpDisableScopeMessage;
 
   /// No description provided for @blockUnencryptedHttpDisableRedirectTitle.
@@ -927,7 +921,7 @@ abstract class AppLocalizations {
   /// No description provided for @blockUnencryptedHttpDisableRedirectMessage.
   ///
   /// In en, this message translates to:
-  /// **'Even if the server then redirects to https://, the first http:// request has already been sent in clear text, credentials included.'**
+  /// **'The first http:// request has already been sent in clear text, credentials included.'**
   String get blockUnencryptedHttpDisableRedirectMessage;
 
   /// No description provided for @blockUnencryptedHttpDisableAction.
@@ -935,6 +929,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Turn off and allow public HTTP'**
   String get blockUnencryptedHttpDisableAction;
+
+  /// No description provided for @blockUnencryptedHttpDisableDetailTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Also know'**
+  String get blockUnencryptedHttpDisableDetailTitle;
+
+  /// No description provided for @blockUnencryptedHttpDisableActionWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off and allow public HTTP ({seconds}s)'**
+  String blockUnencryptedHttpDisableActionWait(int seconds);
+
+  /// No description provided for @blockUnencryptedHttpDisableWaitSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off and allow public HTTP. Wait 5 seconds: read the warnings, then confirm.'**
+  String get blockUnencryptedHttpDisableWaitSemantics;
 
   /// No description provided for @httpBlockedBySettingHintTitle.
   ///

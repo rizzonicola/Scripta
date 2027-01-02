@@ -224,7 +224,10 @@ Future<void> _tapSecuritySwitch(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+/// La conferma si abilita solo dopo i 5 secondi di attesa
+/// obbligata dall'apertura del dialog.
 Future<void> _confirmDisable(WidgetTester tester, String action) async {
+  await tester.pump(const Duration(seconds: 5));
   await tester.tap(find.text(action));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
@@ -277,8 +280,7 @@ void main() {
     // reindirizzamento https.
     expect(
       find.text(
-        'Credentials, notes and attachments travel in clear text over '
-        'the internet',
+        'Credentials, notes and attachments in clear text on the internet',
       ),
       findsOneWidget,
     );
@@ -286,25 +288,25 @@ void main() {
       find.textContaining('password, app password and access token'),
       findsOneWidget,
     );
+    expect(find.textContaining('read, copy and change them'), findsOneWidget);
     expect(
-      find.textContaining('read them, copy them and change them'),
+      find.textContaining('No guarantee of the server identity'),
       findsOneWidget,
     );
-    expect(find.text('No guarantee of the server identity'), findsOneWidget);
+    expect(find.textContaining('impersonate your server'), findsOneWidget);
     expect(
-      find.textContaining('fake server or a DNS redirect'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('Applies to both transports, now and in the future'),
+      find.textContaining(
+        'Both transports, every address, until you turn it back on',
+      ),
       findsOneWidget,
     );
     expect(
       find.textContaining('every http:// connection, present and future'),
       findsOneWidget,
     );
+    expect(find.text('Also know'), findsOneWidget);
     expect(
-      find.text('A redirect to https:// does not protect you'),
+      find.textContaining('A redirect to https:// does not protect you'),
       findsOneWidget,
     );
     expect(
@@ -319,7 +321,9 @@ void main() {
     // Riquadri del dialog senza liveRegion (il dialog annuncia già
     // titolo/contenuto; quattro live in fila sarebbero una raffica).
     final dialogBlockSemantics = tester.getSemantics(
-      find.text('No guarantee of the server identity'),
+      find.text(
+        'Credentials, notes and attachments in clear text on the internet',
+      ),
     );
     expect(dialogBlockSemantics.flagsCollection.isLiveRegion, isFalse);
     // Annulla = FilledButton autofocus, conferma = TextButton danger.
@@ -332,7 +336,7 @@ void main() {
     expect(cancel.autofocus, isTrue);
     expect(
       find.ancestor(
-        of: find.text(_disableActionEn),
+        of: find.text('$_disableActionEn (5s)'),
         matching: find.byType(TextButton),
       ),
       findsOneWidget,
@@ -347,6 +351,97 @@ void main() {
     expect(find.text(_offWarningTitleEn), findsNothing);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('scripta_restrict_http_to_local_network'), isNull);
+  });
+
+  testWidgets('countdown 5s: conferma disabilitata poi abilitata, annulla '
+      'immediato, riapertura reset, switch attivo fino a conferma', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final container = await _pumpSection(tester);
+    TextButton confirmButton(String label) => tester.widget<TextButton>(
+      find.ancestor(of: find.text(label), matching: find.byType(TextButton)),
+    );
+
+    await _tapSecuritySwitch(tester);
+    // Appena aperto: countdown a 5, conferma disabilitata, switch
+    // ancora attivo, annulla già premibile e prominente.
+    expect(find.text('$_disableActionEn (5s)'), findsOneWidget);
+    expect(confirmButton('$_disableActionEn (5s)').onPressed, isNull);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.ancestor(
+              of: find.text('Cancel'),
+              matching: find.byType(FilledButton),
+            ),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    // Etichetta screen reader statica in attesa: niente countdown
+    // annunciato ogni secondo.
+    final waitLabel = tester
+        .getSemantics(find.text('$_disableActionEn (5s)'))
+        .label;
+    expect(waitLabel, contains('Wait 5 seconds'));
+    expect(waitLabel, isNot(contains('(5s)')));
+
+    // Toccare la conferma disabilitata non fa nulla.
+    await tester.tap(find.text('$_disableActionEn (5s)'));
+    await tester.pump();
+    expect(find.text(_disableTitleEn), findsOneWidget);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+    // A ~4,9s dall'apertura è ancora disabilitata (1s residuo),
+    // etichetta semantica invariata.
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('$_disableActionEn (1s)'), findsOneWidget);
+    expect(confirmButton('$_disableActionEn (1s)').onPressed, isNull);
+    expect(
+      tester.getSemantics(find.text('$_disableActionEn (1s)')).label,
+      waitLabel,
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+    // Oltre i 5s: abilitata, countdown sparito, switch ancora
+    // attivo finché non si conferma davvero.
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(_disableActionEn), findsOneWidget);
+    expect(confirmButton(_disableActionEn).onPressed, isNotNull);
+    expect(
+      tester.getSemantics(find.text(_disableActionEn)).label,
+      contains(_disableActionEn),
+    );
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+    // Annulla dopo l'attesa: niente cambia. Riapertura: timer da
+    // capo a 5, annulla immediato senza attendere.
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+    await _tapSecuritySwitch(tester);
+    expect(find.text('$_disableActionEn (5s)'), findsOneWidget);
+    expect(confirmButton('$_disableActionEn (5s)').onPressed, isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text(_disableTitleEn), findsNothing);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('scripta_restrict_http_to_local_network'), isNull);
+
+    // Terza apertura: attesa completa e conferma disattiva.
+    await _tapSecuritySwitch(tester);
+    expect(confirmButton('$_disableActionEn (5s)').onPressed, isNull);
+    await _confirmDisable(tester, _disableActionEn);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isFalse);
+    expect(prefs.getBool('scripta_restrict_http_to_local_network'), isFalse);
+    semantics.dispose();
   });
 
   testWidgets('conferma disattiva e persiste, riattivazione immediata senza '
@@ -603,7 +698,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Disattiva e permetti HTTP pubblico'), findsOneWidget);
+    expect(
+      find.text('Disattiva e permetti HTTP pubblico (5 s)'),
+      findsOneWidget,
+    );
     expect(find.text('Annulla'), findsOneWidget);
     await tester.tap(find.text('Annulla'));
     await tester.pump();
@@ -692,7 +790,7 @@ void main() {
     );
     final confirmSize = tester.getSize(
       find.ancestor(
-        of: find.text('Désactiver et autoriser HTTP public'),
+        of: find.text('Désactiver et autoriser HTTP public (5 s)'),
         matching: find.byType(TextButton),
       ),
     );
@@ -766,7 +864,6 @@ void main() {
         l10n.blockUnencryptedHttpOffWarningTitle,
         l10n.blockUnencryptedHttpOffWarningMessage,
         l10n.blockUnencryptedHttpDisableTitle,
-        l10n.blockUnencryptedHttpDisableIntro,
         l10n.blockUnencryptedHttpDisableClearTextTitle,
         l10n.blockUnencryptedHttpDisableClearTextMessage,
         l10n.blockUnencryptedHttpDisableImpersonationTitle,
@@ -775,7 +872,10 @@ void main() {
         l10n.blockUnencryptedHttpDisableScopeMessage,
         l10n.blockUnencryptedHttpDisableRedirectTitle,
         l10n.blockUnencryptedHttpDisableRedirectMessage,
+        l10n.blockUnencryptedHttpDisableDetailTitle,
         l10n.blockUnencryptedHttpDisableAction,
+        l10n.blockUnencryptedHttpDisableActionWait(5),
+        l10n.blockUnencryptedHttpDisableWaitSemantics,
         l10n.httpBlockedBySettingHintTitle,
         l10n.httpBlockedBySettingHintMessage,
         l10n.connectedHttpBlockedTitle,
@@ -1055,7 +1155,7 @@ void main() {
       matching: find.byType(FilledButton),
     );
     final confirm = find.ancestor(
-      of: find.text('Désactiver et autoriser HTTP public'),
+      of: find.text('Désactiver et autoriser HTTP public (5 s)'),
       matching: find.byType(TextButton),
     );
     expect(tester.widget<FilledButton>(cancel).autofocus, isTrue);
