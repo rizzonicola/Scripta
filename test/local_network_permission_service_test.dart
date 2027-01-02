@@ -25,12 +25,14 @@ void main() {
     Duration interactiveTimeout = const Duration(seconds: 120),
     LocalNetworkAddressResolver? resolver,
     Duration resolutionTimeout = const Duration(seconds: 3),
+    DateTime Function()? now,
   }) => LocalNetworkPermissionService(
     channel: channel,
     isAndroid: isAndroid,
     interactiveTimeout: interactiveTimeout,
     resolver: resolver ?? publicResolver,
     resolutionTimeout: resolutionTimeout,
+    now: now,
   );
 
   /// Resolver che restituisce sempre [addresses], registrando gli host.
@@ -537,10 +539,13 @@ void main() {
       );
     });
 
-    test('nessuna cache: due chiamate, esito che cambia col DNS', () async {
+    test('cache TTL solo esito non locale: dentro TTL niente DNS, '
+        'scaduto ri-risolve e vede il locale', () async {
       mockPermission(check: false);
       var round = 0;
+      var now = DateTime.utc(2027, 1, 2, 12);
       final svc = service(
+        now: () => now,
         resolver: (host) async {
           resolvedHosts.add(host);
           round++;
@@ -551,12 +556,50 @@ void main() {
         await svc.ensureForUrl('https://nas.casa', interactive: false),
         LocalNetworkPermissionResult.notNeeded,
       );
+      // Dentro il TTL breve l'esito non locale è riusato: il DNS
+      // cambiato non si vede ancora, ma non si ri-risolve a ogni giro.
+      expect(
+        await svc.ensureForUrl('https://nas.casa', interactive: false),
+        LocalNetworkPermissionResult.notNeeded,
+      );
+      expect(resolvedHosts, ['nas.casa']);
+      now = now.add(const Duration(seconds: 31));
       expect(
         await svc.ensureForUrl('https://nas.casa', interactive: false),
         LocalNetworkPermissionResult.denied,
       );
       expect(resolvedHosts, ['nas.casa', 'nas.casa']);
-      expect(calls, ['checkPermission', 'checkPermission']);
+    });
+
+    test('coalescing in-flight: richieste concorrenti, una sola '
+        'risoluzione; esito locale mai cacheato', () async {
+      mockPermission(check: false);
+      final gate = Completer<List<InternetAddress>>();
+      var resolutions = 0;
+      final svc = service(
+        resolver: (host) {
+          resolvedHosts.add(host);
+          resolutions++;
+          return gate.future;
+        },
+      );
+      final pending = [
+        for (var i = 0; i < 3; i++)
+          svc.ensureForUrl('https://nas.casa', interactive: false),
+      ];
+      await Future<void>.delayed(Duration.zero);
+      expect(resolutions, 1);
+      gate.complete([InternetAddress('192.168.1.10')]);
+      expect(
+        await Future.wait(pending),
+        everyElement(LocalNetworkPermissionResult.denied),
+      );
+      // Esito locale: nessuna cache, la chiamata dopo ri-risolve.
+      expect(
+        await svc.ensureForUrl('https://nas.casa', interactive: false),
+        LocalNetworkPermissionResult.denied,
+      );
+      expect(resolutions, 2);
     });
   });
 }

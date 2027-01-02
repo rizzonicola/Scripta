@@ -9,13 +9,15 @@ import 'sync_meta_dao.dart';
 /// Verificatore periodico dell'impronta del contenuto delle note
 /// (opzione A: controllo a blocchi in background, sola manutenzione).
 ///
-/// A ogni chiamata [runBlock] verifica AL MASSIMO un blocco limitato sia
-/// per conteggio ([maxNotesPerBlock], default 200 note) sia per tempo di
-/// hashing ([maxHashTime], default ~8 ms): il costo di un blocco è quindi
-/// costante anche con 100.000 note, e una passata completa è solo la
-/// somma di blocchi riprendibili. Almeno una nota per blocco viene sempre
-/// processata, così anche una nota enorme (hash oltre budget da sola) non
-/// blocca l'avanzamento.
+/// A ogni chiamata [runBlock] verifica AL MASSIMO un blocco limitato per
+/// conteggio ([maxNotesPerBlock], default 200 note), per byte di
+/// contenuto ([maxBytesPerBlock], default 512 KiB: il chunk carica
+/// solo i contenuti selezionati, mai la coda intera a ogni tick) e per
+/// tempo di hashing ([maxHashTime], default ~8 ms): il costo di un
+/// blocco è quindi costante anche con 100.000 note, e una passata
+/// completa è solo la somma di blocchi riprendibili. Almeno una nota
+/// per blocco viene sempre processata, così anche una nota enorme
+/// (hash oltre budget da sola) non blocca l'avanzamento.
 ///
 /// Sola manutenzione dell'impronta: l'unica scrittura sulle note è
 /// [NotesDao.repairFingerprintIfContentUnchanged], che tocca esclusivamente
@@ -62,6 +64,7 @@ class NoteHashVerifier {
     DateTime Function()? now,
     int Function()? monotonicMicros,
     this.maxNotesPerBlock = defaultMaxNotesPerBlock,
+    this.maxBytesPerBlock = defaultMaxBytesPerBlock,
     this.maxHashTime = defaultMaxHashTime,
     this.fullPassInterval = defaultFullPassInterval,
   }) : _notesDao = notesDao ?? NotesDao(),
@@ -75,6 +78,13 @@ class NoteHashVerifier {
         'deve essere positivo',
       );
     }
+    if (maxBytesPerBlock <= 0) {
+      throw ArgumentError.value(
+        maxBytesPerBlock,
+        'maxBytesPerBlock',
+        'deve essere positivo',
+      );
+    }
     if (maxHashTime <= Duration.zero) {
       throw ArgumentError.value(
         maxHashTime,
@@ -85,6 +95,7 @@ class NoteHashVerifier {
   }
 
   static const int defaultMaxNotesPerBlock = 200;
+  static const int defaultMaxBytesPerBlock = 512 * 1024;
   static const Duration defaultMaxHashTime = Duration(milliseconds: 8);
   static const Duration defaultFullPassInterval = Duration(days: 7);
 
@@ -98,6 +109,9 @@ class NoteHashVerifier {
 
   /// Tetto di note verificate per blocco.
   final int maxNotesPerBlock;
+
+  /// Tetto di byte di contenuto caricati/verificati per blocco.
+  final int maxBytesPerBlock;
 
   /// Tetto di tempo di hashing per blocco (controllato tra una nota e
   /// l'altra; la singola nota in corso finisce sempre).
@@ -136,10 +150,12 @@ class NoteHashVerifier {
       }
     }
 
-    final chunk = await _notesDao.noteHashCheckChunk(
+    final chunkResult = await _notesDao.noteHashCheckChunk(
       afterId: checkpoint?.afterId,
       limit: maxNotesPerBlock,
+      maxBytes: maxBytesPerBlock,
     );
+    final chunk = chunkResult.rows;
 
     // Ricontrollo dopo gli await iniziali: se sync/attività sono partite
     // mentre si leggevano checkpoint e chunk, non si processa nemmeno la
@@ -150,22 +166,26 @@ class NoteHashVerifier {
 
     var checked = 0;
     var repaired = 0;
-    var skippedChanged = 0;
+    var checkedBytes = 0;
     String? lastCheckedId;
     final startedMicros = _monotonicMicros();
     for (final row in chunk) {
       if (checked > 0) {
-        // Tetto di tempo e pausa si controllano tra una nota e l'altra:
-        // la prima nota del blocco si processa sempre (progresso garantito
-        // anche se il suo hash da solo supera il budget).
+        // Tetti di tempo/byte e pausa si controllano tra una nota e
+        // l'altra: la prima nota del blocco si processa sempre
+        // (progresso garantito anche se il suo hash da solo supera
+        // il budget). Il tetto byte è già applicato dal chunk DAO;
+        // qui resta come guardia se il chunk arrivasse più largo.
         if (_monotonicMicros() - startedMicros >= maxHashTime.inMicroseconds) {
           break;
         }
+        if (checkedBytes >= maxBytesPerBlock) break;
         if (shouldPause?.call() ?? false) {
           break;
         }
       }
       final fingerprint = computeNoteContentFingerprint(row.content);
+      checkedBytes += fingerprint.bytes;
       if (row.storedFingerprint != fingerprint) {
         // Impronta mancante, malformata o stantia: riparazione protetta,
         // mai dirty/updated_at/content. Se il contenuto è cambiato tra
@@ -174,15 +194,13 @@ class NoteHashVerifier {
         // ricontrollata alla prossima passata. Il checkpoint avanza
         // comunque, altrimenti una nota in continua modifica stallerebbe
         // la passata per sempre.
+        // Impronta già calcolata qui: la riparazione non ri-hasha.
         final done = await _notesDao.repairFingerprintIfContentUnchanged(
           row.id,
           row.content,
+          fingerprint: fingerprint,
         );
-        if (done) {
-          repaired++;
-        } else {
-          skippedChanged++;
-        }
+        if (done) repaired++;
       }
       checked++;
       lastCheckedId = row.id;
@@ -190,10 +208,11 @@ class NoteHashVerifier {
 
     final passChecked = (checkpoint?.checked ?? 0) + checked;
     final passRepairs = (checkpoint?.repairs ?? 0) + repaired;
-    // Chunk più corto del limite e processato per intero = fine tabella:
-    // passata completa senza bisogno di un blocco vuoto aggiuntivo.
+    // Chunk processato per intero e nessuna riga oltre = fine
+    // tabella: passata completa senza blocco vuoto aggiuntivo. Un
+    // chunk tagliato dal budget byte ha hasMore vero anche se corto.
     final passComplete =
-        checked == chunk.length && chunk.length < maxNotesPerBlock;
+        chunk.isEmpty || (checked == chunk.length && !chunkResult.hasMore);
 
     if (passComplete) {
       await _syncMetaDao.deleteMetaValue(noteHashCheckpointKey);
@@ -205,7 +224,6 @@ class NoteHashVerifier {
         status: NoteHashBlockStatus.completed,
         checked: checked,
         repaired: repaired,
-        skippedChanged: skippedChanged,
         passChecked: passChecked,
         passRepairs: passRepairs,
       );
@@ -229,7 +247,6 @@ class NoteHashVerifier {
           : NoteHashBlockStatus.progressed,
       checked: checked,
       repaired: repaired,
-      skippedChanged: skippedChanged,
       passChecked: passChecked,
       passRepairs: passRepairs,
     );
@@ -292,7 +309,6 @@ class NoteHashBlockResult {
     required this.status,
     this.checked = 0,
     this.repaired = 0,
-    this.skippedChanged = 0,
     this.passChecked = 0,
     this.passRepairs = 0,
     this.nextPassDueAt,
@@ -303,7 +319,6 @@ class NoteHashBlockResult {
     required this.status,
     this.checked = 0,
     this.repaired = 0,
-    this.skippedChanged = 0,
     this.passChecked = 0,
     this.passRepairs = 0,
     this.nextPassDueAt,
@@ -316,9 +331,6 @@ class NoteHashBlockResult {
 
   /// Impronte mancanti/stantie riparate in questo blocco.
   final int repaired;
-
-  /// Riparazioni saltate perché il contenuto è cambiato in corsa.
-  final int skippedChanged;
 
   /// Totali cumulativi della passata in corso (o appena completata).
   final int passChecked;

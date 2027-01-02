@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/database/sql_helpers.dart';
@@ -113,6 +114,51 @@ void main() {
       expect(busy.first.values.first, 5000);
     });
 
+    test('conteggi SQL: attivi e non sincronizzati senza caricare '
+        'righe (allegati unione dirty/pending deduplicata)', () async {
+      final db = await AppDatabase.instance.db;
+      await NotesDao().upsert(_note('n1'));
+      await NotesDao().upsert(_note('n2', deletedAt: 2000));
+      await FoldersDao().upsert(_folder('f1'));
+      AttachmentRow attachment(
+        String id, {
+        int? deletedAt,
+        int uploadState = 0,
+      }) => AttachmentRow(
+        id: id,
+        name: '$id.bin',
+        folderId: null,
+        kind: 'file',
+        mime: 'application/octet-stream',
+        sizeBytes: 1,
+        sha256: 'a' * 64,
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1,
+        updatedAt: 1000,
+        deletedAt: deletedAt,
+        uploadState: uploadState,
+      );
+      final attachments = AttachmentsDao();
+      // a1 dirty+pending (una sola volta), a2 solo pending pulito,
+      // a3 tombstone dirty, a4 attivo pulito sincronizzato.
+      await attachments.insert(attachment('a1', uploadState: 1));
+      await attachments.insert(attachment('a2', uploadState: 1));
+      await attachments.insert(attachment('a3', deletedAt: 2000));
+      await attachments.insert(attachment('a4'));
+      await db.rawUpdate(
+        'UPDATE attachments SET dirty = 0 WHERE id IN (?, ?)',
+        ['a2', 'a4'],
+      );
+
+      expect(await NotesDao().countActive(), 1);
+      expect(await NotesDao().countDirty(), 2);
+      expect(await FoldersDao().countActive(), 1);
+      expect(await FoldersDao().countDirty(), 1);
+      expect(await attachments.countActive(), 3);
+      expect(await attachments.countUnsynced(), 3);
+    });
+
     test('gli indici parziali sui tombstone esistono', () async {
       final db = await AppDatabase.instance.db;
       final rows = await db.rawQuery(
@@ -156,22 +202,19 @@ void main() {
       },
     );
 
-    test(
-      'in un batch la modifica locale sporca più recente resta, le altre righe si applicano',
-      () async {
-        final dao = NotesDao();
-        await dao.upsert(_note('keep', updatedAt: 5000, title: 'locale'));
+    test('in un batch la modifica locale sporca più recente resta, le altre righe si applicano', () async {
+      final dao = NotesDao();
+      await dao.upsert(_note('keep', updatedAt: 5000, title: 'locale'));
 
-        await dao.applyRemoteLWWBatch([
-          _note('keep', updatedAt: 4000, title: 'remoto vecchio'),
-          _note('other', updatedAt: 100, title: 'nuova'),
-        ]);
+      await dao.applyRemoteLWWBatch([
+        _note('keep', updatedAt: 4000, title: 'remoto vecchio'),
+        _note('other', updatedAt: 100, title: 'nuova'),
+      ]);
 
-        expect((await dao.getById('keep'))!.title, 'locale');
-        expect((await dao.listDirty()).map((r) => r.id).toSet(), {'keep'});
-        expect((await dao.getById('other'))!.title, 'nuova');
-      },
-    );
+      expect((await dao.getById('keep'))!.title, 'locale');
+      expect((await dao.listDirty()).map((r) => r.id).toSet(), {'keep'});
+      expect((await dao.getById('other'))!.title, 'nuova');
+    });
 
     test(
       'una pull applica la data di creazione remota quando il remoto vince',
@@ -217,19 +260,16 @@ void main() {
       expect((await dao.getById('a'))!.createdAt, 3000);
     });
 
-    test(
-      'lo stesso id ripetuto nel batch equivale ad applicare le righe in sequenza',
-      () async {
-        final dao = NotesDao();
-        await dao.applyRemoteLWWBatch([
-          _note('x', updatedAt: 2000, title: 'v2'),
-          _note('x', updatedAt: 1000, title: 'v1'),
-        ]);
+    test('lo stesso id ripetuto nel batch equivale ad applicare le righe in sequenza', () async {
+      final dao = NotesDao();
+      await dao.applyRemoteLWWBatch([
+        _note('x', updatedAt: 2000, title: 'v2'),
+        _note('x', updatedAt: 1000, title: 'v1'),
+      ]);
 
-        // La riga locale è pulita dopo la prima: il server resta autoritativo.
-        expect((await dao.getById('x'))!.title, 'v1');
-      },
-    );
+      // La riga locale è pulita dopo la prima: il server resta autoritativo.
+      expect((await dao.getById('x'))!.title, 'v1');
+    });
 
     test(
       'deleteCleanNotIn elimina a blocchi e risparmia le righe sporche',
@@ -266,43 +306,34 @@ void main() {
       },
     );
 
-    test(
-      'upsertBatch scrive tutte le righe come sporche (e non fa nulla se vuoto)',
-      () async {
-        final dao = NotesDao();
-        await dao.upsertBatch(const []);
-        expect(await dao.getActive(), isEmpty);
+    test('upsertBatch scrive tutte le righe come sporche (e non fa nulla se vuoto)', () async {
+      final dao = NotesDao();
+      await dao.upsertBatch(const []);
+      expect(await dao.getActive(), isEmpty);
 
-        await dao.upsertBatch([_note('a'), _note('b')]);
-        expect((await dao.listDirty()).map((r) => r.id).toSet(), {'a', 'b'});
-      },
-    );
+      await dao.upsertBatch([_note('a'), _note('b')]);
+      expect((await dao.listDirty()).map((r) => r.id).toSet(), {'a', 'b'});
+    });
 
-    test(
-      'countActive conta solo le righe attive di note e cartelle',
-      () async {
-        final notes = NotesDao();
-        final folders = FoldersDao();
-        expect(await notes.countActive(), 0);
-        expect(await folders.countActive(), 0);
+    test('countActive conta solo le righe attive di note e cartelle', () async {
+      final notes = NotesDao();
+      final folders = FoldersDao();
+      expect(await notes.countActive(), 0);
+      expect(await folders.countActive(), 0);
 
-        await notes.upsertBatch([
-          _note('a'),
-          _note('b'),
-          _note('gone', deletedAt: 20),
-        ]);
-        await folders.upsert(_folder('f1'));
-        await folders.upsert(_folder('f2', deletedAt: 20));
+      await notes.upsertBatch([
+        _note('a'),
+        _note('b'),
+        _note('gone', deletedAt: 20),
+      ]);
+      await folders.upsert(_folder('f1'));
+      await folders.upsert(_folder('f2', deletedAt: 20));
 
-        expect(await notes.countActive(), 2);
-        expect(await notes.countActive(), (await notes.getActive()).length);
-        expect(await folders.countActive(), 1);
-        expect(
-          await folders.countActive(),
-          (await folders.getActive()).length,
-        );
-      },
-    );
+      expect(await notes.countActive(), 2);
+      expect(await notes.countActive(), (await notes.getActive()).length);
+      expect(await folders.countActive(), 1);
+      expect(await folders.countActive(), (await folders.getActive()).length);
+    });
   });
 
   group('FoldersDao (batch e cascade)', () {
@@ -323,40 +354,35 @@ void main() {
       AppDatabase.debugDatabasePathOverride = null;
     });
 
-    test(
-      'cascadeSoftDelete cancella sottoalbero e note, risparmia le altre cartelle',
-      () async {
-        final folders = FoldersDao();
-        final notes = NotesDao();
-        await folders.upsert(_folder('root'));
-        await folders.upsert(_folder('child', parentId: 'root'));
-        await folders.upsert(_folder('grand', parentId: 'child'));
-        await folders.upsert(_folder('sibling'));
-        await notes.upsertBatch([
-          _note('n1', folderId: 'root'),
-          _note('n2', folderId: 'grand'),
-          _note('n3', folderId: 'sibling'),
-        ]);
+    test('cascadeSoftDelete cancella sottoalbero e note, risparmia le altre cartelle', () async {
+      final folders = FoldersDao();
+      final notes = NotesDao();
+      await folders.upsert(_folder('root'));
+      await folders.upsert(_folder('child', parentId: 'root'));
+      await folders.upsert(_folder('grand', parentId: 'child'));
+      await folders.upsert(_folder('sibling'));
+      await notes.upsertBatch([
+        _note('n1', folderId: 'root'),
+        _note('n2', folderId: 'grand'),
+        _note('n3', folderId: 'sibling'),
+      ]);
 
-        await folders.cascadeSoftDelete(
-          'root',
-          5000,
-          deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
-          deleteAttachmentsInFolders: (txn, folderIds, now) async {},
-        );
+      await folders.cascadeSoftDelete(
+        'root',
+        5000,
+        deleteNotesInFolders: notes.softDeleteByFoldersInTransaction,
+        deleteAttachmentsInFolders: (txn, folderIds, now) async {},
+      );
 
-        expect((await folders.getActive()).map((f) => f.id).toSet(), {
-          'sibling',
-        });
-        expect(await _activeNoteIds(notes), {'n3'});
-        for (final id in ['root', 'child', 'grand']) {
-          expect((await folders.getById(id))!.deletedAt, 5000, reason: id);
-        }
-        expect((await folders.getById('sibling'))!.deletedAt, isNull);
-        expect((await notes.getById('n1'))!.deletedAt, 5000);
-        expect((await notes.getById('n2'))!.deletedAt, 5000);
-      },
-    );
+      expect((await folders.getActive()).map((f) => f.id).toSet(), {'sibling'});
+      expect(await _activeNoteIds(notes), {'n3'});
+      for (final id in ['root', 'child', 'grand']) {
+        expect((await folders.getById(id))!.deletedAt, 5000, reason: id);
+      }
+      expect((await folders.getById('sibling'))!.deletedAt, isNull);
+      expect((await notes.getById('n1'))!.deletedAt, 5000);
+      expect((await notes.getById('n2'))!.deletedAt, 5000);
+    });
 
     test(
       'cascadeSoftDelete annulla note e cartelle se la transaction fallisce',
@@ -540,37 +566,31 @@ void main() {
       },
     );
 
-    test(
-      'markSynced non azzera una cartella ri-modificata nello stesso millisecondo',
-      () async {
-        final folders = FoldersDao();
-        await folders.upsert(_folder('f', name: 'inviata', updatedAt: 1000));
-        await folders.upsert(
-          _folder('f', name: 'seconda modifica', updatedAt: 1000),
-        );
+    test('markSynced non azzera una cartella ri-modificata nello stesso millisecondo', () async {
+      final folders = FoldersDao();
+      await folders.upsert(_folder('f', name: 'inviata', updatedAt: 1000));
+      await folders.upsert(
+        _folder('f', name: 'seconda modifica', updatedAt: 1000),
+      );
 
-        await folders.markSynced([
-          _folder('f', name: 'inviata', updatedAt: 1000),
-        ]);
+      await folders.markSynced([
+        _folder('f', name: 'inviata', updatedAt: 1000),
+      ]);
 
-        expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
-      },
-    );
+      expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
+    });
 
-    test(
-      'applyRemoteLWWBatch non sovrascrive una cartella sporca a pari timestamp',
-      () async {
-        final folders = FoldersDao();
-        await folders.upsert(_folder('f', name: 'locale', updatedAt: 5000));
+    test('applyRemoteLWWBatch non sovrascrive una cartella sporca a pari timestamp', () async {
+      final folders = FoldersDao();
+      await folders.upsert(_folder('f', name: 'locale', updatedAt: 5000));
 
-        await folders.applyRemoteLWWBatch([
-          _folder('f', name: 'remota', updatedAt: 5000),
-        ]);
+      await folders.applyRemoteLWWBatch([
+        _folder('f', name: 'remota', updatedAt: 5000),
+      ]);
 
-        expect((await folders.getById('f'))!.name, 'locale');
-        expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
-      },
-    );
+      expect((await folders.getById('f'))!.name, 'locale');
+      expect((await folders.listDirty()).map((f) => f.id).toSet(), {'f'});
+    });
 
     test(
       'purgeCleanTombstones elimina solo le cartelle cancellate e confermate',

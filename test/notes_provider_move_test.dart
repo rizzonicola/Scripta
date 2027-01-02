@@ -36,6 +36,7 @@ class FakeNotesDao implements NotesDao {
     List<NoteRow> rows, {
     DatabaseExecutor? executor,
     Set<String> dirtyIds = const {},
+    Map<String, NoteContentFingerprint> verifiedFingerprints = const {},
   }) async {
     for (final row in rows) {
       _rows[row.id] = row;
@@ -52,6 +53,9 @@ class FakeNotesDao implements NotesDao {
   @override
   Future<int> countActive() async =>
       _rows.values.where((r) => !r.isDeleted).length;
+
+  @override
+  Future<int> countDirty() async => 0;
 
   @override
   Future<NoteRow?> getById(String id) async => _rows[id];
@@ -95,6 +99,27 @@ class FakeNotesDao implements NotesDao {
   Future<void> upsertBatch(List<NoteRow> rows) async {
     for (final row in rows) {
       _rows[row.id] = row;
+    }
+  }
+
+  @override
+  Future<void> updateMetadataOnly(NoteRow row) async {
+    if (failUpserts) throw StateError('disco pieno');
+    final existing = _rows[row.id];
+    if (existing == null || existing.content != row.content) {
+      await upsert(row);
+    } else {
+      _rows[row.id] = row.copyWith(
+        contentHash: existing.contentHash,
+        contentBytes: existing.contentBytes,
+      );
+    }
+  }
+
+  @override
+  Future<void> updateMetadataOnlyBatch(List<NoteRow> list) async {
+    for (final row in list) {
+      await updateMetadataOnly(row);
     }
   }
 
@@ -180,25 +205,49 @@ class FakeNotesDao implements NotesDao {
   @override
   Future<bool> repairFingerprintIfContentUnchanged(
     String id,
-    String expectedContent,
-  ) async {
+    String expectedContent, {
+    NoteContentFingerprint? fingerprint,
+  }) async {
     final row = _rows[id];
     if (row == null || row.content != expectedContent) return false;
-    final fp = computeNoteContentFingerprint(expectedContent);
+    final fp = fingerprint ?? computeNoteContentFingerprint(expectedContent);
     _rows[id] = row.copyWith(contentHash: fp.hash, contentBytes: fp.bytes);
     return true;
   }
 
   @override
-  Future<List<NoteHashCheckRow>> noteHashCheckChunk({
+  Future<int> repairFingerprintsBatch(
+    List<({String id, String content, NoteContentFingerprint fingerprint})>
+    repairs, {
+    bool markDirty = false,
+  }) async {
+    var repaired = 0;
+    for (final repair in repairs) {
+      if (await repairFingerprintIfContentUnchanged(
+        repair.id,
+        repair.content,
+        fingerprint: repair.fingerprint,
+      )) {
+        repaired++;
+      }
+    }
+    return repaired;
+  }
+
+  @override
+  Future<({List<NoteHashCheckRow> rows, bool hasMore})> noteHashCheckChunk({
     String? afterId,
     int limit = 200,
+    int maxBytes = 512 * 1024,
   }) async {
     if (limit <= 0) {
       throw ArgumentError.value(limit, 'limit', 'deve essere positivo');
     }
+    if (maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'deve essere positivo');
+    }
     final sorted = _rows.values.toList()..sort((a, b) => a.id.compareTo(b.id));
-    return [
+    final all = [
       for (final r in sorted)
         if (afterId == null || r.id.compareTo(afterId) > 0)
           NoteHashCheckRow(
@@ -207,7 +256,15 @@ class FakeNotesDao implements NotesDao {
             storedHash: r.contentHash,
             storedBytes: r.contentBytes,
           ),
-    ].take(limit).toList();
+    ];
+    final selected = <NoteHashCheckRow>[];
+    var bytes = 0;
+    for (final row in all.take(limit)) {
+      if (selected.isNotEmpty && bytes >= maxBytes) break;
+      selected.add(row);
+      bytes += computeNoteContentFingerprint(row.content).bytes;
+    }
+    return (rows: selected, hasMore: selected.length < all.length);
   }
 
   @override

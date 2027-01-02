@@ -288,6 +288,15 @@ class NotesDao {
     return (rows.first['c'] as num).toInt();
   }
 
+  /// Numero di righe `dirty = 1`, in SQL senza caricare gli id.
+  Future<int> countDirty() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM notes WHERE dirty = 1',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
   /// Vero se esiste almeno una riga (anche tombstone). Serve al login per
   /// distinguere un'installazione davvero vuota da una libreria locale che
   /// non ha un'identità account associata (vedi SyncNotifier.login).
@@ -437,6 +446,75 @@ class NotesDao {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
+
+  /// Scrittura LOCALE di soli metadati (pin, preferito, spostamento,
+  /// riordino, tombstone, metadati dialog): aggiorna le colonne
+  /// metadati e `dirty = 1` SOLO se il contenuto salvato è già
+  /// esattamente [NoteRow.content] (`WHERE id = ? AND content = ?`).
+  /// Niente riscrittura del contenuto e niente ri-hash: le colonne
+  /// dell'impronta restano quelle esistenti, valide o stantie che
+  /// siano — questa scrittura non le dichiara corrette, le lascia
+  /// al verificatore/preload come prima. Se la riga non esiste o il
+  /// contenuto differisce (nota nuova o edit di testo in coda), si
+  /// ricade sull'[upsert] completo con impronta ricalcolata.
+  Future<void> updateMetadataOnly(NoteRow row) async {
+    final db = await _db;
+    final updated = await db.rawUpdate(_metadataUpdateSql, [
+      ..._metadataUpdateArgs(row),
+      row.id,
+      row.content,
+    ]);
+    if (updated == 0) await upsert(row);
+  }
+
+  /// Come [updateMetadataOnly] per un batch (riordino): un solo
+  /// batch di UPDATE in transazione; le righe non aggiornate (assenti
+  /// o contenuto diverso) ricadono sull'insert completo con
+  /// impronta ricalcolata, nella stessa transazione.
+  Future<void> updateMetadataOnlyBatch(List<NoteRow> rows) async {
+    if (rows.isEmpty) return;
+    final db = await _db;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final row in rows) {
+        batch.rawUpdate(_metadataUpdateSql, [
+          ..._metadataUpdateArgs(row),
+          row.id,
+          row.content,
+        ]);
+      }
+      final results = await batch.commit();
+      final fallback = txn.batch();
+      var fallbacks = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (results[i] == 0) {
+          fallback.insert(
+            'notes',
+            _withFingerprint({...rows[i].toMap(), 'dirty': 1}, rows[i].content),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+          fallbacks++;
+        }
+      }
+      if (fallbacks > 0) await fallback.commit(noResult: true);
+    });
+  }
+
+  static const String _metadataUpdateSql =
+      'UPDATE notes SET title = ?, folder_id = ?, is_favorite = ?, '
+      'is_pinned = ?, order_index = ?, created_at = ?, updated_at = ?, '
+      'deleted_at = ?, dirty = 1 WHERE id = ? AND content = ?';
+
+  static List<Object?> _metadataUpdateArgs(NoteRow row) => [
+    row.title,
+    row.folderId,
+    row.isFavorite ? 1 : 0,
+    row.isPinned ? 1 : 0,
+    row.orderIndex,
+    row.createdAt,
+    row.updatedAt,
+    row.deletedAt,
+  ];
 
   static int _normalizeCreatedAt(int createdAt, int updatedAt) {
     if (createdAt <= 0 || createdAt > updatedAt) return updatedAt;
@@ -930,37 +1008,69 @@ class NotesDao {
   }
 
   /// Chunk keyset per il verificatore in background: righe (tombstone
-  /// inclusi) con `id > afterId`, `ORDER BY id`, al massimo [limit].
-  /// Passare l'id dell'ultima riga del chunk precedente come [afterId]
-  /// (null per iniziare); chunk vuoto = passata completa. Solo le
-  /// colonne che servono a confrontare e riparare l'impronta.
-  Future<List<NoteHashCheckRow>> noteHashCheckChunk({
+  /// inclusi) con `id > afterId`, `ORDER BY id`, limitato per
+  /// conteggio ([limit]) E per byte di contenuto ([maxBytes], byte
+  /// UTF-8): la prima riga entra sempre (progresso garantito anche
+  /// con una nota enorme), le successive finché il cumulativo prima
+  /// della riga resta sotto budget. Prima si leggono solo id e
+  /// lunghezze, poi i contenuti delle sole righe selezionate: un
+  /// blocco fermato dal tetto di tempo non ricarica a ogni tick la
+  /// coda intera del chunk. [hasMore] dice se restano righe oltre
+  /// il chunk (taglio per byte/conteggio o righe sparite tra le due
+  /// query): passata completa solo con `hasMore` falso e chunk
+  /// processato per intero.
+  Future<({List<NoteHashCheckRow> rows, bool hasMore})> noteHashCheckChunk({
     String? afterId,
     int limit = 200,
+    int maxBytes = 512 * 1024,
   }) async {
     if (limit <= 0) {
       throw ArgumentError.value(limit, 'limit', 'deve essere positivo');
     }
+    if (maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'deve essere positivo');
+    }
     final db = await _db;
-    final rows = await db.rawQuery(
-      'SELECT id, content, $noteContentHashColumn, '
-      '$noteContentBytesColumn FROM notes '
+    final candidates = await db.rawQuery(
+      'SELECT id, LENGTH(CAST(content AS BLOB)) AS len FROM notes '
       '${afterId == null ? '' : 'WHERE id > ? '}ORDER BY id LIMIT ?',
       [?afterId, limit],
     );
-    return [
-      for (final row in rows)
-        NoteHashCheckRow(
-          id: row['id'] as String,
-          content: row['content'] as String,
-          storedHash: row[noteContentHashColumn] is String
-              ? row[noteContentHashColumn] as String
-              : null,
-          storedBytes: row[noteContentBytesColumn] is int
-              ? row[noteContentBytesColumn] as int
-              : null,
-        ),
-    ];
+    final selectedIds = <String>[];
+    var cumulativeBytes = 0;
+    for (final candidate in candidates) {
+      if (selectedIds.isNotEmpty && cumulativeBytes >= maxBytes) break;
+      selectedIds.add(candidate['id'] as String);
+      cumulativeBytes += (candidate['len'] as num).toInt();
+    }
+    if (selectedIds.isEmpty) {
+      return (rows: const <NoteHashCheckRow>[], hasMore: false);
+    }
+    final rows = await db.rawQuery(
+      'SELECT id, content, $noteContentHashColumn, '
+      '$noteContentBytesColumn FROM notes '
+      'WHERE id IN (${sqlPlaceholders(selectedIds.length)}) ORDER BY id',
+      selectedIds,
+    );
+    return (
+      rows: [
+        for (final row in rows)
+          NoteHashCheckRow(
+            id: row['id'] as String,
+            content: row['content'] as String,
+            storedHash: row[noteContentHashColumn] is String
+                ? row[noteContentHashColumn] as String
+                : null,
+            storedBytes: row[noteContentBytesColumn] is int
+                ? row[noteContentBytesColumn] as int
+                : null,
+          ),
+      ],
+      hasMore:
+          selectedIds.length < candidates.length ||
+          candidates.length >= limit ||
+          rows.length < selectedIds.length,
+    );
   }
 
   Future<void> hardDeleteAll() async {

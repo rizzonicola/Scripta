@@ -159,6 +159,28 @@ class AttachmentsDao {
     return rows.map(AttachmentRow.fromMap).toList();
   }
 
+  /// Numero di allegati attivi, in SQL senza caricare le righe.
+  Future<int> countActive() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM attachments WHERE deleted_at IS NULL',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
+  /// Numero di allegati non sincronizzati: unione (deduplicata in
+  /// SQL) di dirty-da-push e blob in attesa di upload, la stessa
+  /// definizione dei conteggi pre-wipe.
+  Future<int> countUnsynced() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM attachments WHERE '
+      '(dirty = 1 AND (deleted_at IS NOT NULL OR upload_state = 0)) '
+      'OR (deleted_at IS NULL AND upload_state = 1)',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
   /// Id delle righe `dirty = 1`.
   Future<Set<String>> dirtyIds() async {
     final db = await _db;

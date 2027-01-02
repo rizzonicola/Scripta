@@ -51,7 +51,9 @@ typedef LocalNetworkAddressResolver = Future<List<InternetAddress>> Function(
 /// comune (permesso concesso, o Android < 17) non paga nessuna
 /// risoluzione. La risoluzione è solo un gate UX (prompt o messaggio
 /// esplicito invece del timeout silenzioso), non un confine di
-/// sicurezza: niente cache, niente pinning, e ogni suo fallimento è
+/// sicurezza: niente pinning (solo coalescing in-flight e TTL breve
+/// dell'esito non locale, vedi [_nonLocalCacheTtl]), e ogni suo
+/// fallimento è
 /// fail-open, perché l'enforcement vero resta del sistema operativo e
 /// un fail-closed romperebbe i server pubblici (Cloudflare incluso)
 /// per un errore DNS transitorio.
@@ -73,13 +75,15 @@ typedef LocalNetworkAddressResolver = Future<List<InternetAddress>> Function(
 /// Su ogni altra piattaforma, e su Android < 17 dove l'accesso locale è
 /// implicito nel permesso INTERNET, è un no-op.
 class LocalNetworkPermissionService {
-  const LocalNetworkPermissionService({
+  LocalNetworkPermissionService({
     this._channel = const MethodChannel('io.github.scripta/local_network'),
     this._isAndroid,
     this._interactiveTimeout = const Duration(seconds: 120),
     this._resolver,
     this._resolutionTimeout = const Duration(seconds: 3),
-  });
+    this._nonLocalCacheTtl = const Duration(seconds: 30),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final MethodChannel _channel;
   final bool? _isAndroid;
@@ -98,6 +102,21 @@ class LocalNetworkPermissionService {
   /// tardivo — un gate UX non deve ritardare la sync di un server
   /// pubblico per un resolver lento.
   final Duration _resolutionTimeout;
+
+  /// TTL breve della cache del solo esito NON locale: con permesso
+  /// negato, trigger ripetuti verso lo stesso hostname pubblico non
+  /// devono ri-risolvere DNS a ogni giro. L'esito locale non si
+  /// cachea mai (prompt/rifiuto sempre da risoluzione fresca) e
+  /// nemmeno errori/timeout (fail-open transitorio non si fissa).
+  final Duration _nonLocalCacheTtl;
+  final DateTime Function() _now;
+
+  /// Risoluzioni in corso per host: richieste concorrenti verso lo
+  /// stesso hostname condividono una sola risoluzione.
+  final Map<String, Future<bool>> _inFlightResolutions = {};
+
+  /// Host -> scadenza cache esito non locale.
+  final Map<String, DateTime> _nonLocalUntil = {};
 
   bool get _supported => _isAndroid ?? Platform.isAndroid;
 
@@ -189,12 +208,31 @@ class LocalNetworkPermissionService {
   /// locale fisica. Qualsiasi fallimento (errore del resolver, timeout,
   /// nessun risultato) è false: fail-open, nessun prompt tardivo se la
   /// risoluzione si sblocca dopo il timeout.
-  Future<bool> _resolvesToLocalNetwork(String host) async {
-    final addresses = await _resolve(host);
-    if (addresses == null) return false;
-    return addresses.any(
-      (address) => isLocalNetworkResolvedAddress(address.rawAddress),
-    );
+  Future<bool> _resolvesToLocalNetwork(String host) {
+    final cachedUntil = _nonLocalUntil[host];
+    if (cachedUntil != null) {
+      if (_now().isBefore(cachedUntil)) return Future.value(false);
+      _nonLocalUntil.remove(host);
+    }
+    final inFlight = _inFlightResolutions[host];
+    if (inFlight != null) return inFlight;
+    final resolution = () async {
+      try {
+        final addresses = await _resolve(host);
+        if (addresses == null || addresses.isEmpty) return false;
+        final isLocal = addresses.any(
+          (address) => isLocalNetworkResolvedAddress(address.rawAddress),
+        );
+        if (!isLocal) {
+          _nonLocalUntil[host] = _now().add(_nonLocalCacheTtl);
+        }
+        return isLocal;
+      } finally {
+        _inFlightResolutions.remove(host);
+      }
+    }();
+    _inFlightResolutions[host] = resolution;
+    return resolution;
   }
 
   /// Risoluzione con tetto temporale; null su errore/timeout. Sempre

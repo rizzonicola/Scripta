@@ -327,7 +327,8 @@ void main() {
       expect((await dao.getById('legacy'))!.fingerprint, isNull);
 
       final chunk = await dao.noteHashCheckChunk();
-      expect(chunk.single.storedFingerprint, isNull);
+      expect(chunk.rows.single.storedFingerprint, isNull);
+      expect(chunk.hasMore, isFalse);
 
       expect(
         await dao.repairFingerprintIfContentUnchanged('legacy', 'vecchio'),
@@ -376,25 +377,29 @@ void main() {
         );
 
         final first = await dao.noteHashCheckChunk(limit: 2);
-        expect(first.map((r) => r.id), ['a', 'b']);
-        expect(first[1].storedHash, 'stantia');
-        expect(first[1].storedFingerprint, isNull);
+        expect(first.rows.map((r) => r.id), ['a', 'b']);
+        expect(first.hasMore, isTrue);
+        expect(first.rows[1].storedHash, 'stantia');
+        expect(first.rows[1].storedFingerprint, isNull);
         expect(
-          first[0].storedFingerprint,
+          first.rows[0].storedFingerprint,
           computeNoteContentFingerprint('contenuto a'),
         );
 
         final second = await dao.noteHashCheckChunk(
-          afterId: first.last.id,
+          afterId: first.rows.last.id,
           limit: 2,
         );
-        expect(second.map((r) => r.id), ['c', 'd']);
+        expect(second.rows.map((r) => r.id), ['c', 'd']);
         final third = await dao.noteHashCheckChunk(
-          afterId: second.last.id,
+          afterId: second.rows.last.id,
           limit: 2,
         );
-        expect(third.map((r) => r.id), ['e']);
-        expect(await dao.noteHashCheckChunk(afterId: 'e', limit: 2), isEmpty);
+        expect(third.rows.map((r) => r.id), ['e']);
+        expect(third.hasMore, isFalse);
+        final empty = await dao.noteHashCheckChunk(afterId: 'e', limit: 2);
+        expect(empty.rows, isEmpty);
+        expect(empty.hasMore, isFalse);
         await expectLater(
           dao.noteHashCheckChunk(limit: 0),
           throwsArgumentError,
@@ -411,5 +416,93 @@ void main() {
         expect(await dao.dirtyIds(), isNot(contains('b')));
       },
     );
+
+    test('chunk verificatore limitato in byte: prima riga sempre, '
+        'hasMore sul taglio, ripresa senza ricaricare la coda', () async {
+      await dao.upsertBatch([
+        _note('a', content: 'x' * 100),
+        _note('b', content: 'y' * 100),
+        _note('c', content: 'z' * 100),
+      ]);
+      // Budget 150 byte: a (100) + b (cumulativo prima 100 < 150),
+      // c resta fuori anche se il conteggio lo permetterebbe.
+      final first = await dao.noteHashCheckChunk(limit: 200, maxBytes: 150);
+      expect(first.rows.map((r) => r.id), ['a', 'b']);
+      expect(first.hasMore, isTrue);
+      final second = await dao.noteHashCheckChunk(
+        afterId: first.rows.last.id,
+        limit: 200,
+        maxBytes: 150,
+      );
+      expect(second.rows.map((r) => r.id), ['c']);
+      expect(second.hasMore, isFalse);
+      // Nota enorme oltre budget da sola: entra comunque.
+      final huge = await dao.noteHashCheckChunk(limit: 200, maxBytes: 10);
+      expect(huge.rows.map((r) => r.id), ['a']);
+      expect(huge.hasMore, isTrue);
+      await expectLater(
+        dao.noteHashCheckChunk(maxBytes: 0),
+        throwsArgumentError,
+      );
+    });
+
+    test('updateMetadataOnly: metadati aggiornati senza toccare '
+        'contenuto/impronta, fallback completo se contenuto diverso', () async {
+      await dao.upsert(_note('a', content: 'testo', updatedAt: 1000));
+      await dao.markSynced([_note('a', content: 'testo')]);
+      // Impronta stantia fuori dal DAO: la scrittura metadati non
+      // deve né ripararla in silenzio né dichiararla corretta.
+      final stale = computeNoteContentFingerprint('altro');
+      final db = await AppDatabase.instance.db;
+      await db.rawUpdate(
+        'UPDATE notes SET $noteContentHashColumn = ?, '
+        '$noteContentBytesColumn = ? WHERE id = ?',
+        [stale.hash, stale.bytes, 'a'],
+      );
+
+      await dao.updateMetadataOnly(
+        _note('a', content: 'testo', updatedAt: 2000).copyWith(
+          title: 'nuovo titolo',
+          isPinned: true,
+          isFavorite: true,
+          orderIndex: 7,
+        ),
+      );
+      var row = (await dao.getById('a'))!;
+      expect(row.title, 'nuovo titolo');
+      expect(row.isPinned, isTrue);
+      expect(row.isFavorite, isTrue);
+      expect(row.orderIndex, 7);
+      expect(row.content, 'testo');
+      expect(row.contentHash, stale.hash);
+      expect(await dao.dirtyIds(), contains('a'));
+      expect(await dao.countDirty(), 1);
+
+      // Tombstone soli metadati.
+      await dao.updateMetadataOnly(
+        row.copyWith(updatedAt: 3000, deletedAt: 3000),
+      );
+      row = (await dao.getById('a'))!;
+      expect(row.isDeleted, isTrue);
+      expect(row.content, 'testo');
+      expect(row.contentHash, stale.hash);
+
+      // Contenuto diverso da quello salvato: fallback upsert
+      // completo, impronta ricalcolata sul nuovo contenuto.
+      await dao.updateMetadataOnly(
+        _note('a', content: 'testo nuovo', updatedAt: 4000),
+      );
+      await expectFingerprint('a', 'testo nuovo');
+
+      // Batch riordino + riga assente in fallback.
+      await dao.upsert(_note('b', content: 'bee', updatedAt: 1000));
+      await dao.updateMetadataOnlyBatch([
+        _note('b', content: 'bee', updatedAt: 5000).copyWith(orderIndex: 1),
+        _note('c', content: 'cee', updatedAt: 5000),
+      ]);
+      expect((await dao.getById('b'))!.orderIndex, 1);
+      expect((await dao.getById('c'))!.content, 'cee');
+      await expectFingerprint('c', 'cee');
+    });
   });
 }

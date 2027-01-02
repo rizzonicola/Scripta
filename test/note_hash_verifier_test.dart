@@ -79,6 +79,7 @@ void main() {
 
     NoteHashVerifier verifier({
       int maxNotesPerBlock = 200,
+      int maxBytesPerBlock = NoteHashVerifier.defaultMaxBytesPerBlock,
       Duration maxHashTime = const Duration(milliseconds: 8),
       int Function()? monotonicMicros,
       DateTime Function()? now,
@@ -88,6 +89,7 @@ void main() {
       now: now ?? () => fixedNow,
       monotonicMicros: monotonicMicros,
       maxNotesPerBlock: maxNotesPerBlock,
+      maxBytesPerBlock: maxBytesPerBlock,
       maxHashTime: maxHashTime,
     );
 
@@ -127,6 +129,7 @@ void main() {
 
     test('default: blocco 200 note / 8 ms, passata ogni 7 giorni', () {
       expect(NoteHashVerifier.defaultMaxNotesPerBlock, 200);
+      expect(NoteHashVerifier.defaultMaxBytesPerBlock, 512 * 1024);
       expect(
         NoteHashVerifier.defaultMaxHashTime,
         const Duration(milliseconds: 8),
@@ -392,6 +395,39 @@ void main() {
       expect(result.repaired, 3);
       for (final id in ['a', 'b', 'c', 'd']) {
         await expectRepaired(id);
+      }
+    });
+
+    test('blocco limitato in byte: checkpoint avanza, passata '
+        'completa solo a coda finita', () async {
+      await dao.upsertBatch([
+        _note('a', content: 'x' * 100),
+        _note('b', content: 'y' * 100),
+        _note('c', content: 'z' * 100),
+      ]);
+      final db = await AppDatabase.instance.db;
+      await db.rawUpdate(
+        'UPDATE notes SET $noteContentHashColumn = NULL, '
+        '$noteContentBytesColumn = NULL',
+      );
+      // Budget 150 byte: primo blocco a+b, non completo nonostante
+      // il conteggio (200) non sia raggiunto.
+      final v = verifier(maxBytesPerBlock: 150);
+      final first = await v.runBlock();
+      expect(first.status, NoteHashBlockStatus.progressed);
+      expect(first.checked, 2);
+      expect(first.repaired, 2);
+      final second = await v.runBlock();
+      expect(second.status, NoteHashBlockStatus.completed);
+      expect(second.checked, 1);
+      expect(second.passChecked, 3);
+      for (final id in ['a', 'b', 'c']) {
+        final row = await dao.getById(id);
+        expect(
+          row!.contentHash,
+          computeNoteContentFingerprint(row.content).hash,
+          reason: id,
+        );
       }
     });
 

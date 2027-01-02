@@ -247,6 +247,15 @@ class FoldersDao {
     return rows.map(FolderRow.fromMap).toList();
   }
 
+  /// Numero di righe `dirty = 1`, in SQL senza caricare gli id.
+  Future<int> countDirty() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM folders WHERE dirty = 1',
+    );
+    return (rows.first['c'] as num).toInt();
+  }
+
   /// Id delle righe `dirty = 1`.
   Future<Set<String>> dirtyIds() async {
     final db = await _db;

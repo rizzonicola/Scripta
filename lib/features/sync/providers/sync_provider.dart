@@ -674,7 +674,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
        _attachmentsDao = attachmentsDao ?? AttachmentsDao(),
        _syncMetaDao = syncMetaDao ?? SyncMetaDao(),
        _localNetworkPermission =
-           localNetworkPermission ?? const LocalNetworkPermissionService(),
+           localNetworkPermission ?? LocalNetworkPermissionService(),
        _retryWait = retryWait ?? Future<void>.delayed,
        _random = random ?? Random(),
        super(const SyncConfig()) {
@@ -2389,18 +2389,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   Future<AccountSwitchWipeInfo> _localDataCounts() async {
     await _ref.read(notesProvider.notifier).flushPendingSaves();
     await _ref.read(folderProvider.notifier).flushPendingWrites();
-    final dirtyAttachmentIds = <String>{
-      for (final row in await _attachmentsDao.getDirtyForPush()) row.id,
-      for (final row in await _attachmentsDao.getPendingUploads()) row.id,
-    };
+    // Conteggi interamente in SQL: niente righe/id caricati solo
+    // per contarli (allegati attivi e dirty inclusi).
     return AccountSwitchWipeInfo(
       notes: await _notesDao.countActive(),
       folders: await _foldersDao.countActive(),
-      attachments: (await _attachmentsDao.getAllActive()).length,
+      attachments: await _attachmentsDao.countActive(),
       unsynced:
-          (await _notesDao.dirtyIds()).length +
-          (await _foldersDao.dirtyIds()).length +
-          dirtyAttachmentIds.length,
+          await _notesDao.countDirty() +
+          await _foldersDao.countDirty() +
+          await _attachmentsDao.countUnsynced(),
     );
   }
 

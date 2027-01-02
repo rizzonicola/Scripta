@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart'
-    show debugPrint, listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show debugPrint, listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Riverpod 3: StateNotifier/StateNotifierProvider sono "legacy" (spostati
 // in questo import separato, non rimossi). NotesNotifier resta
@@ -1424,7 +1423,9 @@ class NotesNotifier extends StateNotifier<NotesState> {
         if (changed.isNotEmpty) {
           unawaited(
             _persist(
-              () => _dao.upsertBatch(changed.map((n) => n.toRow()).toList()),
+              () => _dao.updateMetadataOnlyBatch(
+                changed.map((n) => n.toRow()).toList(),
+              ),
               onError: (e, st) => _onBatchWriteFailed(changed, e, st),
             ),
           );
@@ -1539,7 +1540,9 @@ class NotesNotifier extends StateNotifier<NotesState> {
     if (changed.isNotEmpty) {
       unawaited(
         _persist(
-          () => _dao.upsertBatch(changed.map((n) => n.toRow()).toList()),
+          () => _dao.updateMetadataOnlyBatch(
+            changed.map((n) => n.toRow()).toList(),
+          ),
           onError: (e, st) => _onBatchWriteFailed(changed, e, st),
         ),
       );
@@ -1799,7 +1802,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
 
     state = state.copyWith(notes: _sort(updatedList, state.sortOrder));
     try {
-      await _persistStrict(() => _dao.upsert(updatedNote.toRow()));
+      await _persistStrict(() => _dao.updateMetadataOnly(updatedNote.toRow()));
       _failedNotes.remove(id);
       _failedBases.remove(id);
     } catch (e, st) {
@@ -1848,7 +1851,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
       activeNoteId: () => nextActiveId,
     );
     try {
-      await _persistStrict(() => _dao.upsert(tombstoneRow));
+      await _persistStrict(() => _dao.updateMetadataOnly(tombstoneRow));
       _failedNotes.remove(id);
       _failedBases.remove(id);
       _notifyMutationCommitted();
@@ -1918,7 +1921,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     final updatedNote = update(state.notes[index]);
     _replaceNoteAt(index, updatedNote);
     await _persist(
-      () => _dao.upsert(updatedNote.toRow()),
+      () => _dao.updateMetadataOnly(updatedNote.toRow()),
       onSuccess: () {
         _onNoteWriteSucceeded(updatedNote.id);
         _notifyMutationCommitted();
@@ -1970,7 +1973,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     _replaceNoteAt(index, updatedNote);
 
     await _persist(
-      () => _dao.upsert(updatedNote.toRow()),
+      () => _dao.updateMetadataOnly(updatedNote.toRow()),
       onSuccess: () {
         _onNoteWriteSucceeded(updatedNote.id);
         _notifyMutationCommitted();
