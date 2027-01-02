@@ -547,7 +547,10 @@ void main() {
         const Duration(seconds: 10),
       );
 
-      expect(await notifier.triggerSync(), isFalse);
+      // Trigger AUTOMATICO accodato: dopo un fallimento non si
+      // insiste con giri di recupero (un manuale accodato invece va
+      // servito una volta: vedi sync_lan_gate_g1_test).
+      expect(await notifier.triggerSync(manual: false), isFalse);
 
       server.firstSyncGate!.complete();
       expect(await login, isTrue);

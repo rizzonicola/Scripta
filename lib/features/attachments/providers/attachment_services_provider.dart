@@ -22,6 +22,12 @@ class AttachmentSyncBridge {
   /// Vero se c'è una sessione e il server annuncia `caps.attachments`.
   bool Function()? canTransfer;
 
+  /// Gate permesso di rete locale per l'URL attivo: vero se il giro
+  /// di trasferimento può partire. [interactive] vero solo su azione
+  /// esplicita (download/retry dell'utente): è l'unico caso in cui
+  /// il prompt Android può comparire.
+  Future<bool> Function(bool interactive)? localNetworkGate;
+
   /// Un upload è finito: serve una sync per pubblicare la riga.
   void Function()? onUploaded;
 
@@ -109,6 +115,8 @@ final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
       return call<T>(request);
     },
     canTransfer: () => bridge.canTransfer?.call() ?? false,
+    localNetworkGate: (interactive) async =>
+        bridge.localNetworkGate?.call(interactive) ?? true,
     // Letta a ogni giro: un cambio di preferenza vale subito.
     autoDownloadPolicy: () => ref.read(attachmentPrefsProvider),
     onChanged: bridge.notifyChanged,

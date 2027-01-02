@@ -27,6 +27,18 @@ enum SyncMessageReason {
   unreachable,
   internalError,
 
+  /// Permesso Android di rete locale negato: il server è in LAN ma
+  /// l'OS blocca la connessione finché l'utente non lo concede.
+  /// Distinto da [unreachable] (rete/server giù): la UI deve dire
+  /// cosa concedere, non "controlla la connessione".
+  localNetworkPermission,
+
+  /// URL del server non valido o non consentito (es. http pubblico):
+  /// errore di configurazione locale, mai una risposta del server.
+  /// Il dettaglio specifico (schema/componenti/http) resta in
+  /// [SyncConfig.lastError].
+  invalidUrl,
+
   /// Rimozione credenziali WebDAV fallita in disconnessione: la
   /// connessione (se attiva) resta tale, l'utente deve riprovare.
   disconnectFailed,

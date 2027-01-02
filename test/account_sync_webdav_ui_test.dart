@@ -1340,6 +1340,37 @@ void main() {
     );
   });
 
+  testWidgets('card: permesso LAN negato e URL invalido tipizzati', (
+    tester,
+  ) async {
+    final notifier = await _pumpSection(
+      tester,
+      config: const SyncConfig(
+        transport: SyncTransport.backend,
+        serverUrl: 'http://192.168.1.10:8080',
+        username: 'mario.rossi',
+        isAuthenticated: true,
+        isOnline: false,
+        lastSyncMessageKind: SyncMessageKind.error,
+        lastSyncMessageReason: SyncMessageReason.localNetworkPermission,
+      ),
+    );
+    expect(find.textContaining('Local network access denied'), findsOneWidget);
+    expect(find.textContaining('Unable to connect'), findsNothing);
+
+    notifier.debugSetState(
+      notifier.state.copyWith(
+        lastSyncMessageReason: () => SyncMessageReason.invalidUrl,
+        lastError: () =>
+            'Insecure URL: use https:// (http is allowed only for '
+            'localhost or a private local network)',
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('Insecure URL'), findsOneWidget);
+    expect(find.textContaining('server error'), findsNothing);
+  });
+
   testWidgets(
     'dialog credenziali: cartella effettiva ultimo segmento; username path validato pre-dialog',
     (tester) async {

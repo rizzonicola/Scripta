@@ -158,6 +158,7 @@ class AttachmentTransferService {
     bool Function()? isWebDavTransport,
     this._webdavUpload,
     this._webdavDownload,
+    this._localNetworkGate,
     Future<void> Function(Duration)? delay,
   }) : _isWebDavTransport = isWebDavTransport ?? (() => false),
        _delay = delay ?? Future<void>.delayed;
@@ -174,6 +175,11 @@ class AttachmentTransferService {
   final bool Function() _isWebDavTransport;
   final WebDavBlobTransfer? _webdavUpload;
   final WebDavBlobTransfer? _webdavDownload;
+
+  /// Gate permesso rete locale, controllato UNA volta per giro di
+  /// pump prima di qualsiasi richiesta: automatico = solo controllo,
+  /// esplicito (download/retry utente) = prompt consentito.
+  final Future<bool> Function(bool interactive)? _localNetworkGate;
   final Future<void> Function(Duration) _delay;
 
   static const int _maxChunkAttempts = 5;
@@ -204,6 +210,10 @@ class AttachmentTransferService {
   bool _disposed = false;
   bool _pumping = false;
   bool _pumpAgain = false;
+
+  /// Il giro accodato dietro quello in corso è stato chiesto da
+  /// un'azione esplicita: il suo gate può mostrare il prompt.
+  bool _pumpAgainInteractive = false;
   int _generation = 0;
   BlobConfig? _config;
   DateTime? _quotaPausedAt;
@@ -252,22 +262,31 @@ class AttachmentTransferService {
 
   /// Avvia (o rilancia) i trasferimenti. Idempotente e rientrante-safe: se un
   /// giro è già in corso ne pianifica uno nuovo alla fine. Non lancia mai.
-  Future<void> pump() async {
+  /// [interactive] vero solo su azione esplicita dell'utente
+  /// (download/retry): il gate rete locale può mostrare il prompt.
+  /// I pump automatici (dopo sync, aggiunta allegato) restano
+  /// non interattivi: controllo senza prompt a sorpresa.
+  Future<void> pump({bool interactive = false}) async {
     if (_disposed) return;
     if (_pumping) {
       _pumpAgain = true;
+      if (interactive) _pumpAgainInteractive = true;
       return;
     }
     _pumping = true;
     try {
+      var nextInteractive = interactive;
       do {
         _pumpAgain = false;
-        await _pumpOnce();
+        _pumpAgainInteractive = false;
+        await _pumpOnce(interactive: nextInteractive);
+        nextInteractive = _pumpAgainInteractive;
       } while (_pumpAgain && !_disposed);
     } catch (e) {
       debugPrint('AttachmentTransferService.pump: ${e.runtimeType}');
     } finally {
       _pumping = false;
+      _pumpAgainInteractive = false;
     }
   }
 
@@ -296,7 +315,7 @@ class AttachmentTransferService {
     } else if (!_downloadQueue.contains(id)) {
       _downloadQueue.add(id);
     }
-    await pump();
+    await pump(interactive: userInitiated);
   }
 
   /// Ritenta l'upload di una riga rifiutata o in pausa (azione dell'utente).
@@ -305,7 +324,7 @@ class AttachmentTransferService {
     _failedThisSession.remove(id);
     await _dao.markUploadPending(id);
     _onChanged?.call();
-    await pump();
+    await pump(interactive: true);
   }
 
   /// Annulla il trasferimento di [id]: il `.part` resta (il download riprende
@@ -320,7 +339,18 @@ class AttachmentTransferService {
 
   // ---- giro principale ----------------------------------------------------
 
-  Future<void> _pumpOnce() async {
+  Future<void> _pumpOnce({required bool interactive}) async {
+    if (!_canTransfer()) return;
+    // Gate rete locale UNA volta per giro, prima di upload e
+    // download (che poi girano in parallelo): negato = nessuna
+    // richiesta di rete in questo giro. Le code restano intatte
+    // per il prossimo giro; l'errore di rete sulle righe in attesa
+    // evita viewer/appesi in "download in corso" per sempre.
+    final gate = _localNetworkGate;
+    if (gate != null && !await gate(interactive)) {
+      await _emitGateDeniedErrors();
+      return;
+    }
     if (!_canTransfer()) return;
     final gen = _generation;
     if (_isWebDavTransport()) {
@@ -331,6 +361,38 @@ class AttachmentTransferService {
       return;
     }
     await Future.wait<void>([_runUploads(gen), _runDownloads(gen)]);
+  }
+
+  /// Gate rete locale negato: errore di rete sulle sole righe già
+  /// in attesa (download espliciti in coda, upload pendenti), senza
+  /// rimuoverle dalle code: al prossimo giro (permesso concesso)
+  /// ripartono da sole. Best effort: un DAO illeggibile non deve
+  /// far lanciare il pump.
+  Future<void> _emitGateDeniedErrors() async {
+    try {
+      for (final id in List<String>.of(_downloadQueue)) {
+        final row = await _dao.getById(id);
+        _emitError(
+          id,
+          row?.sizeBytes ?? 0,
+          TransferDirection.download,
+          TransferError.network,
+        );
+      }
+      for (final row in await _dao.getPendingUploads()) {
+        _emitError(
+          row.id,
+          row.sizeBytes,
+          TransferDirection.upload,
+          TransferError.network,
+        );
+      }
+    } catch (e) {
+      debugPrint(
+        'AttachmentTransferService: errore gate non emesso '
+        '(${e.runtimeType})',
+      );
+    }
   }
 
   // ---- trasporto WebDAV ---------------------------------------------------

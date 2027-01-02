@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // compilare sotto Riverpod 3.
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/color_schemes.dart';
 import '../../../core/utils/haptics_helper.dart';
@@ -208,6 +209,9 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
   bool get hasPendingRemotePush =>
       _remotePushPending || _queuedPayload != null || _remotePushInFlight;
 
+  @visibleForTesting
+  bool get hasRemotePushRetryTimer => _remotePushRetryTimer?.isActive ?? false;
+
   /// [initial]: impostazioni già lette prima del primo frame (vedi
   /// [loadSettingsSnapshot]). Se presenti il notifier parte già dallo stato
   /// giusto e NON ricarica (rileggerebbe gli stessi valori); se assenti carica
@@ -284,28 +288,49 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       while (mounted && epoch == _pushEpoch && _queuedPayload != null) {
         final payload = _queuedPayload!;
         _queuedPayload = null;
-        final sent = await gateway.pushUserSettings(payload);
+        final outcome = await gateway.pushUserSettings(payload);
         if (!mounted || epoch != _pushEpoch) return;
-        if (!sent) {
-          // Conserva il payload più recente (potrebbe essere arrivato mentre
-          // la PUT era in volo) e ritenta più tardi, ma solo se c'è ancora una
-          // sessione: da disconnessi non ha senso martellare il server.
-          _queuedPayload ??= payload;
-          _remotePushPending = true;
-          if (gateway.isAuthenticated) {
-            _scheduleRemotePushRetry();
-          }
-          return;
-        }
-        if (_queuedPayload == null) {
-          _remotePushPending = false;
+        switch (outcome) {
+          case SyncSettingsPushOutcome.sent:
+            if (_queuedPayload == null) {
+              _remotePushPending = false;
+            }
+          case SyncSettingsPushOutcome.unsupported:
+            // Trasporto senza impostazioni aspetto (WebDAV) o
+            // sessione cambiata: payload scartato, nessun timer —
+            // altrimenti un retry ogni 5 s per sempre su un invio
+            // impossibile. Un payload più recente accodato nel
+            // frattempo (es. dopo switch a backend) ha diritto al
+            // proprio tentativo: il loop lo consuma subito.
+            _remotePushRetryTimer?.cancel();
+            _remotePushRetryTimer = null;
+            if (_queuedPayload == null) {
+              _remotePushPending = false;
+              return;
+            }
+          case SyncSettingsPushOutcome.deferred:
+            // Nessuna rete partita (es. permesso LAN negato):
+            // conserva il payload più recente e aspetta il prossimo
+            // trigger naturale (sync manuale, resume, modifica),
+            // senza timer di retry a raffica.
+            _queuedPayload ??= payload;
+            _remotePushPending = true;
+            return;
+          case SyncSettingsPushOutcome.retryLater:
+            // Conserva il payload più recente (potrebbe essere arrivato
+            // mentre la PUT era in volo) e ritenta più tardi, ma solo se
+            // c'è ancora una sessione: da disconnessi non ha senso
+            // martellare il server.
+            _queuedPayload ??= payload;
+            _remotePushPending = true;
+            if (gateway.isAuthenticated) {
+              _scheduleRemotePushRetry();
+            }
+            return;
         }
       }
     } finally {
       _remotePushInFlight = false;
-    }
-    if (epoch == _pushEpoch && _queuedPayload != null) {
-      _scheduleRemotePushRetry();
     }
   }
 

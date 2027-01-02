@@ -41,6 +41,7 @@ class _FakeApi extends BlobApiService {
   Object? patchError;
   bool corruptDownloads = false;
   int downloadCalls = 0;
+  int configCalls = 0;
   Duration downloadDelay = Duration.zero;
   final List<int> rangeStarts = [];
   final List<int> patchSizes = [];
@@ -56,9 +57,11 @@ class _FakeApi extends BlobApiService {
   Future<BlobConfig> getConfig({
     required String baseUrl,
     required String token,
-  }) async =>
-      config ??
-      BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
+  }) async {
+    configCalls++;
+    return config ??
+        BlobConfig(chunkBytes: chunk, minChunkBytes: 10, maxChunkBytes: 1000);
+  }
 
   @override
   Future<BlobUploadSession> createUpload({
@@ -195,6 +198,7 @@ void main() {
 
   AttachmentTransferService build({
     AttachmentAutoDownload policy = AttachmentAutoDownload.never,
+    Future<bool> Function(bool interactive)? localNetworkGate,
   }) => AttachmentTransferService(
     dao: dao,
     store: store,
@@ -204,6 +208,7 @@ void main() {
     autoDownloadPolicy: () => policy,
     onUploaded: () => uploaded++,
     onQuotaExceeded: () => quota++,
+    localNetworkGate: localNetworkGate,
     delay: (_) async {}, // nessuna attesa reale nei test
   );
 
@@ -649,5 +654,68 @@ void main() {
     await svc.enqueueDownload('d', userInitiated: true);
     expect(api.downloadCalls, 1);
     expect(await f.readAsBytes(), bytes);
+  });
+
+  test('gate LAN negato: pump automatico senza rete/prompt, download e '
+      'retry espliciti interattivi', () async {
+    final gateCalls = <bool>[];
+    svc.dispose();
+    svc = build(
+      localNetworkGate: (interactive) async {
+        gateCalls.add(interactive);
+        return false;
+      },
+    );
+    final bytes = _pdf(300);
+    await addLocal('a', bytes);
+    await dao.applyRemoteLWWBatch([_row('d', _pdf(200), uploadState: 0)]);
+
+    // Pump automatico: controllo non interattivo UNA volta per
+    // giro, zero richieste, righe ancora in attesa.
+    await svc.pump();
+    expect(gateCalls, [false]);
+    expect(api.configCalls, 0);
+    expect(api.patchCalls, 0);
+    expect(api.downloadCalls, 0);
+    expect(svc.progress.value['a']?.error, TransferError.network);
+    expect((await dao.getById('a'))!.uploadState, 1);
+
+    // Download esplicito: prompt consentito, zero rete se negato.
+    await svc.enqueueDownload('d', userInitiated: true);
+    expect(gateCalls, [false, true]);
+    expect(api.downloadCalls, 0);
+    expect(svc.progress.value['d']?.error, TransferError.network);
+
+    // Retry upload esplicito: prompt consentito, zero rete.
+    await svc.retryUpload('a');
+    expect(gateCalls, [false, true, true]);
+    expect(api.patchCalls, 0);
+    expect(api.configCalls, 0);
+  });
+
+  test('download esplicito accodato dietro pump automatico: il giro '
+      'successivo è interattivo', () async {
+    final gateCalls = <bool>[];
+    final firstGate = Completer<void>();
+    svc.dispose();
+    svc = build(
+      localNetworkGate: (interactive) async {
+        gateCalls.add(interactive);
+        if (gateCalls.length == 1) await firstGate.future;
+        return false;
+      },
+    );
+    await dao.applyRemoteLWWBatch([_row('d', _pdf(200), uploadState: 0)]);
+
+    final pumping = svc.pump();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final downloading = svc.enqueueDownload('d', userInitiated: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    firstGate.complete();
+    await pumping;
+    await downloading;
+
+    expect(gateCalls, [false, true]);
+    expect(api.downloadCalls, 0);
   });
 }

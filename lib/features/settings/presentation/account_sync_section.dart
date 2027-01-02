@@ -668,6 +668,14 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         SyncMessageReason.serverBusy => l10n.syncErrorServerBusy,
         SyncMessageReason.serverError => l10n.syncServerError,
         SyncMessageReason.unreachable => l10n.syncErrorConnection,
+        SyncMessageReason.localNetworkPermission =>
+          l10n.syncErrorLocalNetworkPermission,
+        // Dettaglio specifico già localizzato (schema/componenti/http
+        // pubblico) in lastError; fallback generico URL se manca.
+        SyncMessageReason.invalidUrl =>
+          (syncConfig.lastError?.isNotEmpty ?? false)
+              ? syncConfig.lastError!
+              : l10n.syncErrorUrlScheme,
         SyncMessageReason.internalError => l10n.webdav_error_internal,
         SyncMessageReason.disconnectFailed => l10n.webdavDisconnectFailed,
       };

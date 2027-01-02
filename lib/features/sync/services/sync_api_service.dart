@@ -14,6 +14,12 @@ import '../../../core/utils/http_guard.dart';
 import '../../../core/utils/server_url.dart';
 
 class SyncApiException implements Exception {
+  /// Codice locale (mai del server) per un URL rifiutato da
+  /// [cleanServerUrl] prima di qualsiasi richiesta: distingue il
+  /// 400 di configurazione da un vero 400 del server, così la UI
+  /// mostra il messaggio URL e non un errore server.
+  static const String invalidServerUrlCode = 'invalid_server_url';
+
   final int? statusCode;
   final String message;
 
@@ -177,6 +183,13 @@ class SyncApiService {
   String get connectionErrorHintMessage => _l10n.syncErrorConnectionHint;
   String get localNetworkPermissionMessage =>
       _l10n.syncErrorLocalNetworkPermission;
+
+  /// Messaggio localizzato per un URL rifiutato da [cleanServerUrl].
+  String invalidServerUrlMessage(ServerUrlProblem problem) => switch (problem) {
+    ServerUrlProblem.scheme => _l10n.syncErrorUrlScheme,
+    ServerUrlProblem.components => _l10n.syncErrorUrlComponents,
+    ServerUrlProblem.insecure => _l10n.syncErrorUrlInsecure,
+  };
   String get invalidServerResponseMessage => _l10n.syncErrorInvalidResponse;
   String get invalidServerResponseShortMessage =>
       _l10n.syncErrorInvalidResponseShort;
@@ -312,11 +325,12 @@ class SyncApiService {
     try {
       return cleanServerUrl(baseUrl);
     } on ServerUrlException catch (e) {
-      throw SyncApiException(switch (e.problem) {
-        ServerUrlProblem.scheme => _l10n.syncErrorUrlScheme,
-        ServerUrlProblem.components => _l10n.syncErrorUrlComponents,
-        ServerUrlProblem.insecure => _l10n.syncErrorUrlInsecure,
-      }, 400);
+      throw SyncApiException(
+        invalidServerUrlMessage(e.problem),
+        400,
+        const [],
+        SyncApiException.invalidServerUrlCode,
+      );
     }
   }
 
