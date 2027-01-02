@@ -461,6 +461,38 @@ void main() {
     expect(api.patchCalls, 1);
   });
 
+  test('quota dopo invalidate() (logout/endSession): niente callback, '
+      'progress o pausa per la nuova sessione', () async {
+    final bytes = _pdf(450);
+    await addLocal('a', bytes);
+    api.patchError = BlobApiException('q', 409, code: 'quota_exceeded');
+    final entered = Completer<void>();
+    api.patchEntered = entered;
+    api.patchGate = Completer<void>();
+    final f = svc.pump();
+    await entered.future;
+    // Logout/endSession mentre il PATCH è in volo: la sessione muore
+    // prima che il server risponda quota esaurita.
+    svc.invalidate();
+    api.patchGate!.complete();
+    await f;
+    // Il fallimento appartiene alla sessione morta: nessuna callback
+    // (banner/flag persistito restano azzerati), nessun progress
+    // riacceso dopo la pulizia di invalidate(), riga ancora pending.
+    expect(quota, 0);
+    expect(svc.progress.value.containsKey('a'), isFalse);
+    expect((await dao.getById('a'))!.uploadState, 1);
+
+    // La pausa quota della sessione morta non blocca la nuova: il
+    // pump successivo riprova subito e la quota, se ancora esaurita,
+    // segnala allora.
+    api.patchGate = null;
+    api.patchEntered = null;
+    await svc.pump();
+    expect(quota, 1);
+    expect(svc.progress.value['a']?.error, TransferError.quota);
+  });
+
   // ---- bonifica 2026-12-28: ATT-01/03/08 -------------------------------
 
   AttachmentRow remoteRow(

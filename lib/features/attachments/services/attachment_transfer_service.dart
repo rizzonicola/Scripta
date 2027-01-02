@@ -373,14 +373,28 @@ class AttachmentTransferService {
       } on _Cancelled {
         _clearProgress(row.id);
       } on WebDavTransferFailure catch (e) {
+        // Generazione superata (logout/endSession/switch con
+        // invalidate() mentre l'upload era in volo): il fallimento
+        // appartiene alla sessione morta. Niente progress riacceso
+        // dopo la pulizia di invalidate(), niente pausa quota che
+        // blocchi la nuova sessione, niente callback che riaccenda
+        // banner e flag persistito appena azzerati.
+        if (_disposed || gen != _generation) return;
         _emitError(row.id, row.sizeBytes, TransferDirection.upload, e.error);
-        if (e.permanent && gen == _generation) {
+        if (e.permanent) {
           await _dao.markRejected(row.id);
           _onChanged?.call();
         }
         if (e.quota) {
-          _quotaPausedAt = DateTime.now();
-          _onQuotaExceeded?.call();
+          // Auth/transizione: la sessione sta chiudendo o cambiando
+          // (invalidate() non è ancora arrivata); pausa e callback
+          // valgono solo per la sessione che può ancora trasferire.
+          // Al prossimo pump stabile l'upload riprova e, se la quota
+          // è ancora esaurita, la callback scatta allora.
+          if (_canTransfer()) {
+            _quotaPausedAt = DateTime.now();
+            _onQuotaExceeded?.call();
+          }
           return;
         }
         if (e.authentication) return;
@@ -516,14 +530,28 @@ class AttachmentTransferService {
       try {
         await _upload(row, gen);
       } on _QuotaPause {
-        _quotaPausedAt = DateTime.now();
+        // Generazione superata (logout/endSession/switch con
+        // invalidate() mentre l'upload era in volo): il fallimento
+        // appartiene alla sessione morta. Niente progress riacceso
+        // dopo la pulizia di invalidate(), niente pausa quota che
+        // blocchi la nuova sessione, niente callback che riaccenda
+        // banner e flag persistito appena azzerati.
+        if (_disposed || gen != _generation) return;
         _emitError(
           row.id,
           row.sizeBytes,
           TransferDirection.upload,
           TransferError.quota,
         );
-        _onQuotaExceeded?.call();
+        // Auth/transizione: la sessione sta chiudendo o cambiando
+        // (invalidate() non è ancora arrivata); pausa e callback
+        // valgono solo per la sessione che può ancora trasferire.
+        // Al prossimo pump stabile l'upload riprova e, se la quota
+        // è ancora esaurita, la callback scatta allora.
+        if (_canTransfer()) {
+          _quotaPausedAt = DateTime.now();
+          _onQuotaExceeded?.call();
+        }
         return; // pausa: nessun altro upload ora
       } on _Cancelled {
         _clearProgress(row.id);

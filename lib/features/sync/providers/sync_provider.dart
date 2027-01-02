@@ -699,9 +699,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   }
 
   /// Il server ha rifiutato un upload per quota esaurita: stesso stato
-  /// "quota esaurita" già usato dal ramo sync.
+  /// "quota esaurita" già usato dal ramo sync. Un upload partito nella
+  /// sessione precedente può fallire per quota DOPO logout/endSession
+  /// (o durante la transizione di identità, quando `isAuthenticated`
+  /// è ancora vero): quel fallimento non deve riaccendere banner e
+  /// flag persistito appena azzerati, né attribuire la quota del
+  /// vecchio account al nuovo. Stessa guardia auth di `canTransfer`.
   void markQuotaExceededFromTransfer() {
-    if (!mounted || state.quotaExceeded) return;
+    if (!mounted ||
+        state.quotaExceeded ||
+        !state.isAuthenticated ||
+        _inTransition ||
+        (state.isWebDav && _webDavAuthBlocked)) {
+      return;
+    }
     state = state.copyWith(
       quotaExceeded: true,
       quotaWarningTick: state.quotaWarningTick + 1,

@@ -718,6 +718,72 @@ void main() {
     expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
   });
 
+  test(
+    'quota da trasferimento ignorata in transizione e dopo disconnect',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+
+      // Sessione stabile: la callback di un upload quota accende
+      // banner e flag persistito, come prima.
+      notifier.markQuotaExceededFromTransfer();
+      expect(container.read(syncProvider).quotaExceeded, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(prefs.getBool('scripta_quota_exceeded'), isTrue);
+
+      await notifier.disconnectWebDav();
+      expect(container.read(syncProvider).quotaExceeded, isFalse);
+      expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+
+      // Upload della sessione morta che fallisce quota DOPO il
+      // disconnect: niente banner fantasma né flag riacceso.
+      notifier.markQuotaExceededFromTransfer();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(container.read(syncProvider).quotaExceeded, isFalse);
+      expect(
+        container.read(syncProvider).lastSyncMessageReason,
+        isNot(SyncMessageReason.quota),
+      );
+      expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+
+      // Disconnect in volo: transizione attiva ma isAuthenticated
+      // ancora vero. La stessa callback in questa finestra non deve
+      // riaccendere nulla.
+      expect(
+        await notifier.connectWebDav(
+          url: 'https://cloud.example.com',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      storage.clearGate = Completer<void>();
+      final disconnecting = notifier.disconnectWebDav();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(container.read(syncProvider).isAuthenticated, isTrue);
+      notifier.markQuotaExceededFromTransfer();
+      expect(container.read(syncProvider).quotaExceeded, isFalse);
+      storage.clearGate!.complete();
+      await disconnecting;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(container.read(syncProvider).isAuthenticated, isFalse);
+      expect(container.read(syncProvider).quotaExceeded, isFalse);
+      expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+    },
+  );
+
   test('quota persistita azzerata a init disconnesso e con mismatch', () async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('scripta_quota_exceeded', true);
@@ -786,6 +852,17 @@ void main() {
     expect(state.isAuthenticated, isFalse);
     expect(state.quotaExceeded, isFalse);
     expect(state.lastSyncMessageReason, SyncMessageReason.auth);
+    expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
+
+    // Upload della sessione morta che fallisce quota DOPO endSession:
+    // niente banner fantasma né flag persistito riacceso.
+    notifier.markQuotaExceededFromTransfer();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(container.read(syncProvider).quotaExceeded, isFalse);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.auth,
+    );
     expect(prefs.getBool('scripta_quota_exceeded'), isFalse);
   });
 

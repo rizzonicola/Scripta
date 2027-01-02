@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -145,6 +146,54 @@ void main() {
     await svc.pump();
     expect(quota, 1);
     expect((await dao.getAllActive()).single.uploadState, 1);
+  });
+
+  test('quota WebDAV dopo invalidate() (disconnect/switch): niente '
+      'callback, progress o pausa per la nuova sessione', () async {
+    final bytes = pdf();
+    await store.ingestStream(
+      source: Stream.value(bytes),
+      fileName: 'doc.pdf',
+      maxBytes: 10000,
+    );
+    const id = '00000000-0000-4000-8000-000000000014';
+    await dao.insert(row(id, bytes, 1));
+    var quota = 0;
+    final entered = Completer<void>();
+    final gate = Completer<void>();
+    var gated = true;
+    final svc = service(
+      upload: (r, onProgress) async {
+        if (gated) {
+          entered.complete();
+          await gate.future;
+        }
+        throw const WebDavTransferFailure(TransferError.quota, quota: true);
+      },
+      download: (r, onProgress) async {},
+      onQuota: () => quota++,
+    );
+    final f = svc.pump();
+    await entered.future;
+    // Disconnect/switch mentre l'upload è in volo: la sessione muore
+    // prima che il server risponda 507.
+    svc.invalidate();
+    gate.complete();
+    await f;
+    // Il fallimento appartiene alla sessione morta: nessuna callback
+    // (banner/flag persistito restano azzerati), nessun progress
+    // riacceso dopo la pulizia di invalidate(), riga ancora pending.
+    expect(quota, 0);
+    expect(svc.progress.value.containsKey(id), isFalse);
+    expect((await dao.getAllActive()).single.uploadState, 1);
+
+    // La pausa quota della sessione morta non blocca la nuova: il
+    // pump successivo riprova subito e la quota, se ancora esaurita,
+    // segnala allora.
+    gated = false;
+    await svc.pump();
+    expect(quota, 1);
+    expect(svc.progress.value[id]?.error, TransferError.quota);
   });
 
   test('adapter: blob locale corrotto stessa dimensione, nessun PUT', () async {
