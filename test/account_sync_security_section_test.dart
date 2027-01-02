@@ -1334,4 +1334,53 @@ void main() {
     expect(find.text(_switchTitleEn), findsOneWidget);
     expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
   });
+
+  testWidgets('dialog disattivazione: barrier/back poi tap durante '
+      'l\'uscita non chiude la route sotto né conferma', (tester) async {
+    final container = await _pumpSection(tester);
+    await _tapSecuritySwitch(tester);
+    await tester.pump(const Duration(seconds: 5));
+    // Handler di tap catturato prima della chiusura: durante
+    // l'uscita le azioni restano in albero e un'attivazione
+    // (tap/semantica/tastiera) può ancora raggiungerlo anche se la
+    // barrier ha già chiuso il dialog senza passare da popOnce.
+    final confirmTap = tester
+        .widget<TextButton>(
+          find.ancestor(
+            of: find.text(_disableActionEn),
+            matching: find.byType(TextButton),
+          ),
+        )
+        .onPressed!;
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pump();
+    confirmTap();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+    expect(find.text(_disableTitleEn), findsNothing);
+    expect(find.text(_switchTitleEn), findsOneWidget);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+
+    // Stesso percorso via back di sistema, poi tap su Annulla.
+    await _tapSecuritySwitch(tester);
+    expect(find.text(_disableTitleEn), findsOneWidget);
+    final cancelTap = tester
+        .widget<FilledButton>(
+          find.ancestor(
+            of: find.text('Cancel'),
+            matching: find.byType(FilledButton),
+          ),
+        )
+        .onPressed!;
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    cancelTap();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+    expect(find.text(_disableTitleEn), findsNothing);
+    expect(find.text(_switchTitleEn), findsOneWidget);
+    expect(container.read(syncProvider).restrictHttpToLocalNetwork, isTrue);
+  });
 }

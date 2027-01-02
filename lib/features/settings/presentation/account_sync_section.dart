@@ -1063,9 +1063,13 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     // di uscita, mai mentre i ValueListenableBuilder sono ancora in
     // albero. Guardia doppio pop: un secondo tap (conferma o annulla)
     // nella finestra di uscita non deve chiudere la route sotto.
+    // Barrier e back chiudono senza passare da qui (popped resta
+    // falso), quindi non basta il flag: si poppa solo se la route
+    // del dialog è ancora quella corrente.
     var popped = false;
     void popOnce(BuildContext dialogContext, bool value) {
       if (popped) return;
+      if (!(ModalRoute.of(dialogContext)?.isCurrent ?? false)) return;
       popped = true;
       Navigator.of(dialogContext).pop(value);
     }
