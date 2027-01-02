@@ -1,3 +1,5 @@
+import 'dart:io' show InternetAddress;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scripta/core/utils/server_url.dart';
 
@@ -379,6 +381,191 @@ void main() {
       expect(isLocalNetworkServerUrl(''), isFalse);
       expect(isLocalNetworkServerUrl('non un url'), isFalse);
       expect(isLocalNetworkServerUrl('ftp://192.168.1.5'), isFalse);
+    });
+  });
+
+  group('localNetworkResolutionHost (hostname https da risolvere)', () {
+    test('hostname non classificato: normalizzato e da risolvere', () {
+      expect(
+        localNetworkResolutionHost('https://nas.casa:8443/dav'),
+        'nas.casa',
+      );
+      expect(localNetworkResolutionHost('HTTPS://NAS.CASA.'), 'nas.casa');
+      expect(
+        localNetworkResolutionHost('https://notes.example.com'),
+        'notes.example.com',
+      );
+      // Etichetta singola (split-DNS / search domain).
+      expect(localNetworkResolutionHost('https://nas'), 'nas');
+      expect(localNetworkResolutionHost('https://local'), 'local');
+      // Suffissi locali in forma non valida: non classificati, si
+      // risolvono (il DNS deciderà, fail-open nel servizio).
+      expect(localNetworkResolutionHost('https://a..local'), 'a..local');
+      expect(localNetworkResolutionHost('https://-nas.local'), '-nas.local');
+      expect(localNetworkResolutionHost('https://home.arpa'), 'home.arpa');
+      expect(localNetworkResolutionHost('https://ts.net'), 'ts.net');
+    });
+
+    test('forme numeriche ambigue https: da risolvere, mai classificate', () {
+      // Il resolver di sistema potrebbe interpretarle come indirizzi:
+      // solo la risoluzione dice dove puntano davvero.
+      for (final host in [
+        '3232235521', // 192.168.0.1 come intero singolo
+        '0xc0a80001',
+        '192.168.001.1',
+        '192.168.1',
+        '0177.0.0.1',
+      ]) {
+        expect(localNetworkResolutionHost('https://$host'), host, reason: host);
+      }
+    });
+
+    test('già classificato senza DNS: null', () {
+      for (final url in [
+        'https://localhost:8443',
+        'https://LOCALHOST.',
+        'https://127.0.0.1',
+        'https://8.8.8.8',
+        'https://192.168.1.10:8443',
+        'https://100.126.133.103', // CGNAT: VPN, mai gated
+        'https://[::1]',
+        'https://[fd00::1]',
+        'https://[fe80::1]',
+        'https://[2001:db8::1]',
+        'https://[::ffff:192.168.0.1]',
+        'https://nas.local',
+        'https://sub.nas.local:8443',
+        'https://server.home.arpa',
+        'https://macchina.tail1234.ts.net',
+        'https://macchina.ts.net',
+      ]) {
+        expect(localNetworkResolutionHost(url), isNull, reason: url);
+      }
+    });
+
+    test('http e schemi errati: null, http in chiaro non si allarga', () {
+      // http://nas.casa resta rifiutato da cleanServerUrl: la
+      // risoluzione serve solo al gate https, mai ad ammettere http.
+      expect(localNetworkResolutionHost('http://nas.casa:8080'), isNull);
+      expect(localNetworkResolutionHost('http://notes.example.com'), isNull);
+      expect(localNetworkResolutionHost('ftp://nas.casa'), isNull);
+      expect(localNetworkResolutionHost(''), isNull);
+      expect(localNetworkResolutionHost('non un url'), isNull);
+      expect(localNetworkResolutionHost('https://./'), isNull);
+    });
+  });
+
+  group('isLocalNetworkResolvedAddress (indirizzi risolti via DNS)', () {
+    bool resolved(String address) =>
+        isLocalNetworkResolvedAddress(InternetAddress(address).rawAddress);
+
+    test('IPv4 privato/link-local: confini di ogni range', () {
+      for (final address in [
+        '10.0.0.0',
+        '10.255.255.255',
+        '172.16.0.0',
+        '172.31.255.255',
+        '192.168.0.0',
+        '192.168.255.255',
+        '169.254.0.0',
+        '169.254.255.255',
+      ]) {
+        expect(resolved(address), isTrue, reason: address);
+      }
+      for (final address in [
+        '9.255.255.255',
+        '11.0.0.0',
+        '172.15.255.255',
+        '172.32.0.0',
+        '192.167.255.255',
+        '192.169.0.0',
+        '169.253.255.255',
+        '169.255.0.0',
+      ]) {
+        expect(resolved(address), isFalse, reason: address);
+      }
+    });
+
+    test('IPv4 non locale: CGNAT, loopback, pubblico, riservati', () {
+      for (final address in [
+        '100.64.0.0', // CGNAT: rotta VPN, non gated
+        '100.127.255.255',
+        '100.63.255.255',
+        '100.128.0.0',
+        '127.0.0.1', // loopback: tutto 127/8 fuori
+        '127.255.255.254',
+        '0.0.0.0',
+        '8.8.8.8',
+        '192.0.2.1', // documentazione
+        '198.18.0.1', // benchmarking
+        '224.0.0.1', // multicast
+        '240.0.0.1', // riservato
+        '255.255.255.255',
+      ]) {
+        expect(resolved(address), isFalse, reason: address);
+      }
+    });
+
+    test('IPv6 ULA/link-local dentro, resto fuori', () {
+      for (final address in [
+        'fc00::',
+        'fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff',
+        'fd00::1',
+        'fe80::1',
+        'febf:ffff::1',
+      ]) {
+        expect(resolved(address), isTrue, reason: address);
+      }
+      for (final address in [
+        'fbff::1', // appena sotto fc00::/7
+        'fe00::1', // tra ULA e link-local
+        'fe7f::1', // appena sotto fe80::/10
+        'fec0::1', // site-local deprecato
+        'ff02::1', // multicast
+        '::', // non specificato
+        '::1', // loopback
+        '2001:db8::1', // globale/documentazione
+        '2606:4700:4700::1111', // globale
+        '64:ff9b::192.168.0.1', // NAT64: non locale anche se incorpora LAN
+        '::192.168.0.1', // IPv4-compatible deprecato
+      ]) {
+        expect(resolved(address), isFalse, reason: address);
+      }
+    });
+
+    test('IPv4-mapped: ricondotto alla regola IPv4', () {
+      for (final address in [
+        '::ffff:192.168.0.1',
+        '::ffff:10.0.0.1',
+        '::ffff:172.31.255.255',
+        '::ffff:169.254.1.1',
+      ]) {
+        expect(resolved(address), isTrue, reason: address);
+      }
+      for (final address in [
+        '::ffff:8.8.8.8',
+        '::ffff:100.64.0.1', // CGNAT anche da mapped
+        '::ffff:127.0.0.1',
+        '::ffff:172.32.0.1',
+      ]) {
+        expect(resolved(address), isFalse, reason: address);
+      }
+    });
+
+    test('lunghezze errate e byte fuori range: non locale', () {
+      expect(isLocalNetworkResolvedAddress(const []), isFalse);
+      expect(isLocalNetworkResolvedAddress(const [10, 0, 0]), isFalse);
+      expect(isLocalNetworkResolvedAddress(const [10, 0, 0, 1, 0]), isFalse);
+      expect(
+        isLocalNetworkResolvedAddress(List.filled(15, 0)..[0] = 0xfd),
+        isFalse,
+      );
+      expect(
+        isLocalNetworkResolvedAddress(List.filled(17, 0)..[0] = 0xfd),
+        isFalse,
+      );
+      expect(isLocalNetworkResolvedAddress(const [10, 0, 0, 256]), isFalse);
+      expect(isLocalNetworkResolvedAddress(const [10, -1, 0, 1]), isFalse);
     });
   });
 }

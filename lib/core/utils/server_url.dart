@@ -145,6 +145,84 @@ bool isLocalNetworkServerUrl(String url) {
   return _classifyHost(host) == _HostKind.lan;
 }
 
+/// Hostname https da risolvere via DNS per decidere se punta alla rete
+/// locale fisica, o null se la risoluzione non serve.
+///
+/// PERCHÉ esiste: un hostname arbitrario (`nas.casa`, split-DNS) non è
+/// classificabile dalla sola stringa — [isLocalNetworkServerUrl] lo
+/// tratta come pubblico, ma se risolve verso un indirizzo privato la
+/// Local Network Protection di Android 17 gated comunque la
+/// connessione. Solo il gate del permesso risolve: è un controllo UX
+/// (prompt o messaggio esplicito invece del timeout silenzioso), non
+/// un confine di sicurezza, e la connessione vera resta applicata dal
+/// sistema operativo.
+///
+/// Solo https: `http://nas.casa` resta rifiutato da [cleanServerUrl] e
+/// la risoluzione non deve mai allargare http in chiaro a nomi
+/// arbitrari (il DNS potrebbe rispondere diversamente tra controllo e
+/// connessione, con token e note in chiaro verso un host pubblico).
+///
+/// Null anche per host già classificati senza DNS: `localhost`,
+/// letterali IPv4 canonici e IPv6 (locali, pubblici, loopback o CGNAT
+/// che siano), hostname locali validi `.local`/`.home.arpa` (già
+/// [isLocalNetworkServerUrl]) e `.ts.net` (VPN, mai gated). Tutto il
+/// resto va risolto, incluse etichette singole (`nas`) e forme
+/// numeriche ambigue (`3232235521`, `192.168.001.1`) che il resolver
+/// di sistema potrebbe interpretare come indirizzi.
+String? localNetworkResolutionHost(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  final host = _normalizeHost(uri.host);
+  if (host.isEmpty || host == 'localhost') return null;
+  if (host.contains(':')) return null; // Letterale IPv6.
+  if (_parseCanonicalIpv4(host) != null) return null;
+  if (host.endsWith('.ts.net')) return null;
+  if (_isLocalHostname(host)) return null; // .local/.home.arpa validi.
+  return host;
+}
+
+/// True se un indirizzo risolto via DNS ([rawAddress] di
+/// `InternetAddress`, 4 o 16 byte) è della rete locale fisica ai fini
+/// della Local Network Protection: IPv4 10/8, 172.16/12, 192.168/16,
+/// 169.254/16; IPv6 ULA fc00::/7 e link-local fe80::/10; IPv4-mapped
+/// (`::ffff:a.b.c.d`) ricondotto alla regola IPv4.
+///
+/// Divergenze volute da [_classifyHost]: CGNAT 100.64/10 è escluso
+/// (rotta VPN, come in [isLocalNetworkServerUrl]) e il loopback è
+/// escluso per intero (127/8 e ::1: il traffico non lascia la
+/// macchina e non è gated). Pubblici, globali, multicast, unspecified,
+/// riservati e NAT64 (`64:ff9b::/96`) non sono locali. Lunghezze
+/// diverse da 4/16 e byte fuori range non sono locali.
+bool isLocalNetworkResolvedAddress(List<int> rawAddress) {
+  for (final byte in rawAddress) {
+    if (byte < 0 || byte > 255) return false;
+  }
+  if (rawAddress.length == 4) return _isLocalResolvedIpv4(rawAddress);
+  if (rawAddress.length != 16) return false;
+  // IPv4-mapped ::ffff:a.b.c.d: stessa regola dell'IPv4 incorporato.
+  final isMapped =
+      rawAddress.sublist(0, 10).every((byte) => byte == 0) &&
+      rawAddress[10] == 0xff &&
+      rawAddress[11] == 0xff;
+  if (isMapped) return _isLocalResolvedIpv4(rawAddress.sublist(12));
+  final first = rawAddress[0];
+  final second = rawAddress[1];
+  return first == 0xfc || // fc00::/7 ULA (fc00–fdff)
+      first == 0xfd ||
+      (first == 0xfe && second >= 0x80 && second <= 0xbf); // fe80::/10
+}
+
+/// Range IPv4 della rete locale fisica, senza CGNAT (vedi
+/// [isLocalNetworkResolvedAddress]).
+bool _isLocalResolvedIpv4(List<int> octets) {
+  final a = octets[0];
+  final b = octets[1];
+  return a == 10 || // 10/8
+      (a == 172 && b >= 16 && b <= 31) || // 172.16/12
+      (a == 192 && b == 168) || // 192.168/16
+      (a == 169 && b == 254); // 169.254/16 link-local
+}
+
 /// Host minuscolo senza punto finale. Uri.parse minuscolizza già l'host,
 /// ma non toglie il punto finale (`nas.local.` resta tale): qui lo
 /// togliamo una volta sola, così `nas.local..` non diventa valido.

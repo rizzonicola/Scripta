@@ -12,6 +12,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -287,7 +288,7 @@ void main() {
   late FakeLan lan;
   bool webDavFactoryThrows = false;
 
-  ProviderContainer makeContainer() {
+  ProviderContainer makeContainer({LocalNetworkPermissionService? permission}) {
     final service = SyncApiService(api.client);
     final container = ProviderContainer(
       overrides: [
@@ -303,7 +304,7 @@ void main() {
             ref,
             service,
             storage,
-            localNetworkPermission: lan,
+            localNetworkPermission: permission ?? lan,
             webDavHttpClientFactory: () {
               if (webDavFactoryThrows) {
                 throw StateError('factory boom');
@@ -404,6 +405,76 @@ void main() {
     );
     expect(state.lastError, contains('rete locale'));
     expect(state.isAuthenticated, isFalse);
+  });
+
+  test('login https://nas.casa col servizio vero: DNS locale e prompt '
+      'negato, zero rete; hostname pubblico passa', () async {
+    // Servizio vero, canale nativo e resolver finti: l'hostname non
+    // classificato che risolve in LAN deve essere gated come un IP
+    // LAN, quello pubblico non deve vedere prompt.
+    const channel = MethodChannel('io.github.scripta/local_network');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final nativeCalls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      nativeCalls.add(call.method);
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final resolvedHosts = <String>[];
+    final container = makeContainer(
+      permission: LocalNetworkPermissionService(
+        isAndroid: true,
+        resolver: (host) async {
+          resolvedHosts.add(host);
+          return [
+            InternetAddress(host == 'nas.casa' ? '192.168.1.10' : '8.8.8.8'),
+          ];
+        },
+      ),
+    );
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://nas.casa:8443',
+        username: 'mario',
+        password: 'secret',
+      ),
+      isFalse,
+    );
+    expect(api.requests, isEmpty, reason: 'gate negato: zero rete');
+    expect(nativeCalls, ['checkPermission', 'requestPermission']);
+    expect(resolvedHosts, ['nas.casa']);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.localNetworkPermission,
+    );
+    expect(container.read(syncProvider).isAuthenticated, isFalse);
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://notes.example.com',
+        username: 'mario',
+        password: 'secret',
+      ),
+      isTrue,
+    );
+    expect(api.requests, isNotEmpty);
+    // Pubblico: solo controlli (login + trigger automatici successivi),
+    // nessun secondo prompt; ogni gate risolve senza cache.
+    expect(nativeCalls.sublist(0, 3), [
+      'checkPermission',
+      'requestPermission',
+      'checkPermission',
+    ]);
+    expect(
+      nativeCalls.where((call) => call == 'requestPermission'),
+      hasLength(1),
+    );
+    expect(resolvedHosts.sublist(0, 2), ['nas.casa', 'notes.example.com']);
+    expect(resolvedHosts.sublist(2), everyElement('notes.example.com'));
   });
 
   test(
