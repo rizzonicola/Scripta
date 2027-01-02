@@ -138,8 +138,12 @@ String discoverNextcloudWebDavUrl(
   String baseUrl,
   String username, {
   String folder = 'Scripta',
+  bool allowHttpServerName = false,
 }) {
-  final cleaned = _cleanOrThrow(baseUrl);
+  final cleaned = _cleanOrThrow(
+    baseUrl,
+    allowHttpServerName: allowHttpServerName,
+  );
   final user = username.trim();
   if (user.isEmpty ||
       user == '.' ||
@@ -205,9 +209,9 @@ Uri _buildUri(Uri base, List<String> segments, {bool collection = false}) {
   return Uri.parse('${base.scheme}://$host$port/$path${collection ? '/' : ''}');
 }
 
-String _cleanOrThrow(String url) {
+String _cleanOrThrow(String url, {bool allowHttpServerName = false}) {
   try {
-    return cleanServerUrl(url);
+    return cleanServerUrl(url, allowHttpServerName: allowHttpServerName);
   } on ServerUrlException {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
@@ -304,7 +308,11 @@ class WebDavClient {
     http.Client? httpClient,
     this.timeout = kWebDavDefaultTimeout,
     bool normalizeAppPassword = false,
-  }) : _base = Uri.parse(_cleanOrThrow(baseUrl)),
+    bool allowHttpServerName = false,
+  }) : _base = Uri.parse(
+         _cleanOrThrow(baseUrl, allowHttpServerName: allowHttpServerName),
+       ),
+       _allowHttpServerName = allowHttpServerName,
        _username = username.trim(),
        _password = normalizeAppPassword
            ? normalizeWebDavAppPassword(password)
@@ -320,6 +328,12 @@ class WebDavClient {
   }
 
   final Uri _base;
+
+  /// Opt-in http verso nomi di server al momento della costruzione.
+  /// Non è l'autorizzazione di rete: il gate unico del provider
+  /// risolve il nome fail-closed prima di ogni giro; un client
+  /// costruito col blocco attivo rifiuta il nome già qui.
+  final bool _allowHttpServerName;
   final String _username;
   final String _password;
   final http.Client _client;
@@ -342,7 +356,10 @@ class WebDavClient {
   /// contiene lo username). Senza password.
   String get identityKey => '$_base|$_username';
   bool get isHttps => _base.scheme == 'https';
-  bool get isLanHttp => isLanHttpServerUrl(_base.toString());
+  bool get isLanHttp => isLanHttpServerUrl(
+    _base.toString(),
+    allowHttpServerName: _allowHttpServerName,
+  );
 
   void close() {
     if (_ownsClient) _client.close();

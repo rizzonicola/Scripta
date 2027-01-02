@@ -56,6 +56,7 @@ class FakeLan extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
+    bool blockHttpServerNames = true,
   }) async {
     if (!isLocalNetworkServerUrl(url)) {
       return LocalNetworkPermissionResult.notNeeded;

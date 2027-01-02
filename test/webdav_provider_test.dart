@@ -106,6 +106,7 @@ class DenyingLocalNetwork extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
+    bool blockHttpServerNames = true,
   }) async {
     interactiveCalls.add(interactive);
     return deny
@@ -125,6 +126,7 @@ class GatedLocalNetwork extends LocalNetworkPermissionService {
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
     required bool interactive,
+    bool blockHttpServerNames = true,
   }) async {
     if (armed) {
       if (!entered.isCompleted) entered.complete();

@@ -855,6 +855,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
               : l10n.syncErrorUrlScheme,
         SyncMessageReason.internalError => l10n.webdav_error_internal,
         SyncMessageReason.disconnectFailed => l10n.webdavDisconnectFailed,
+        SyncMessageReason.httpNameBlockedBySetting =>
+          l10n.syncErrorHttpNameBlockedBySetting,
+        SyncMessageReason.httpNameNotPrivate =>
+          l10n.syncErrorHttpNameNotPrivate,
       };
       return (text: text, kind: kind);
     }
@@ -1781,6 +1785,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       l10n.webdav_connect_error_localStateInconsistent,
     WebDavConnectError.remoteStateRegressed =>
       l10n.webdav_connect_error_remoteStateRegressed,
+    WebDavConnectError.httpNameBlockedBySetting =>
+      l10n.webdav_connect_error_httpNameBlockedBySetting,
+    WebDavConnectError.httpNameNotPrivate =>
+      l10n.webdav_connect_error_httpNameNotPrivate,
   };
 
   String _webDavErrorText(AppLocalizations l10n, [SyncConfig? config]) {

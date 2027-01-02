@@ -39,7 +39,17 @@ enum _HostKind {
 /// IPv6 ULA fc00::/7 e link-local fe80::/10; hostname `.local`,
 /// `.home.arpa` e MagicDNS Tailscale `.ts.net`). https è ammesso verso
 /// qualsiasi host valido.
-String cleanServerUrl(String baseUrl) {
+///
+/// [allowHttpServerName] è l'opt-in esplicito dell'utente (switch
+/// "Blocca HTTP non cifrato verso nomi di server" disattivato dopo
+/// avvisi rossi): ammette anche un nome di server arbitrario
+/// (`nas.casa`) in http. NON è un'autorizzazione di rete: chi chiama
+/// deve prima verificare via DNS che il nome risolva SOLO a indirizzi
+/// privati/locali (gate unico in `LocalNetworkPermissionService`,
+/// fail-closed). Qui si garantisce solo la forma: mai un IP numerico
+/// pubblico, mai una forma numerica ambigua che un resolver potrebbe
+/// interpretare come indirizzo — quelli restano rifiutati sempre.
+String cleanServerUrl(String baseUrl, {bool allowHttpServerName = false}) {
   final url = baseUrl.trim();
   // Spazi interni, controlli e backslash non hanno un significato
   // univoco tra parser e proxy: rifiutati invece di "interpretati".
@@ -73,7 +83,9 @@ String cleanServerUrl(String baseUrl) {
     if (host.isEmpty) {
       throw const ServerUrlException(ServerUrlProblem.scheme);
     }
-    if (uri.scheme == 'http' && _classifyHost(host) == _HostKind.other) {
+    if (uri.scheme == 'http' &&
+        _classifyHost(host) == _HostKind.other &&
+        !(allowHttpServerName && _isServerName(host))) {
       throw const ServerUrlException(ServerUrlProblem.insecure);
     }
     // Uri.parse ha già risolto i segmenti dot e canonizzato il
@@ -110,10 +122,82 @@ String cleanServerUrl(String baseUrl) {
 /// ancora incompleto o invalido è innocuo. Mai il contrario: ogni URL
 /// http LAN accettato da [cleanServerUrl] restituisce true qui, quindi
 /// l'avviso non può mancare su una connessione davvero ammessa.
-bool isLanHttpServerUrl(String url) {
+bool isLanHttpServerUrl(String url, {bool allowHttpServerName = false}) {
   final uri = Uri.tryParse(url.trim());
   if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return false;
-  return _classifyHost(_normalizeHost(uri.host)) == _HostKind.lan;
+  final host = _normalizeHost(uri.host);
+  if (_classifyHost(host) == _HostKind.lan) return true;
+  // Nome di server ammesso dall'opt-in: stesso avviso non cifrato,
+  // anche se risolvesse a loopback (dalla stringa non si sa, e le
+  // credenziali partono comunque in chiaro verso quel nome).
+  return allowHttpServerName &&
+      _classifyHost(host) == _HostKind.other &&
+      _isServerName(host);
+}
+
+/// Hostname http da risolvere via DNS prima di qualsiasi richiesta,
+/// o null se la risoluzione non serve: è il perimetro dell'opt-in
+/// [cleanServerUrl] `allowHttpServerName`. Null per https, loopback,
+/// rete locale già classificata dalla stringa (IP privati, `.local`,
+/// `.home.arpa`, `.ts.net`) e per le forme che restano rifiutate
+/// sempre (IP pubblico, numeriche ambigue): quelle non devono mai
+/// arrivare alla risoluzione, che non può riabilitarle.
+String? httpServerNameHost(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return null;
+  final host = _normalizeHost(uri.host);
+  if (host.isEmpty || _classifyHost(host) != _HostKind.other) return null;
+  return _isServerName(host) ? host : null;
+}
+
+/// True se [host] (già normalizzato) è un nome di server risolvibile
+/// via DNS e non una forma numerica: etichette di lettere, cifre,
+/// trattini interni e underscore (comune nei nomi LAN, `nas_casa`),
+/// almeno una lettera in tutto il nome. Esclude IP canonici e forme
+/// ambigue (`3232235521`, `192.168.001.1`, `192.168.1`, `0x7f000001`:
+/// etichette tutte numeriche/esadecimali senza lettera vera, o ultima
+/// etichetta tutta cifre come nelle forme corte) che un resolver di
+/// sistema potrebbe interpretare come indirizzi con regole diverse
+/// dalle nostre.
+bool _isServerName(String host) {
+  if (host.isEmpty || host.length > 253 || host.contains(':')) return false;
+  var hasLetter = false;
+  final labels = host.split('.');
+  for (final label in labels) {
+    if (label.isEmpty || label.length > 63) return false;
+    if (label.startsWith('-') || label.endsWith('-')) return false;
+    for (final unit in label.codeUnits) {
+      final isLetter = unit >= 0x61 && unit <= 0x7a; // a-z (minuscolo)
+      final isDigit = unit >= 0x30 && unit <= 0x39;
+      if (isLetter) hasLetter = true;
+      if (!isLetter && !isDigit && unit != 0x2d && unit != 0x5f) {
+        return false; // solo LDH + underscore
+      }
+    }
+  }
+  if (!hasLetter) return false;
+  // Forma esadecimale singola (`0x7f000001`): alcuni resolver la
+  // leggono come indirizzo, nonostante contenga lettere.
+  if (labels.length == 1 &&
+      host.startsWith('0x') &&
+      host.length > 2 &&
+      host
+          .substring(2)
+          .codeUnits
+          .every(
+            (unit) =>
+                (unit >= 0x30 && unit <= 0x39) ||
+                (unit >= 0x61 && unit <= 0x66),
+          )) {
+    return false;
+  }
+  // Ultima etichetta tutta cifre (`nas.123`, `192.168.1`): forma che
+  // alcuni resolver trattano come indirizzo numerico, mai un nome.
+  final last = labels.last;
+  if (last.codeUnits.every((unit) => unit >= 0x30 && unit <= 0x39)) {
+    return false;
+  }
+  return true;
 }
 
 /// True se [url] punta a un indirizzo della rete locale fisica, con
@@ -157,10 +241,9 @@ bool isLocalNetworkServerUrl(String url) {
 /// un confine di sicurezza, e la connessione vera resta applicata dal
 /// sistema operativo.
 ///
-/// Solo https: `http://nas.casa` resta rifiutato da [cleanServerUrl] e
-/// la risoluzione non deve mai allargare http in chiaro a nomi
-/// arbitrari (il DNS potrebbe rispondere diversamente tra controllo e
-/// connessione, con token e note in chiaro verso un host pubblico).
+/// Solo https: per http verso un nome vale [httpServerNameHost], con
+/// regole opposte (fail-closed, opt-in esplicito) perché lì la
+/// risoluzione è un confine di sicurezza, non solo un gate UX.
 ///
 /// Null anche per host già classificati senza DNS: `localhost`,
 /// letterali IPv4 canonici e IPv6 (locali, pubblici, loopback o CGNAT
@@ -210,6 +293,38 @@ bool isLocalNetworkResolvedAddress(List<int> rawAddress) {
   return first == 0xfc || // fc00::/7 ULA (fc00–fdff)
       first == 0xfd ||
       (first == 0xfe && second >= 0x80 && second <= 0xbf); // fe80::/10
+}
+
+/// True se un indirizzo risolto via DNS è privato/locale ai fini
+/// dell'opt-in http verso nomi di server: come
+/// [isLocalNetworkResolvedAddress] più CGNAT 100.64/10 (rotta VPN,
+/// già ammessa in http per IP numerico) e loopback (127/8, ::1: il
+/// traffico non lascia la macchina). Pubblici, multicast, riservati,
+/// unspecified, documentazione e NAT64 restano fuori: un nome che
+/// risolve anche a uno solo di questi viene rifiutato per intero.
+bool isPrivateResolvedAddress(List<int> rawAddress) {
+  for (final byte in rawAddress) {
+    if (byte < 0 || byte > 255) return false;
+  }
+  if (rawAddress.length == 4) return _isPrivateResolvedIpv4(rawAddress);
+  if (rawAddress.length != 16) return false;
+  final isMapped =
+      rawAddress.sublist(0, 10).every((byte) => byte == 0) &&
+      rawAddress[10] == 0xff &&
+      rawAddress[11] == 0xff;
+  if (isMapped) return _isPrivateResolvedIpv4(rawAddress.sublist(12));
+  final isLoopback =
+      rawAddress.sublist(0, 15).every((byte) => byte == 0) &&
+      rawAddress[15] == 1;
+  return isLoopback || isLocalNetworkResolvedAddress(rawAddress);
+}
+
+bool _isPrivateResolvedIpv4(List<int> octets) {
+  final a = octets[0];
+  final b = octets[1];
+  return a == 127 || // 127/8 loopback
+      (a == 100 && b >= 64 && b <= 127) || // 100.64/10 CGNAT
+      _isLocalResolvedIpv4(octets);
 }
 
 /// Range IPv4 della rete locale fisica, senza CGNAT (vedi

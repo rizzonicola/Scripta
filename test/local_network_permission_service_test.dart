@@ -269,11 +269,15 @@ void main() {
       },
     );
 
-    test('http://nas.casa: fuori scope, canale e resolver intatti', () async {
+    test('http://nas.casa col blocco attivo (default): rifiuto '
+        'tipizzato, canale e resolver intatti', () async {
       mockPermission(check: false, request: false);
       final result = await service(resolver: resolving(['192.168.1.10']))
           .ensureForUrl('http://nas.casa:8080', interactive: true);
-      expect(result, LocalNetworkPermissionResult.notNeeded);
+      expect(
+        result,
+        LocalNetworkPermissionResult.httpNameBlockedBySetting,
+      );
       expect(calls, isEmpty);
       expect(resolvedHosts, isEmpty);
     });

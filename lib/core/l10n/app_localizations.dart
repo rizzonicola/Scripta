@@ -822,6 +822,30 @@ abstract class AppLocalizations {
   /// **'Connect anyway'**
   String get lanHttpConfirmAction;
 
+  /// No description provided for @syncErrorHttpNameBlockedBySetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
+  String get syncErrorHttpNameBlockedBySetting;
+
+  /// No description provided for @syncErrorHttpNameNotPrivate.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.'**
+  String get syncErrorHttpNameNotPrivate;
+
+  /// No description provided for @webdav_connect_error_httpNameBlockedBySetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
+  String get webdav_connect_error_httpNameBlockedBySetting;
+
+  /// No description provided for @webdav_connect_error_httpNameNotPrivate.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.'**
+  String get webdav_connect_error_httpNameNotPrivate;
+
   /// No description provided for @disconnect.
   ///
   /// In en, this message translates to:

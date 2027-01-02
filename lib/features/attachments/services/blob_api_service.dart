@@ -161,9 +161,10 @@ class BlobDownload {
 /// §4). Nessuno stato: ogni metodo riceve `baseUrl` e `token`. Il client HTTP
 /// è iniettabile (test con `MockClient`).
 class BlobApiService {
-  BlobApiService([http.Client? client])
+  BlobApiService([http.Client? client, bool Function()? allowHttpServerName])
     : _ownsClient = client == null,
       _client = client ?? http.Client(),
+      _allowHttpServerName = allowHttpServerName ?? (() => false),
       _downloadMaxBytes = blobAbsoluteMaxBytes,
       _downloadTotalTimeout = const Duration(hours: 2),
       _downloadIdleTimeout = idleTimeout,
@@ -177,10 +178,18 @@ class BlobApiService {
     required this._downloadTotalTimeout,
     this._downloadIdleTimeout = idleTimeout,
     this._errorBodyTimeout = _smallTimeout,
+    bool Function()? allowHttpServerName,
   }) : _ownsClient = client == null,
+       _allowHttpServerName = allowHttpServerName ?? (() => false),
        _client = client ?? http.Client();
 
   final http.Client _client;
+
+  /// Opt-in http verso nomi di server (vedi SyncApiService): letto a
+  /// ogni richiesta, default blocco attivo. L'autorizzazione resta
+  /// il gate unico del provider, che risolve il nome fail-closed
+  /// prima di ogni trasferimento.
+  final bool Function() _allowHttpServerName;
   final bool _ownsClient;
   bool _closed = false;
 
@@ -210,9 +219,12 @@ class BlobApiService {
 
   // ---- utilità ----------------------------------------------------------
 
-  static String _cleanUrl(String baseUrl) {
+  String _cleanUrl(String baseUrl) {
     try {
-      return cleanServerUrl(baseUrl);
+      return cleanServerUrl(
+        baseUrl,
+        allowHttpServerName: _allowHttpServerName(),
+      );
     } on ServerUrlException catch (e) {
       throw BlobApiException(
         e.problem == ServerUrlProblem.insecure

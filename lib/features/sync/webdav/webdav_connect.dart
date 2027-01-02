@@ -193,8 +193,10 @@ WebDavClient makeWebDavClient({
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
+  bool allowHttpServerName = false,
 }) => WebDavClient(
   baseUrl: url,
+  allowHttpServerName: allowHttpServerName,
   username: username,
   password: password,
   httpClient: httpClientFactory?.call(),
@@ -208,8 +210,9 @@ List<String> webDavUrlCandidates(
   String url,
   String username, {
   String folder = 'Scripta',
+  bool allowHttpServerName = false,
 }) {
-  final cleaned = _clean(url);
+  final cleaned = _clean(url, allowHttpServerName: allowHttpServerName);
   final segments = Uri.parse(cleaned).pathSegments
       .where((s) => s.isNotEmpty)
       .toList();
@@ -217,13 +220,25 @@ List<String> webDavUrlCandidates(
       _containsSequence(segments, const ['remote.php', 'dav', 'files']) ||
       _containsSequence(segments, const ['remote.php', 'webdav']);
   if (isDavPath) {
-    return [discoverNextcloudWebDavUrl(cleaned, username, folder: folder)];
+    return [
+      discoverNextcloudWebDavUrl(
+        cleaned,
+        username,
+        folder: folder,
+        allowHttpServerName: allowHttpServerName,
+      ),
+    ];
   }
   if (!isValidWebDavFolderName(folder)) {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
   final candidates = <String>[
-    discoverNextcloudWebDavUrl(cleaned, username, folder: folder),
+    discoverNextcloudWebDavUrl(
+      cleaned,
+      username,
+      folder: folder,
+      allowHttpServerName: allowHttpServerName,
+    ),
     // URL già terminante con la cartella dedicata: non annidarla
     // (…/Scripta/Scripta) come candidato generico.
     if (_lastSegment(cleaned) != folder) _appendSegment(cleaned, folder),
@@ -243,9 +258,9 @@ bool _containsSequence(List<String> haystack, List<String> needle) {
   return false;
 }
 
-String _clean(String url) {
+String _clean(String url, {bool allowHttpServerName = false}) {
   try {
-    return cleanServerUrl(url);
+    return cleanServerUrl(url, allowHttpServerName: allowHttpServerName);
   } on ServerUrlException {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
@@ -303,9 +318,15 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
   required String password,
   String folder = 'Scripta',
   WebDavHttpClientFactory? httpClientFactory,
+  bool allowHttpServerName = false,
 }) async {
-  final candidates = webDavUrlCandidates(url, username, folder: folder);
-  final exact = _clean(url);
+  final candidates = webDavUrlCandidates(
+    url,
+    username,
+    folder: folder,
+    allowHttpServerName: allowHttpServerName,
+  );
+  final exact = _clean(url, allowHttpServerName: allowHttpServerName);
   final successes = <WebDavResolvedTarget>[];
   WebDavException? exactError;
   WebDavException? lastError;
@@ -314,6 +335,7 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
       successes.add(
         await _probeCandidate(
           candidate,
+          allowHttpServerName: allowHttpServerName,
           username: username,
           password: password,
           httpClientFactory: httpClientFactory,
@@ -387,9 +409,11 @@ Future<WebDavResolvedTarget> _probeCandidate(
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
+  bool allowHttpServerName = false,
 }) async {
   final client = makeWebDavClient(
     url: candidate,
+    allowHttpServerName: allowHttpServerName,
     username: username,
     password: password,
     httpClientFactory: httpClientFactory,
@@ -407,6 +431,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
       if (parent == null) rethrow;
       final parentClient = makeWebDavClient(
         url: parent,
+        allowHttpServerName: allowHttpServerName,
         username: username,
         password: password,
         httpClientFactory: httpClientFactory,
@@ -434,6 +459,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
     } else {
       final parentClient = makeWebDavClient(
         url: _parentUrl(candidate)!,
+        allowHttpServerName: allowHttpServerName,
         username: username,
         password: password,
         httpClientFactory: httpClientFactory,

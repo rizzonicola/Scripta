@@ -42,6 +42,14 @@ enum SyncMessageReason {
   /// Rimozione credenziali WebDAV fallita in disconnessione: la
   /// connessione (se attiva) resta tale, l'utente deve riprovare.
   disconnectFailed,
+
+  /// Http verso un nome di server con il blocco attivo: sync fermata
+  /// senza rete, sessione conservata. La UI nomina lo switch.
+  httpNameBlockedBySetting,
+
+  /// Http verso un nome che non risolve solo a indirizzi
+  /// privati/locali: rifiutato sempre, anche col blocco spento.
+  httpNameNotPrivate,
 }
 
 /// Trasporto di sync attivo: uno solo alla volta. `backend` è il server
@@ -87,6 +95,13 @@ class SyncConfig {
   final bool isOnline;
   final bool isSyncing;
   final bool syncOrdering;
+
+  /// Blocco http in chiaro verso nomi di server (`nas.casa`), default
+  /// attivo. Spento solo dopo avvisi rossi e conferma esplicita; http
+  /// verso indirizzi pubblici resta vietato in ogni caso. Preferenza
+  /// del dispositivo: azionabile anche da disconnessi, sopravvive a
+  /// disconnect/riavvio.
+  final bool blockHttpServerNames;
   final bool quotaExceeded;
 
   /// Falso quando il trasporto non dichiara una quota (WebDAV senza
@@ -133,6 +148,7 @@ class SyncConfig {
     this.isOnline = false,
     this.isSyncing = false,
     this.syncOrdering = true,
+    this.blockHttpServerNames = true,
     this.quotaExceeded = false,
     this.quotaKnown = true,
     this.storageUsageBytes = 0,
@@ -173,6 +189,7 @@ class SyncConfig {
     bool? isOnline,
     bool? isSyncing,
     bool? syncOrdering,
+    bool? blockHttpServerNames,
     bool? quotaExceeded,
     bool? quotaKnown,
     int? storageUsageBytes,
@@ -209,6 +226,7 @@ class SyncConfig {
       isOnline: isOnline ?? this.isOnline,
       isSyncing: isSyncing ?? this.isSyncing,
       syncOrdering: syncOrdering ?? this.syncOrdering,
+      blockHttpServerNames: blockHttpServerNames ?? this.blockHttpServerNames,
       quotaExceeded: quotaExceeded ?? this.quotaExceeded,
       quotaKnown: quotaKnown ?? this.quotaKnown,
       storageUsageBytes: storageUsageBytes ?? this.storageUsageBytes,
@@ -261,6 +279,7 @@ class SyncConfig {
         other.isOnline == isOnline &&
         other.isSyncing == isSyncing &&
         other.syncOrdering == syncOrdering &&
+        other.blockHttpServerNames == blockHttpServerNames &&
         other.quotaExceeded == quotaExceeded &&
         other.quotaKnown == quotaKnown &&
         other.storageUsageBytes == storageUsageBytes &&
@@ -295,6 +314,7 @@ class SyncConfig {
     isOnline,
     isSyncing,
     syncOrdering,
+    blockHttpServerNames,
     quotaExceeded,
     quotaKnown,
     storageUsageBytes,

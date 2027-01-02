@@ -63,6 +63,12 @@ class AppConstants {
   static const String prefLastOnline = 'scripta_last_online';
   static const String prefTokenExpiresAt = 'scripta_token_expires_at_ms';
   static const String prefSyncOrdering = 'scripta_sync_ordering';
+
+  /// Blocco http in chiaro verso nomi di server (default attivo).
+  /// Preferenza del dispositivo, non della sessione: sopravvive a
+  /// disconnect e vale per entrambi i trasporti.
+  static const String prefBlockHttpServerNames =
+      'scripta_block_http_server_names';
   // Ultimo blob di posizionamento confermato dal server (JSON canonico) e
   // versione su cui costruire il prossimo push. Servono a riconoscere le
   // modifiche locali e a evitare di sovrascrivere un reset fatto altrove.

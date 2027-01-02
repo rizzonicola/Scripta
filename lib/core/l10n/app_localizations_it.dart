@@ -400,6 +400,22 @@ class AppLocalizationsIt extends AppLocalizations {
   String get lanHttpConfirmAction => 'Connetti comunque';
 
   @override
+  String get syncErrorHttpNameBlockedBySetting =>
+      'Connessione bloccata: http:// verso un nome di server è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server». Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
+
+  @override
+  String get syncErrorHttpNameNotPrivate =>
+      'Connessione bloccata: questo nome di server non risolve esclusivamente a indirizzi privati/locali, quindi http:// non è ammesso. Usa https:// oppure controlla il nome e la rete.';
+
+  @override
+  String get webdav_connect_error_httpNameBlockedBySetting =>
+      'Connessione bloccata: http:// verso un nome di server è vietato dall\'impostazione «Blocca HTTP non cifrato verso nomi di server». Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nelle impostazioni di sincronizzazione.';
+
+  @override
+  String get webdav_connect_error_httpNameNotPrivate =>
+      'Connessione bloccata: questo nome di server non risolve esclusivamente a indirizzi privati/locali, quindi http:// non è ammesso. Usa https:// oppure controlla il nome e la rete.';
+
+  @override
   String get disconnect => 'Disconnetti';
 
   @override

@@ -129,24 +129,35 @@ class SyncApiService {
   bool _isClosed = false;
   final AppLocalizations Function() _localizations;
 
+  /// Opt-in http verso nomi di server, letto a ogni richiesta dallo
+  /// stato corrente (default: blocco attivo). Non è l'autorizzazione
+  /// di rete: la risoluzione fail-closed avviene nel gate unico del
+  /// provider prima di ogni giro; qui si evita solo che la
+  /// validazione sincrona rifiuti un nome già ammesso dal gate.
+  final bool Function() _allowHttpServerName;
+
   SyncApiService([
     http.Client? client,
     SyncTimeouts timeouts = const SyncTimeouts(),
-  ]) : this._(client, timeouts, null);
+    bool Function()? allowHttpServerName,
+  ]) : this._(client, timeouts, null, allowHttpServerName);
 
   SyncApiService.withLocalizations({
     http.Client? client,
     SyncTimeouts timeouts = const SyncTimeouts(),
     required AppLocalizations Function() localizations,
-  }) : this._(client, timeouts, localizations);
+    bool Function()? allowHttpServerName,
+  }) : this._(client, timeouts, localizations, allowHttpServerName);
 
   SyncApiService._(
     http.Client? client,
     SyncTimeouts timeouts,
     AppLocalizations Function()? localizations,
+    bool Function()? allowHttpServerName,
   ) : _ownsClient = client == null,
       _client = client ?? http.Client(),
       _timeouts = timeouts,
+      _allowHttpServerName = allowHttpServerName ?? (() => false),
       _localizations =
           localizations ?? (() => lookupAppLocalizations(const Locale('it')));
 
@@ -183,6 +194,9 @@ class SyncApiService {
   String get connectionErrorHintMessage => _l10n.syncErrorConnectionHint;
   String get localNetworkPermissionMessage =>
       _l10n.syncErrorLocalNetworkPermission;
+  String get httpNameBlockedBySettingMessage =>
+      _l10n.syncErrorHttpNameBlockedBySetting;
+  String get httpNameNotPrivateMessage => _l10n.syncErrorHttpNameNotPrivate;
 
   /// Messaggio localizzato per un URL rifiutato da [cleanServerUrl].
   String invalidServerUrlMessage(ServerUrlProblem problem) => switch (problem) {
@@ -323,7 +337,10 @@ class SyncApiService {
 
   String _cleanUrl(String baseUrl) {
     try {
-      return cleanServerUrl(baseUrl);
+      return cleanServerUrl(
+        baseUrl,
+        allowHttpServerName: _allowHttpServerName(),
+      );
     } on ServerUrlException catch (e) {
       throw SyncApiException(
         invalidServerUrlMessage(e.problem),

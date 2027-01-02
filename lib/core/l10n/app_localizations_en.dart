@@ -398,6 +398,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get lanHttpConfirmAction => 'Connect anyway';
 
   @override
+  String get syncErrorHttpNameBlockedBySetting =>
+      'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+
+  @override
+  String get syncErrorHttpNameNotPrivate =>
+      'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.';
+
+  @override
+  String get webdav_connect_error_httpNameBlockedBySetting =>
+      'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+
+  @override
+  String get webdav_connect_error_httpNameNotPrivate =>
+      'Connection blocked: this server name does not resolve exclusively to private/local addresses, so http:// is not allowed. Use https:// or check the name and your network.';
+
+  @override
   String get disconnect => 'Disconnect';
 
   @override
