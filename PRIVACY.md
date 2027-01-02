@@ -34,6 +34,13 @@ the operator of your server or cloud. The privacy practices of that server
 or cloud are the responsibility of whoever operates it; if you self-host,
 that is you.
 
+Unencrypted `http://` sync to server names and public addresses is
+blocked by default for both transports. It becomes possible only if you
+explicitly turn off that protection in Settings, after warnings; in that
+case credentials, notes and attachments travel in clear text over the
+network path to the address you entered and can be read or changed by
+anyone on that path. Prefer `https://`.
+
 Authentication tokens are kept in the platform's secure storage where
 available. The WebDAV app password is likewise kept in the platform's
 secure storage where available and is never written to disk in plain text;

@@ -416,11 +416,11 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpOnDesc =>
-      'Attiva: http:// verso nomi di server e indirizzi pubblici è bloccato, sia per il server Scripta sia per WebDAV. Restano ammessi solo https://, loopback e indirizzi numerici privati locali o VPN (e nomi locali come nas.local, nas.home.arpa e nas.ts.net); http:// locale non cifrato mostra comunque avvisi.';
+      'Attiva: http:// verso nomi di server e indirizzi pubblici è bloccato per ogni indirizzo, presente e futuro, sia per il server Scripta sia per WebDAV, finché non la disattivi. Restano ammessi solo https://, loopback e indirizzi numerici privati locali o VPN (e nomi locali come nas.local, nas.home.arpa e nas.ts.net); http:// locale non cifrato mostra comunque avvisi.';
 
   @override
   String get blockUnencryptedHttpOffDesc =>
-      'Disattiva: http:// è ammesso anche verso nomi di server e indirizzi pubblici su internet, sia per il server Scripta sia per WebDAV. Credenziali, note e allegati possono viaggiare in chiaro. Riattivala se non accetti pienamente questo rischio.';
+      'Disattiva: http:// è ammesso anche verso nomi di server e indirizzi pubblici su internet, per ogni indirizzo, presente e futuro, sia per il server Scripta sia per WebDAV, finché non la riattivi. Credenziali, note e allegati possono viaggiare in chiaro. Riattivala se non accetti pienamente questo rischio.';
 
   @override
   String get blockUnencryptedHttpOffWarningTitle =>
@@ -500,7 +500,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get httpBlockedBySettingHintMessage =>
-      'L\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, quindi questo indirizzo verrà rifiutato. Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto, solo se accetti che credenziali e note viaggino in chiaro su internet.';
+      'L\'impostazione «Blocca HTTP non cifrato verso nomi di server e indirizzi pubblici» è attiva, quindi questo indirizzo verrà rifiutato. Usa https:// o un indirizzo privato locale numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto, solo se accetti che credenziali, note e allegati viaggino in chiaro su internet.';
 
   @override
   String get httpAmbiguousFormTitle =>

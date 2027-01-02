@@ -34,7 +34,6 @@ void main() {
         expect(fingerprint.hash, legacy.hash);
         expect(fingerprint.hash, noteContentHash(content));
         expect(fingerprint.bytes, legacy.size);
-        expect(fingerprint.isValid, isTrue);
       }
     });
   });

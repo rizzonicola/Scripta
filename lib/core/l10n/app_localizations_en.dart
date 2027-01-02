@@ -406,7 +406,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get publicHttpWarningMessage =>
-      'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your password, access token, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible.';
+      'This address is a server name or public address reached over http://, not a local-network address: it may be on the public internet. Your password, access token, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible.';
 
   @override
   String get blockUnencryptedHttpTitle =>
@@ -414,11 +414,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpOnDesc =>
-      'On: http:// to server names and public addresses is blocked for the Scripta server and WebDAV alike. Only https://, loopback and numeric private local or VPN addresses (and local names such as nas.local, nas.home.arpa and nas.ts.net) stay allowed; unencrypted local http:// still shows warnings.';
+      'On: http:// to server names and public addresses is blocked for every address, present and future, for the Scripta server and WebDAV alike, until you turn this off. Only https://, loopback and numeric private local or VPN addresses (and local names such as nas.local, nas.home.arpa and nas.ts.net) stay allowed; unencrypted local http:// still shows warnings.';
 
   @override
   String get blockUnencryptedHttpOffDesc =>
-      'Off: http:// is also allowed to server names and public addresses on the public internet, for the Scripta server and WebDAV alike. Credentials, notes and attachments can travel in clear text. Turn this back on unless you fully accept that risk.';
+      'Off: http:// is also allowed to server names and public addresses on the public internet, for every address, present and future, for the Scripta server and WebDAV alike, until you turn this back on. Credentials, notes and attachments can travel in clear text. Turn this back on unless you fully accept that risk.';
 
   @override
   String get blockUnencryptedHttpOffWarningTitle =>
@@ -498,7 +498,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get httpBlockedBySettingHintMessage =>
-      'The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials and notes travelling in clear text over the internet.';
+      'The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials, notes and attachments travelling in clear text over the internet.';
 
   @override
   String get httpAmbiguousFormTitle => 'This address form is always rejected';
@@ -613,7 +613,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdavPublicHttpWarningMessage =>
-      'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your app password, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible, and use a dedicated app password you can revoke.';
+      'This address is a server name or public address reached over http://, not a local-network address: it may be on the public internet. Your app password, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible, and use a dedicated app password you can revoke.';
 
   @override
   String get webdavCredentialConfirmTitle => 'Send credentials to this host?';

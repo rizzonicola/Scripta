@@ -54,9 +54,6 @@ class NoteContentFingerprint {
   /// Lunghezza del contenuto in byte UTF-8 (>= 0).
   final int bytes;
 
-  /// True se la coppia è ben formata secondo [isValidNoteFingerprint].
-  bool get isValid => isValidNoteFingerprint(hash, bytes);
-
   @override
   bool operator ==(Object other) =>
       other is NoteContentFingerprint &&

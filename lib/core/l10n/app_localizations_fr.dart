@@ -417,11 +417,11 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get blockUnencryptedHttpOnDesc =>
-      'Activé : http:// vers les noms de serveur et les adresses publiques est bloqué, pour le serveur Scripta comme pour WebDAV. Seuls https://, le loopback et les adresses numériques privées locales ou VPN (et les noms locaux comme nas.local, nas.home.arpa et nas.ts.net) restent autorisés ; http:// local non chiffré affiche toujours des avertissements.';
+      'Activé : http:// vers les noms de serveur et les adresses publiques est bloqué pour chaque adresse, présente et future, pour le serveur Scripta comme pour WebDAV, jusqu\'à désactivation. Seuls https://, le loopback et les adresses numériques privées locales ou VPN (et les noms locaux comme nas.local, nas.home.arpa et nas.ts.net) restent autorisés ; http:// local non chiffré affiche toujours des avertissements.';
 
   @override
   String get blockUnencryptedHttpOffDesc =>
-      'Désactivé : http:// est aussi autorisé vers les noms de serveur et les adresses publiques sur Internet, pour le serveur Scripta comme pour WebDAV. Les identifiants, les notes et les pièces jointes peuvent circuler en clair. Réactivez-le si vous n\'acceptez pas pleinement ce risque.';
+      'Désactivé : http:// est aussi autorisé vers les noms de serveur et les adresses publiques sur Internet, pour chaque adresse, présente et future, pour le serveur Scripta comme pour WebDAV, jusqu\'à réactivation. Les identifiants, les notes et les pièces jointes peuvent circuler en clair. Réactivez-le si vous n\'acceptez pas pleinement ce risque.';
 
   @override
   String get blockUnencryptedHttpOffWarningTitle =>
@@ -501,7 +501,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get httpBlockedBySettingHintMessage =>
-      'Le réglage « Bloquer HTTP non chiffré vers les noms de serveur et les adresses publiques » est activé, cette adresse sera donc refusée. Utilisez https:// ou une adresse privée locale numérique, ou désactivez ce réglage dans la section Sécurité ci-dessous, uniquement si vous acceptez que les identifiants et les notes circulent en clair sur Internet.';
+      'Le réglage « Bloquer HTTP non chiffré vers les noms de serveur et les adresses publiques » est activé, cette adresse sera donc refusée. Utilisez https:// ou une adresse privée locale numérique, ou désactivez ce réglage dans la section Sécurité ci-dessous, uniquement si vous acceptez que les identifiants, les notes et les pièces jointes circulent en clair sur Internet.';
 
   @override
   String get httpAmbiguousFormTitle =>

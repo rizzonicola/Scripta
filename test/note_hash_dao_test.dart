@@ -31,6 +31,13 @@ NoteRow _note(
   contentBytes: contentBytes,
 );
 
+/// Impronta salvata letta dalle colonne (NoteRow non espone più un
+/// getter: in produzione la legge solo NoteMetaRow).
+NoteContentFingerprint? _storedFingerprint(NoteRow row) =>
+    isValidNoteFingerprint(row.contentHash, row.contentBytes)
+    ? NoteContentFingerprint(hash: row.contentHash!, bytes: row.contentBytes!)
+    : null;
+
 void main() {
   group('NoteRow impronta', () {
     test('toMap non include mai le colonne impronta', () {
@@ -52,7 +59,7 @@ void main() {
         contentHash: fp.hash,
         contentBytes: fp.bytes,
       );
-      expect(row.fingerprint, fp);
+      expect(_storedFingerprint(row), fp);
 
       // Contenuto cambiato senza impronta esplicita: niente valore ben
       // formato ma stantio del vecchio contenuto.
@@ -60,12 +67,12 @@ void main() {
       expect(changed.content, 'nuovo contenuto');
       expect(changed.contentHash, isNull);
       expect(changed.contentBytes, isNull);
-      expect(changed.fingerprint, isNull);
+      expect(_storedFingerprint(changed), isNull);
 
       // Contenuto invariato (metadati soli, o stesso valore esplicito):
       // l'impronta attuale si conserva.
-      expect(row.copyWith(title: 'altro').fingerprint, fp);
-      expect(row.copyWith(content: 'vecchio').fingerprint, fp);
+      expect(_storedFingerprint(row.copyWith(title: 'altro')), fp);
+      expect(_storedFingerprint(row.copyWith(content: 'vecchio')), fp);
 
       // Impronta esplicita con contenuto cambiato: vince quella passata.
       final fpNew = computeNoteContentFingerprint('nuovo contenuto');
@@ -74,7 +81,7 @@ void main() {
         contentHash: fpNew.hash,
         contentBytes: fpNew.bytes,
       );
-      expect(explicit.fingerprint, fpNew);
+      expect(_storedFingerprint(explicit), fpNew);
 
       // Solo metà impronta esplicita: l'altra metà non sopravvive dal
       // vecchio contenuto, quindi fingerprint resta null.
@@ -84,18 +91,18 @@ void main() {
       );
       expect(halfHash.contentHash, fpNew.hash);
       expect(halfHash.contentBytes, isNull);
-      expect(halfHash.fingerprint, isNull);
+      expect(_storedFingerprint(halfHash), isNull);
       final halfBytes = row.copyWith(
         content: 'nuovo contenuto',
         contentBytes: fpNew.bytes,
       );
       expect(halfBytes.contentHash, isNull);
       expect(halfBytes.contentBytes, fpNew.bytes);
-      expect(halfBytes.fingerprint, isNull);
+      expect(_storedFingerprint(halfBytes), isNull);
 
       // Null esplicito azzera anche a contenuto invariato.
       final cleared = row.copyWith(contentHash: null, contentBytes: null);
-      expect(cleared.fingerprint, isNull);
+      expect(_storedFingerprint(cleared), isNull);
     });
 
     test(
@@ -109,12 +116,12 @@ void main() {
         });
         expect(withHash.contentHash, 'a' * 64);
         expect(withHash.contentBytes, 1);
-        expect(withHash.fingerprint, isNotNull);
+        expect(_storedFingerprint(withHash), isNotNull);
 
         final missing = NoteRow.fromMap(base);
         expect(missing.contentHash, isNull);
         expect(missing.contentBytes, isNull);
-        expect(missing.fingerprint, isNull);
+        expect(_storedFingerprint(missing), isNull);
 
         final malformed = NoteRow.fromMap({
           ...base,
@@ -123,10 +130,10 @@ void main() {
         });
         expect(malformed.contentHash, isNull);
         expect(malformed.contentBytes, isNull);
-        expect(malformed.fingerprint, isNull);
+        expect(_storedFingerprint(malformed), isNull);
 
         final invalid = _note('a', contentHash: 'XYZ', contentBytes: -1);
-        expect(invalid.fingerprint, isNull);
+        expect(_storedFingerprint(invalid), isNull);
       },
     );
   });
@@ -171,7 +178,7 @@ void main() {
       final row = await dao.getById(id);
       expect(row, isNotNull, reason: id);
       expect(
-        row!.fingerprint,
+        _storedFingerprint(row!),
         computeNoteContentFingerprint(content),
         reason: id,
       );
@@ -193,11 +200,11 @@ void main() {
 
     test('upsert di soli metadati lascia la stessa impronta', () async {
       await dao.upsert(_note('a', content: 'testo'));
-      final before = (await dao.getById('a'))!.fingerprint;
+      final before = _storedFingerprint((await dao.getById('a'))!);
       await dao.upsert(
         _note('a', title: 'nuovo', content: 'testo', updatedAt: 2000),
       );
-      expect((await dao.getById('a'))!.fingerprint, before);
+      expect(_storedFingerprint((await dao.getById('a'))!), before);
     });
 
     test('upsertBatch e upsertCleanBatch ricalcolano ogni riga', () async {
@@ -256,16 +263,16 @@ void main() {
           _note('a', content: 'in cartella', folderId: 'f1'),
           _note('b', content: 'fuori'),
         ]);
-        final fpA = (await dao.getById('a'))!.fingerprint;
-        final fpB = (await dao.getById('b'))!.fingerprint;
+        final fpA = _storedFingerprint((await dao.getById('a'))!);
+        final fpB = _storedFingerprint((await dao.getById('b'))!);
 
         await dao.markSynced([
           _note('a', content: 'in cartella', folderId: 'f1'),
           _note('b', content: 'fuori'),
         ]);
         expect(await dao.dirtyIds(), isEmpty);
-        expect((await dao.getById('a'))!.fingerprint, fpA);
-        expect((await dao.getById('b'))!.fingerprint, fpB);
+        expect(_storedFingerprint((await dao.getById('a'))!), fpA);
+        expect(_storedFingerprint((await dao.getById('b'))!), fpB);
 
         final db = await AppDatabase.instance.db;
         await db.transaction(
@@ -273,7 +280,7 @@ void main() {
         );
         final deleted = await dao.getById('a');
         expect(deleted!.deletedAt, 5000);
-        expect(deleted.fingerprint, fpA);
+        expect(_storedFingerprint(deleted), fpA);
         expect(await dao.dirtyIds(), {'a'});
       },
     );
@@ -295,10 +302,6 @@ void main() {
         final gone = meta.singleWhere((m) => m.id == 'gone');
         expect(gone.isDeleted, isTrue);
         expect(gone.dirty, isTrue);
-
-        final subset = await dao.getMetaByIds(['gone', 'inesistente']);
-        expect(subset.map((m) => m.id), ['gone']);
-        expect(await dao.getMetaByIds(const []), isEmpty);
       },
     );
 
@@ -322,9 +325,9 @@ void main() {
         ..._note('legacy', content: 'vecchio').toMap(),
         'dirty': 0,
       });
-      final meta = (await dao.getMetaByIds(['legacy'])).single;
+      final meta = (await dao.getAllMetaIncludingDeleted()).single;
       expect(meta.fingerprint, isNull);
-      expect((await dao.getById('legacy'))!.fingerprint, isNull);
+      expect(_storedFingerprint((await dao.getById('legacy'))!), isNull);
 
       final chunk = await dao.noteHashCheckChunk();
       expect(chunk.rows.single.storedFingerprint, isNull);

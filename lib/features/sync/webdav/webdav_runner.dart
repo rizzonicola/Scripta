@@ -90,7 +90,6 @@ class WebDavRoundResult {
     required this.quotaAvailableBytes,
     required this.quotaExceeded,
     required this.orphanFilesReported,
-    required this.maxRemoteTimestampSeen,
   });
 
   final int uploaded;
@@ -112,13 +111,6 @@ class WebDavRoundResult {
   /// successo parziale, note e manifest sono comunque andati avanti.
   final bool quotaExceeded;
   final int orphanFilesReported;
-  final int maxRemoteTimestampSeen;
-
-  bool get hasWarnings =>
-      warnings.isNotEmpty ||
-      pendingAttachmentIds.isNotEmpty ||
-      blockedNoteIds.isNotEmpty ||
-      blockedAttachmentIds.isNotEmpty;
 }
 
 /// Giro cancellazione di massa bloccato in attesa di conferma: il
@@ -484,7 +476,6 @@ class WebDavSyncRunner {
             quotaAvailableBytes: state.capabilities?.quotaAvailableBytes,
             quotaExceeded: false,
             orphanFilesReported: 0,
-            maxRemoteTimestampSeen: state.manifestGeneratedAt ?? 0,
           );
         }
         prefetchedFiles = files;
@@ -1440,7 +1431,6 @@ class WebDavSyncRunner {
       quotaAvailableBytes: capabilities.quotaAvailableBytes,
       quotaExceeded: quotaExceeded,
       orphanFilesReported: currentPlan.orphanFilesToReport.length,
-      maxRemoteTimestampSeen: currentPlan.maxRemoteTimestampSeen,
     );
   }
 

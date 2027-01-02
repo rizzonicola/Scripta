@@ -52,6 +52,13 @@ class _FakeNotesDao implements NotesDao {
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }
 
+/// Impronta salvata letta dalle colonne (NoteRow non espone più un
+/// getter: in produzione la legge solo NoteMetaRow).
+NoteContentFingerprint? _storedFingerprint(NoteRow row) =>
+    isValidNoteFingerprint(row.contentHash, row.contentBytes)
+    ? NoteContentFingerprint(hash: row.contentHash!, bytes: row.contentBytes!)
+    : null;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   group('NoteHashVerifier', () {
@@ -121,7 +128,7 @@ void main() {
     Future<void> expectRepaired(String id) async {
       final row = await dao.getById(id);
       expect(
-        row!.fingerprint,
+        _storedFingerprint(row!),
         computeNoteContentFingerprint('contenuto $id'),
         reason: id,
       );
@@ -305,7 +312,7 @@ void main() {
       expect(result.checked, 0);
       expect(await meta.getMetaValue(noteHashCheckpointKey), isNull);
       final row = await dao.getById('a');
-      expect(row!.fingerprint, isNull);
+      expect(_storedFingerprint(row!), isNull);
     });
 
     test('pausa arrivata durante gli await iniziali: nessuna nota', () async {
@@ -318,7 +325,7 @@ void main() {
       expect(result.checked, 0);
       expect(await meta.getMetaValue(noteHashCheckpointKey), isNull);
       final row = await dao.getById('a');
-      expect(row!.fingerprint, isNull);
+      expect(_storedFingerprint(row!), isNull);
     });
 
     test('pausa a metà blocco: checkpoint su quanto già fatto', () async {

@@ -837,7 +837,7 @@ abstract class AppLocalizations {
   /// No description provided for @publicHttpWarningMessage.
   ///
   /// In en, this message translates to:
-  /// **'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your password, access token, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible.'**
+  /// **'This address is a server name or public address reached over http://, not a local-network address: it may be on the public internet. Your password, access token, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible.'**
   String get publicHttpWarningMessage;
 
   /// No description provided for @blockUnencryptedHttpTitle.
@@ -849,13 +849,13 @@ abstract class AppLocalizations {
   /// No description provided for @blockUnencryptedHttpOnDesc.
   ///
   /// In en, this message translates to:
-  /// **'On: http:// to server names and public addresses is blocked for the Scripta server and WebDAV alike. Only https://, loopback and numeric private local or VPN addresses (and local names such as nas.local, nas.home.arpa and nas.ts.net) stay allowed; unencrypted local http:// still shows warnings.'**
+  /// **'On: http:// to server names and public addresses is blocked for every address, present and future, for the Scripta server and WebDAV alike, until you turn this off. Only https://, loopback and numeric private local or VPN addresses (and local names such as nas.local, nas.home.arpa and nas.ts.net) stay allowed; unencrypted local http:// still shows warnings.'**
   String get blockUnencryptedHttpOnDesc;
 
   /// No description provided for @blockUnencryptedHttpOffDesc.
   ///
   /// In en, this message translates to:
-  /// **'Off: http:// is also allowed to server names and public addresses on the public internet, for the Scripta server and WebDAV alike. Credentials, notes and attachments can travel in clear text. Turn this back on unless you fully accept that risk.'**
+  /// **'Off: http:// is also allowed to server names and public addresses on the public internet, for every address, present and future, for the Scripta server and WebDAV alike, until you turn this back on. Credentials, notes and attachments can travel in clear text. Turn this back on unless you fully accept that risk.'**
   String get blockUnencryptedHttpOffDesc;
 
   /// No description provided for @blockUnencryptedHttpOffWarningTitle.
@@ -975,7 +975,7 @@ abstract class AppLocalizations {
   /// No description provided for @httpBlockedBySettingHintMessage.
   ///
   /// In en, this message translates to:
-  /// **'The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials and notes travelling in clear text over the internet.'**
+  /// **'The “Block unencrypted HTTP to server names and public addresses” setting is on, so this address will be refused. Use https:// or a numeric private local address, or turn that setting off in the Security section below — only if you accept credentials, notes and attachments travelling in clear text over the internet.'**
   String get httpBlockedBySettingHintMessage;
 
   /// No description provided for @httpAmbiguousFormTitle.
@@ -1173,7 +1173,7 @@ abstract class AppLocalizations {
   /// No description provided for @webdavPublicHttpWarningMessage.
   ///
   /// In en, this message translates to:
-  /// **'This address is a server name or public address reached over http://, outside your local network allowlist: it may be on the public internet. Your app password, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible, and use a dedicated app password you can revoke.'**
+  /// **'This address is a server name or public address reached over http://, not a local-network address: it may be on the public internet. Your app password, notes and attachments travel in clear text and can be read, copied or changed by anyone on the path, with no guarantee of the server identity. Use https:// whenever possible, and use a dedicated app password you can revoke.'**
   String get webdavPublicHttpWarningMessage;
 
   /// No description provided for @webdavCredentialConfirmTitle.

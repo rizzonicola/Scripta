@@ -191,12 +191,6 @@ class FakeNotesDao implements NotesDao {
       _rows.values.map(_metaOf).toList();
 
   @override
-  Future<List<NoteMetaRow>> getMetaByIds(Iterable<String> ids) async => [
-    for (final id in ids)
-      if (_rows[id] != null) _metaOf(_rows[id]!),
-  ];
-
-  @override
   Future<Map<String, String>> getContentsByIds(Iterable<String> ids) async => {
     for (final id in ids)
       if (_rows[id] != null) id: _rows[id]!.content,

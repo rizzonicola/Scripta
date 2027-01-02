@@ -48,11 +48,6 @@ class NoteRow {
 
   /// Impronta persistita, solo se ben formata; altrimenti null, che per
   /// contratto significa "in dubbio: ricalcola, non saltare la nota".
-  NoteContentFingerprint? get fingerprint =>
-      isValidNoteFingerprint(contentHash, contentBytes)
-      ? NoteContentFingerprint(hash: contentHash!, bytes: contentBytes!)
-      : null;
-
   factory NoteRow.fromMap(Map<String, Object?> m) => NoteRow(
     id: m['id'] as String,
     title: m['title'] as String,
@@ -895,24 +890,6 @@ class NotesDao {
     final db = await _db;
     final rows = await db.rawQuery('SELECT $_metaColumns FROM notes');
     return rows.map(NoteMetaRow.fromMap).toList();
-  }
-
-  /// Come [getAllMetaIncludingDeleted], per un insieme di id (a blocchi).
-  /// Gli id inesistenti sono semplicemente assenti dal risultato.
-  Future<List<NoteMetaRow>> getMetaByIds(Iterable<String> ids) async {
-    final list = ids.toList();
-    if (list.isEmpty) return const [];
-    final db = await _db;
-    final result = <NoteMetaRow>[];
-    for (final chunk in chunked(list)) {
-      final rows = await db.rawQuery(
-        'SELECT $_metaColumns FROM notes '
-        'WHERE id IN (${sqlPlaceholders(chunk.length)})',
-        chunk,
-      );
-      result.addAll(rows.map(NoteMetaRow.fromMap));
-    }
-    return result;
   }
 
   /// Contenuti per un insieme di id (a blocchi): id -> contenuto.
