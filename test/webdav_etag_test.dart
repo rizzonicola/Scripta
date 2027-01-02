@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scripta/features/sync/webdav/webdav_client.dart'
+    show WebDavEntry;
 import 'package:scripta/features/sync/webdav/webdav_etag.dart';
 import 'package:scripta/features/sync/webdav/webdav_merge.dart'
     show WebDavRemoteFileFingerprint;
@@ -51,6 +53,10 @@ void main() {
         r'"a\"b"',
         '"abc',
         'abc"',
+        // Singola virgoletta: inizia e finisce con `"` senza
+        // essere una coppia; strongETagOrNull non deve lanciare
+        // RangeError sulla substring (1, 0).
+        '"',
         'W/',
         'W/ "con spazio"',
         '"abc" extra',
@@ -71,6 +77,40 @@ void main() {
       expect(sameETag('abc', 'abd'), isFalse);
       expect(sameETag('"a b"', '"ab"'), isFalse);
       expect(sameETag('""', null), isFalse);
+    });
+
+    test('singola virgoletta: nessun crash via hasStrong*', () {
+      expect(normalizeETag(' " '), '"');
+      expect(strongETagOrNull('"'), isNull);
+      expect(
+        const WebDavEntry(
+          segments: ['n.md'],
+          isCollection: false,
+          etag: '"',
+        ).hasStrongETag,
+        isFalse,
+      );
+      expect(const WebDavRemoteFileState(etag: '"').hasStrongEtag, isFalse);
+    });
+
+    test('opaco non-ASCII: fingerprint sì, precondizione no', () {
+      // getetag Unicode e forma virgolettata coincidono come
+      // fingerprint, ma l'opaco non va in If-Match: la codifica
+      // header di quei caratteri non è certa.
+      expect(normalizeETag('café'), '"café"');
+      expect(sameETag('café', '"café"'), isTrue);
+      expect(sameETag('café', 'cafe'), isFalse);
+      expect(strongETagOrNull('café'), isNull);
+      expect(strongETagOrNull('"café"'), isNull);
+      expect(const WebDavRemoteFileState(etag: 'café').hasStrongEtag, isFalse);
+      // NBSP è contenuto opaco, non whitespace da trim: ai bordi
+      // non collassa su `abc`, dentro non diventa forte.
+      expect(normalizeETag('\u00A0abc\u00A0'), '"\u00A0abc\u00A0"');
+      expect(sameETag('\u00A0abc', 'abc'), isFalse);
+      expect(strongETagOrNull('\u00A0abc\u00A0'), isNull);
+      expect(strongETagOrNull('a\u00A0b'), isNull);
+      // Il whitespace ASCII esterno resta rimosso.
+      expect(normalizeETag('\r\n abc \t'), '"abc"');
     });
 
     test('strongETagOrNull: nudo virgolettato, tetto lunghezza', () {
