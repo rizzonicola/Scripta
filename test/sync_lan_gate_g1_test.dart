@@ -17,6 +17,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
 import 'package:scripta/core/database/sync_meta_dao.dart';
 import 'package:scripta/core/services/local_network_permission_service.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
@@ -24,12 +25,16 @@ import 'package:scripta/core/services/secure_storage_service.dart';
 import 'package:scripta/core/utils/server_url.dart';
 import 'package:scripta/features/attachments/providers/attachment_services_provider.dart';
 import 'package:scripta/features/attachments/services/attachment_store.dart';
+import 'package:scripta/features/attachments/services/attachment_transfer_service.dart'
+    show TransferError;
 import 'package:scripta/features/settings/providers/settings_provider.dart';
 import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/models/sync_models.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
 import 'package:scripta/features/sync/providers/sync_settings_gateway.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_errors.dart'
+    show WebDavErrorKind;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_webdav_server.dart';
@@ -42,6 +47,10 @@ class FakeLan extends LocalNetworkPermissionService {
   final List<bool> interactiveCalls = [];
   final List<String> urls = [];
 
+  /// Gate locale bloccato finché il test non lo rilascia (race
+  /// switch-durante-gate).
+  Completer<void>? gateBlock;
+
   @override
   Future<LocalNetworkPermissionResult> ensureForUrl(
     String url, {
@@ -52,6 +61,7 @@ class FakeLan extends LocalNetworkPermissionService {
     }
     interactiveCalls.add(interactive);
     urls.add(url);
+    await gateBlock?.future;
     return denied
         ? LocalNetworkPermissionResult.denied
         : LocalNetworkPermissionResult.granted;
@@ -97,6 +107,14 @@ class CountingApi {
   int loginStatus = 200;
   int syncCalls = 0;
   int settingsPuts = 0;
+  int settingsPutStatus = 200;
+  int healthCalls = 0;
+  int healthStatus = 200;
+  Completer<void>? blockHealth;
+  int blockPutCall = -1;
+  Completer<void>? putGate;
+  final List<String> settingsPutBodies = [];
+  final List<String?> settingsPutAuth = [];
 
   /// Prima sync bloccata finché il test non la rilascia, poi 500.
   Completer<void>? blockFirstSync;
@@ -109,7 +127,9 @@ class CountingApi {
     requests.add('${request.method} $path');
     switch (path) {
       case '/healthz':
-        return http.Response('{}', 200, headers: json200);
+        healthCalls++;
+        await blockHealth?.future;
+        return http.Response('{}', healthStatus, headers: json200);
       case '/api/v1/auth/login':
         if (loginStatus != 200) {
           return http.Response(
@@ -118,13 +138,16 @@ class CountingApi {
             headers: json200,
           );
         }
+        final username =
+            (json.decode(request.body) as Map<String, dynamic>)['username']
+                as String;
         return http.Response(
           json.encode({
-            'token': 'token',
+            'token': 'token-$username',
             'refresh_token': 'refresh',
             'expires_at': 4102444800,
-            'user_id': 'u1',
-            'username': 'mario',
+            'user_id': 'uid-$username',
+            'username': username,
           }),
           200,
           headers: json200,
@@ -154,6 +177,19 @@ class CountingApi {
       case '/api/v1/user/settings':
         if (request.method == 'PUT') {
           settingsPuts++;
+          settingsPutBodies.add(request.body);
+          settingsPutAuth.add(request.headers['authorization']);
+          if (settingsPuts == blockPutCall) {
+            putGate = Completer<void>();
+            await putGate!.future;
+          }
+          if (settingsPutStatus != 200) {
+            return http.Response(
+              json.encode({'error': 'boom'}),
+              settingsPutStatus,
+              headers: json200,
+            );
+          }
           return http.Response(request.body, 200, headers: json200);
         }
         return http.Response(
@@ -188,6 +224,7 @@ void main() {
   late MemoryStorage storage;
   late CountingApi api;
   late FakeLan lan;
+  bool webDavFactoryThrows = false;
 
   ProviderContainer makeContainer() {
     final service = SyncApiService(api.client);
@@ -206,7 +243,12 @@ void main() {
             service,
             storage,
             localNetworkPermission: lan,
-            webDavHttpClientFactory: () => server.client,
+            webDavHttpClientFactory: () {
+              if (webDavFactoryThrows) {
+                throw StateError('factory boom');
+              }
+              return server.client;
+            },
             retryWait: (_) async {},
           ),
         ),
@@ -216,13 +258,18 @@ void main() {
     return container;
   }
 
-  Future<(ProviderContainer, SyncNotifier)> seedBackend(String url) async {
+  Future<(ProviderContainer, SyncNotifier)> seedBackend(
+    String url, {
+    String username = 'mario',
+    String userId = 'u1',
+    String token = 'token',
+  }) async {
     storage.session = StoredSession(
-      token: 'token',
+      token: token,
       refreshToken: 'refresh',
       serverUrl: url,
-      username: 'mario',
-      userId: 'u1',
+      username: username,
+      userId: userId,
     );
     final container = makeContainer();
     final notifier = container.read(syncProvider.notifier);
@@ -264,6 +311,7 @@ void main() {
     storage = MemoryStorage();
     api = CountingApi();
     lan = FakeLan();
+    webDavFactoryThrows = false;
   });
 
   tearDown(() async {
@@ -603,5 +651,424 @@ void main() {
     // Il manuale ritenta davvero (tentativo effettivo dopo gate).
     expect(await notifier.triggerSync(), isTrue);
     expect(server.requests, isNotEmpty);
+  });
+
+  test('settings: payload accodato prima dello switch diretto non parte '
+      'sulla nuova identità', () async {
+    final (container, notifier) = await seedBackend(
+      'https://sync.example.com',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    final settings = container.read(settingsProvider.notifier);
+    api.blockPutCall = 1;
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => api.settingsPuts == 1 && api.putGate != null);
+
+    // Modifica accodata mentre la PUT di A è in volo, poi switch
+    // diretto A -> B senza logout.
+    await settings.setThemeMode(ThemeMode.light);
+    settings.flushRemotePush();
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    api.putGate!.complete();
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(api.settingsPuts, 1, reason: 'nessuna seconda PUT come B');
+    expect(api.settingsPutAuth, ['Bearer token-A']);
+    expect(container.read(syncProvider).username, 'B');
+  });
+
+  test('settings: modifica dopo lo switch, durante la vecchia PUT, '
+      'viene inviata alla nuova identità', () async {
+    final (container, notifier) = await seedBackend(
+      'https://sync.example.com',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    final settings = container.read(settingsProvider.notifier);
+    api.blockPutCall = 1;
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => api.settingsPuts == 1 && api.putGate != null);
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    // Modifica nata DOPO lo switch, con la PUT di A ancora in volo:
+    // non deve essere persa dal discard né dal drain vecchio.
+    await settings.setThemeMode(ThemeMode.system);
+    settings.flushRemotePush();
+    api.putGate!.complete();
+
+    await waitUntil(() async => api.settingsPuts == 2);
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(api.settingsPutAuth, ['Bearer token-A', 'Bearer token-B']);
+    expect(api.settingsPutBodies.last, contains('"theme":"system"'));
+  });
+
+  test(
+    'settings deferred: login diretto su altra identità lo scarta',
+    () async {
+      final (container, notifier) = await seedBackend(
+        'http://192.168.1.10:8080',
+        username: 'A',
+        userId: 'uid-A',
+        token: 'token-A',
+      );
+      final settings = container.read(settingsProvider.notifier);
+      await settings.setThemeMode(ThemeMode.dark);
+      settings.flushRemotePush();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(settings.hasPendingRemotePush, isTrue);
+      expect(api.settingsPuts, 0);
+
+      lan.denied = false;
+      expect(
+        await notifier.login(
+          serverUrl: 'https://sync.example.com',
+          username: 'B',
+          password: 'secret',
+          confirmAccountSwitch: (_) async => true,
+        ),
+        isTrue,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(api.settingsPuts, 0, reason: 'deferred di A mai inviato a B');
+      expect(settings.hasPendingRemotePush, isFalse);
+    },
+  );
+
+  test('settings deferred: connect WebDAV diretto lo scarta anche se '
+      'il primo giro fallisce', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    final settings = container.read(settingsProvider.notifier);
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(settings.hasPendingRemotePush, isTrue);
+
+    lan.denied = false;
+    server.seedCollection(['remote.php', 'dav', 'files', 'user', 'Scripta']);
+    // Il primo giro WebDAV fallisce sul PUT del manifest: nessun
+    // flush naturale che mascheri un deferred sopravvissuto.
+    server.intercept = (request) =>
+        request.method == 'PUT' ? http.Response('', 500) : null;
+    expect(
+      await notifier.connectWebDav(
+        url: 'https://cloud.example.com/remote.php/dav/files/user',
+        username: 'user',
+        password: 'app-password',
+        confirmPreview: (_) async => true,
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    expect(container.read(syncProvider).isWebDav, isTrue);
+    expect(settings.hasPendingRemotePush, isFalse);
+    expect(api.settingsPuts, 0);
+  });
+
+  test('auth-blocked: costruzione client fallita nel check manuale '
+      'non azzera il blocco', () async {
+    lan.denied = false;
+    final (container, notifier) = await seedWebDav(
+      'http://192.168.1.10/remote.php/dav/files/user/Scripta',
+    );
+    server.intercept = (_) => http.Response('', 401);
+    expect(await notifier.triggerSync(), isFalse);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.auth,
+    );
+    server.intercept = null;
+    server.requests.clear();
+
+    webDavFactoryThrows = true;
+    expect(await notifier.checkConnection(manual: true), isFalse);
+    webDavFactoryThrows = false;
+    server.requests.clear();
+
+    // Blocco intatto: l'automatico non parte, il manuale sì.
+    expect(await notifier.checkConnection(manual: false), isFalse);
+    expect(server.requests, isEmpty);
+    expect(await notifier.checkConnection(manual: true), isTrue);
+    expect(server.requests, isNotEmpty);
+  });
+
+  test('checkConnection: switch durante il gate, niente health né '
+      'esito stale sulla nuova sessione', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    lan.denied = false;
+    lan.gateBlock = Completer<void>();
+    api.healthCalls = 0;
+    final check = notifier.checkConnection(manual: true);
+    await waitUntil(() async => lan.interactiveCalls.length == 1);
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    lan.gateBlock!.complete();
+    lan.gateBlock = null;
+
+    expect(await check, isFalse);
+    expect(api.healthCalls, 0, reason: 'niente health sul vecchio server');
+    final state = container.read(syncProvider);
+    expect(state.username, 'B');
+    expect(state.isOnline, isTrue);
+  });
+
+  test('checkConnection: switch durante health fallita, niente retry '
+      'sul vecchio server', () async {
+    final (container, notifier) = await seedBackend(
+      'https://sync.example.com',
+      username: 'A',
+      userId: 'uid-A',
+      token: 'token-A',
+    );
+    api.healthCalls = 0;
+    api.healthStatus = 500;
+    api.blockHealth = Completer<void>();
+    final check = notifier.checkConnection(manual: true);
+    await waitUntil(() async => api.healthCalls == 1);
+
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'B',
+        password: 'secret',
+        confirmAccountSwitch: (_) async => true,
+      ),
+      isTrue,
+    );
+    api.blockHealth!.complete();
+    api.blockHealth = null;
+
+    // Completa subito: un retry aspetterebbe _retryDelay (1,5 s).
+    expect(await check.timeout(const Duration(milliseconds: 500)), isFalse);
+    expect(api.healthCalls, 1);
+    final state = container.read(syncProvider);
+    expect(state.username, 'B');
+    expect(state.isOnline, isTrue, reason: 'esito stale non scritto su B');
+  });
+
+  test('checkConnection: dispose durante health, niente retry', () async {
+    final (container, notifier) = await seedBackend('https://sync.example.com');
+    api.healthCalls = 0;
+    api.healthStatus = 500;
+    api.blockHealth = Completer<void>();
+    final check = notifier.checkConnection(manual: true);
+    await waitUntil(() async => api.healthCalls == 1);
+
+    container.dispose();
+    api.blockHealth!.complete();
+    api.blockHealth = null;
+
+    expect(await check.timeout(const Duration(milliseconds: 500)), isFalse);
+    expect(api.healthCalls, 1);
+  });
+
+  test('settings: timer retry cancellato da deferred e da sent', () async {
+    final (container, _) = await seedBackend('http://192.168.1.10:8080');
+    final settings = container.read(settingsProvider.notifier);
+    lan.denied = false;
+    api.settingsPutStatus = 500;
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => settings.hasRemotePushRetryTimer);
+
+    // Flush successivo fermato dal gate: deferred, timer cancellato.
+    lan.denied = true;
+    settings.flushRemotePush();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(settings.hasPendingRemotePush, isTrue);
+    expect(settings.hasRemotePushRetryTimer, isFalse);
+
+    // Nuovo retryLater, poi invio riuscito: timer cancellato da sent.
+    lan.denied = false;
+    settings.flushRemotePush();
+    await waitUntil(() async => settings.hasRemotePushRetryTimer);
+    api.settingsPutStatus = 200;
+    settings.flushRemotePush();
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(settings.hasRemotePushRetryTimer, isFalse);
+  });
+
+  test('settings: flush naturali durante PUT non duplicano; modifica '
+      'reale durante PUT viene inviata', () async {
+    final (container, _) = await seedBackend('https://sync.example.com');
+    final settings = container.read(settingsProvider.notifier);
+    api.blockPutCall = 1;
+    await settings.setThemeMode(ThemeMode.dark);
+    settings.flushRemotePush();
+    await waitUntil(() async => api.settingsPuts == 1 && api.putGate != null);
+
+    // Resume + sync manuale durante la PUT: stessa modifica.
+    settings.flushRemotePush();
+    settings.flushRemotePush();
+    api.putGate!.complete();
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(api.settingsPuts, 1, reason: 'niente PUT duplicata');
+
+    api.blockPutCall = 2;
+    await settings.setThemeMode(ThemeMode.light);
+    settings.flushRemotePush();
+    await waitUntil(() async => api.settingsPuts == 2 && api.putGate != null);
+    await settings.setThemeMode(ThemeMode.system);
+    settings.flushRemotePush();
+    api.putGate!.complete();
+    await waitUntil(() async => api.settingsPuts == 3);
+    await waitUntil(() async => !settings.hasPendingRemotePush);
+    expect(api.settingsPutBodies.last, contains('"theme":"system"'));
+  });
+
+  test('URL salvato invalido backend: sync/check/reset senza prompt, '
+      'motivo invalidUrl', () async {
+    final (container, notifier) = await seedBackend(
+      'http://192.168.1.10:8080?x=1',
+    );
+    lan.denied = false;
+    api.healthCalls = 0;
+
+    expect(await notifier.triggerSync(), isFalse);
+    expect(lan.interactiveCalls, isEmpty);
+    expect(api.requests, isEmpty);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.invalidUrl,
+    );
+
+    expect(await notifier.checkConnection(manual: true), isFalse);
+    expect(lan.interactiveCalls, isEmpty);
+    expect(api.healthCalls, 0);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.invalidUrl,
+    );
+
+    expect(await notifier.resetOrdering(), isFalse);
+    expect(lan.interactiveCalls, isEmpty);
+    expect(api.requests, isEmpty);
+    expect(
+      container.read(syncProvider).lastSyncMessageReason,
+      SyncMessageReason.invalidUrl,
+    );
+  });
+
+  test('URL salvato invalido WebDAV: check/sync senza prompt, '
+      'motivo invalidUrl', () async {
+    lan.denied = false;
+    final (container, notifier) = await seedWebDav(
+      'https://cloud.example.com/remote.php/dav/files/user/Scripta',
+    );
+    // Bundle corrotto dopo l'avvio (legacy/manomissione storage).
+    storage.webdav = const StoredWebDavCredentials(
+      url: 'http://192.168.1.10/remote.php/dav/files/user/Scripta?x=1',
+      username: 'user',
+      appPassword: 'app-password',
+      folder: 'Scripta',
+    );
+
+    expect(await notifier.checkConnection(manual: true), isFalse);
+    expect(lan.interactiveCalls, isEmpty);
+    expect(server.requests, isEmpty);
+    var state = container.read(syncProvider);
+    expect(state.lastSyncMessageReason, SyncMessageReason.invalidUrl);
+    expect(state.webdavErrorKind, WebDavErrorKind.invalidConfig);
+
+    expect(await notifier.triggerSync(), isFalse);
+    expect(lan.interactiveCalls, isEmpty);
+    expect(server.requests, isEmpty);
+    state = container.read(syncProvider);
+    expect(state.lastSyncMessageReason, SyncMessageReason.invalidUrl);
+  });
+
+  test('automatico accodato dietro giro fallito: una transizione '
+      'successiva non lo serve', () async {
+    final (container, notifier) = await seedBackend('https://sync.example.com');
+    api.blockFirstSync = Completer<void>();
+    final first = notifier.triggerSync(manual: false);
+    await waitUntil(() async => api.syncCalls == 1);
+    expect(await notifier.triggerSync(manual: false), isFalse);
+
+    api.blockFirstSync!.complete();
+    expect(await first, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(api.syncCalls, 1);
+
+    // Transizione che si chiude col drain (login fallito, sessione
+    // precedente intatta): l'automatico stale non deve partire.
+    api.loginStatus = 401;
+    expect(
+      await notifier.login(
+        serverUrl: 'https://sync.example.com',
+        username: 'mario',
+        password: 'wrong',
+      ),
+      isFalse,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(api.syncCalls, 1, reason: 'automatico stale non servito');
+    expect(container.read(syncProvider).isAuthenticated, isTrue);
+  });
+
+  test('allegati espliciti con caps ignote: prompt LAN consentito', () async {
+    final (container, _) = await seedBackend('http://192.168.1.10:8080');
+    await AttachmentsDao().insert(
+      AttachmentRow(
+        id: 'd',
+        name: 'd.pdf',
+        folderId: null,
+        kind: 'pdf',
+        mime: 'application/pdf',
+        sizeBytes: 10,
+        sha256: 'a' * 64,
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        uploadState: 0,
+      ),
+    );
+    final service = container.read(attachmentTransferServiceProvider);
+    await service.enqueueDownload('d', userInitiated: true);
+    expect(lan.interactiveCalls, [true], reason: 'prompt esplicito');
+    expect(api.requests, isEmpty, reason: 'gate negato: zero rete');
+    expect(service.progress.value['d']?.error, TransferError.network);
   });
 }

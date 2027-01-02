@@ -199,12 +199,15 @@ void main() {
   AttachmentTransferService build({
     AttachmentAutoDownload policy = AttachmentAutoDownload.never,
     Future<bool> Function(bool interactive)? localNetworkGate,
+    bool Function()? canTransfer,
+    bool Function()? transferBlockedOnlyByUnknownCaps,
   }) => AttachmentTransferService(
     dao: dao,
     store: store,
     api: api,
     authorized: <T>(request) => request('https://notes.example.com', 'tok'),
-    canTransfer: () => true,
+    canTransfer: canTransfer ?? () => true,
+    transferBlockedOnlyByUnknownCaps: transferBlockedOnlyByUnknownCaps,
     autoDownloadPolicy: () => policy,
     onUploaded: () => uploaded++,
     onQuotaExceeded: () => quota++,
@@ -717,5 +720,65 @@ void main() {
 
     expect(gateCalls, [false, true]);
     expect(api.downloadCalls, 0);
+  });
+
+  test('caps ignote: esplicito chiede il gate, automatico e '
+      'transizione/auth-blocked no', () async {
+    final gateCalls = <bool>[];
+    var gateAllowed = false;
+    svc.dispose();
+    svc = build(
+      canTransfer: () => false,
+      transferBlockedOnlyByUnknownCaps: () => true,
+      localNetworkGate: (interactive) async {
+        gateCalls.add(interactive);
+        return gateAllowed;
+      },
+    );
+    final bytes = _pdf(300);
+    await addLocal('a', bytes);
+    await dao.applyRemoteLWWBatch([_row('d', _pdf(200), uploadState: 0)]);
+
+    // Pump automatico: nessun prompt, nessun gate.
+    await svc.pump();
+    expect(gateCalls, isEmpty);
+
+    // Download esplicito, gate negato: prompt, zero rete, errore.
+    await svc.enqueueDownload('d', userInitiated: true);
+    expect(gateCalls, [true]);
+    expect(api.downloadCalls, 0);
+    expect(svc.progress.value['d']?.error, TransferError.network);
+
+    // Gate concesso ma caps ancora ignote: errore, coda intatta.
+    gateAllowed = true;
+    await svc.enqueueDownload('d', userInitiated: true);
+    expect(gateCalls, [true, true]);
+    expect(api.downloadCalls, 0);
+    expect(svc.progress.value['d']?.error, TransferError.network);
+
+    // Retry upload esplicito: prompt consentito.
+    gateAllowed = false;
+    await svc.retryUpload('a');
+    expect(gateCalls, [true, true, true]);
+    expect(api.patchCalls, 0);
+    expect(api.configCalls, 0);
+
+    // Bloccato per altro motivo (transizione/auth-blocked):
+    // nessun prompt nemmeno su azione esplicita.
+    svc.dispose();
+    svc = build(
+      canTransfer: () => false,
+      transferBlockedOnlyByUnknownCaps: () => false,
+      localNetworkGate: (interactive) async {
+        gateCalls.add(interactive);
+        return true;
+      },
+    );
+    await svc.enqueueDownload('d', userInitiated: true);
+    await svc.retryUpload('a');
+    await svc.pump(interactive: true);
+    expect(gateCalls, [true, true, true], reason: 'nessun nuovo gate');
+    expect(api.downloadCalls, 0);
+    expect(api.patchCalls, 0);
   });
 }

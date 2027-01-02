@@ -22,6 +22,12 @@ class AttachmentSyncBridge {
   /// Vero se c'è una sessione e il server annuncia `caps.attachments`.
   bool Function()? canTransfer;
 
+  /// Vero se il trasferimento è bloccato SOLO perché le caps del
+  /// server non sono ancora note (nessuna sync riuscita in questa
+  /// sessione), con sessione attiva e fuori da transizione/
+  /// auth-blocked: un'azione esplicita può chiedere il permesso LAN.
+  bool Function()? transferBlockedOnlyByUnknownCaps;
+
   /// Gate permesso di rete locale per l'URL attivo: vero se il giro
   /// di trasferimento può partire. [interactive] vero solo su azione
   /// esplicita (download/retry dell'utente): è l'unico caso in cui
@@ -115,6 +121,8 @@ final attachmentTransferServiceProvider = Provider<AttachmentTransferService>((
       return call<T>(request);
     },
     canTransfer: () => bridge.canTransfer?.call() ?? false,
+    transferBlockedOnlyByUnknownCaps: () =>
+        bridge.transferBlockedOnlyByUnknownCaps?.call() ?? false,
     localNetworkGate: (interactive) async =>
         bridge.localNetworkGate?.call(interactive) ?? true,
     // Letta a ogni giro: un cambio di preferenza vale subito.

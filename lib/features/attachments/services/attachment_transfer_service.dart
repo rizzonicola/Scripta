@@ -151,6 +151,7 @@ class AttachmentTransferService {
     required this._api,
     required this._authorized,
     required this._canTransfer,
+    bool Function()? transferBlockedOnlyByUnknownCaps,
     required this._autoDownloadPolicy,
     this._onChanged,
     this._onUploaded,
@@ -161,6 +162,8 @@ class AttachmentTransferService {
     this._localNetworkGate,
     Future<void> Function(Duration)? delay,
   }) : _isWebDavTransport = isWebDavTransport ?? (() => false),
+       _transferBlockedOnlyByUnknownCaps =
+           transferBlockedOnlyByUnknownCaps ?? (() => false),
        _delay = delay ?? Future<void>.delayed;
 
   final AttachmentsDao _dao;
@@ -168,6 +171,11 @@ class AttachmentTransferService {
   final BlobApiService _api;
   final AuthorizedCall _authorized;
   final bool Function() _canTransfer;
+
+  /// Bloccato solo dalle caps non ancora note: distinguibile da
+  /// transizione/auth-blocked/disconnesso, dove un'azione esplicita
+  /// NON deve far comparire il prompt LAN.
+  final bool Function() _transferBlockedOnlyByUnknownCaps;
   final AttachmentAutoDownload Function() _autoDownloadPolicy;
   final void Function()? _onChanged;
   final void Function()? _onUploaded;
@@ -295,9 +303,14 @@ class AttachmentTransferService {
   /// e riprova anche un file già fallito in questa sessione.
   Future<void> enqueueDownload(String id, {bool userInitiated = false}) async {
     if (_disposed) return;
-    if (userInitiated && !_canTransfer()) {
-      // Nessuna sessione o server senza allegati: l'apertura manuale deve
-      // mostrare "nessuna connessione" invece di restare in attesa.
+    if (userInitiated &&
+        !_canTransfer() &&
+        !_transferBlockedOnlyByUnknownCaps()) {
+      // Nessuna sessione, transizione, auth-blocked o server senza
+      // allegati: l'apertura manuale deve mostrare "nessuna
+      // connessione" invece di restare in attesa, e senza prompt.
+      // Caps non ancora note: si accoda e il pump interattivo chiede
+      // il permesso LAN (vedi _pumpOnce).
       final row = await _dao.getById(id);
       _emitError(
         id,
@@ -340,18 +353,39 @@ class AttachmentTransferService {
   // ---- giro principale ----------------------------------------------------
 
   Future<void> _pumpOnce({required bool interactive}) async {
-    if (!_canTransfer()) return;
-    // Gate rete locale UNA volta per giro, prima di upload e
-    // download (che poi girano in parallelo): negato = nessuna
-    // richiesta di rete in questo giro. Le code restano intatte
-    // per il prossimo giro; l'errore di rete sulle righe in attesa
-    // evita viewer/appesi in "download in corso" per sempre.
-    final gate = _localNetworkGate;
-    if (gate != null && !await gate(interactive)) {
-      await _emitGateDeniedErrors();
-      return;
+    if (!_canTransfer()) {
+      // Azione esplicita bloccata solo dalle caps non ancora note:
+      // il gate interattivo può chiedere il permesso LAN (senza,
+      // prima della prima sync il prompt non comparirebbe mai).
+      // Transizione/auth-blocked/disconnesso: nessun prompt.
+      // Concesso il permesso ma caps ancora ignote: errore di rete
+      // sulle righe in attesa (code intatte per il giro dopo la
+      // sync che scopre le caps), mai viewer appeso.
+      if (!interactive || !_transferBlockedOnlyByUnknownCaps()) return;
+      final gate = _localNetworkGate;
+      if (gate != null && !await gate(true)) {
+        await _emitGateDeniedErrors();
+        return;
+      }
+      if (!_canTransfer()) {
+        await _emitGateDeniedErrors();
+        return;
+      }
+      // Le caps sono diventate note durante il gate: prosegui col
+      // giro normale (gate già superato, non richiederlo).
+    } else {
+      // Gate rete locale UNA volta per giro, prima di upload e
+      // download (che poi girano in parallelo): negato = nessuna
+      // richiesta di rete in questo giro. Le code restano intatte
+      // per il prossimo giro; l'errore di rete sulle righe in attesa
+      // evita viewer/appesi in "download in corso" per sempre.
+      final gate = _localNetworkGate;
+      if (gate != null && !await gate(interactive)) {
+        await _emitGateDeniedErrors();
+        return;
+      }
+      if (!_canTransfer()) return;
     }
-    if (!_canTransfer()) return;
     final gen = _generation;
     if (_isWebDavTransport()) {
       await Future.wait<void>([

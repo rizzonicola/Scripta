@@ -191,8 +191,21 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
   /// Ultimo payload da inviare. Se durante una PUT arrivano altre modifiche,
   /// il payload più recente sostituisce quello in coda: niente invii
   /// concorrenti fuori ordine, e nessuna modifica persa.
+  ///
+  /// [_queuedEpoch] lega il payload all'identità sotto cui è nato:
+  /// uno switch (discard) incrementa [_pushEpoch], quindi un payload
+  /// accodato prima dello switch non viene mai inviato alla nuova
+  /// identità, mentre uno nato dopo (epoch corrente) ha diritto al
+  /// proprio tentativo anche se la PUT precedente era ancora in volo.
+  /// [_queuedRevision]/[_inFlightRevision] distinguono un flush
+  /// naturale (resume/sync manuale, nessuna modifica) da una modifica
+  /// reale durante la PUT: il primo non deve duplicare l'invio.
   UserSettingsDto? _queuedPayload;
+  int? _queuedEpoch;
+  int? _queuedRevision;
   bool _remotePushInFlight = false;
+  int? _inFlightEpoch;
+  int? _inFlightRevision;
 
   /// Incrementato ad ogni modifica locale di aspetto. Una GET partita prima
   /// della modifica non deve applicare la risposta remota sopra quella locale.
@@ -255,7 +268,19 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     _remotePushTimer?.cancel();
     _remotePushTimer = null;
 
+    // Flush naturale durante una PUT della stessa modifica (resume +
+    // sync manuale): accodare lo stesso payload produrrebbe una
+    // seconda PUT identica. Una modifica reale incrementa la
+    // revisione e passa di qui accodando il nuovo payload; un
+    // fallimento della PUT in volo riaccoda comunque l'originale.
+    if (_remotePushInFlight &&
+        _inFlightEpoch == _pushEpoch &&
+        _inFlightRevision == _localRevision) {
+      return;
+    }
     _queuedPayload = encodeUserSettings(state);
+    _queuedEpoch = _pushEpoch;
+    _queuedRevision = _localRevision;
     _remotePushPending = true;
     unawaited(_drainRemotePush());
   }
@@ -270,13 +295,19 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     _remotePushRetryTimer?.cancel();
     _remotePushRetryTimer = null;
     _queuedPayload = null;
+    _queuedEpoch = null;
+    _queuedRevision = null;
     _remotePushPending = false;
     // Invalida anche le GET delle impostazioni partite prima della chiusura.
     _localRevision++;
   }
 
+  void _cancelRemotePushRetry() {
+    _remotePushRetryTimer?.cancel();
+    _remotePushRetryTimer = null;
+  }
+
   Future<void> _drainRemotePush() async {
-    final epoch = _pushEpoch;
     final ref = _ref;
     if (ref == null || !mounted || _remotePushInFlight) return;
     final gateway = ref.read(syncSettingsGatewayProvider).gateway;
@@ -285,52 +316,109 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     if (gateway == null) return;
     _remotePushInFlight = true;
     try {
-      while (mounted && epoch == _pushEpoch && _queuedPayload != null) {
+      while (mounted && _queuedPayload != null) {
+        // Payload nato sotto un'identità precedente (switch senza
+        // discard, o accodato prima dello switch): mai inviato alla
+        // nuova identità. Se nel frattempo è arrivata una modifica
+        // più recente (revisione diversa) il pending è suo e resta.
+        if (_queuedEpoch != _pushEpoch) {
+          final staleRevision = _queuedRevision;
+          _queuedPayload = null;
+          _queuedEpoch = null;
+          _queuedRevision = null;
+          if (staleRevision == _localRevision) {
+            _remotePushPending = false;
+          }
+          continue;
+        }
         final payload = _queuedPayload!;
+        final epoch = _queuedEpoch!;
+        final revision = _queuedRevision;
         _queuedPayload = null;
+        _queuedEpoch = null;
+        _queuedRevision = null;
+        _inFlightEpoch = epoch;
+        _inFlightRevision = revision;
         final outcome = await gateway.pushUserSettings(payload);
-        if (!mounted || epoch != _pushEpoch) return;
+        _inFlightEpoch = null;
+        _inFlightRevision = null;
+        if (!mounted) return;
+        // Payload accodato prima di uno switch (epoch non più
+        // corrente): scartato subito, non resta appeso a bloccare
+        // applyRemoteSettings della nuova identità.
+        if (_queuedPayload != null && _queuedEpoch != _pushEpoch) {
+          _queuedPayload = null;
+          _queuedEpoch = null;
+          _queuedRevision = null;
+        }
+        // Payload accodato dopo uno switch avvenuto durante la PUT:
+        // appartiene alla nuova identità e va tentato subito, non
+        // perso né rimandato al prossimo trigger naturale.
+        final queuedForNewIdentity =
+            _queuedPayload != null &&
+            _queuedEpoch == _pushEpoch &&
+            _queuedEpoch != epoch;
         switch (outcome) {
           case SyncSettingsPushOutcome.sent:
-            if (_queuedPayload == null) {
+            _cancelRemotePushRetry();
+            if (_queuedPayload == null && epoch == _pushEpoch) {
               _remotePushPending = false;
             }
           case SyncSettingsPushOutcome.unsupported:
             // Trasporto senza impostazioni aspetto (WebDAV) o
-            // sessione cambiata: payload scartato, nessun timer —
-            // altrimenti un retry ogni 5 s per sempre su un invio
-            // impossibile. Un payload più recente accodato nel
-            // frattempo (es. dopo switch a backend) ha diritto al
-            // proprio tentativo: il loop lo consuma subito.
-            _remotePushRetryTimer?.cancel();
-            _remotePushRetryTimer = null;
+            // sessione cambiata durante la PUT: payload scartato,
+            // nessun timer — altrimenti un retry ogni 5 s per sempre
+            // su un invio impossibile. Un payload accodato nel
+            // frattempo viene valutato dal loop: se è della nuova
+            // identità (epoch corrente) ha il proprio tentativo, se
+            // è nato prima dello switch viene scartato in testa.
+            _cancelRemotePushRetry();
             if (_queuedPayload == null) {
-              _remotePushPending = false;
+              if (epoch == _pushEpoch) _remotePushPending = false;
               return;
             }
           case SyncSettingsPushOutcome.deferred:
             // Nessuna rete partita (es. permesso LAN negato):
             // conserva il payload più recente e aspetta il prossimo
             // trigger naturale (sync manuale, resume, modifica),
-            // senza timer di retry a raffica.
-            _queuedPayload ??= payload;
-            _remotePushPending = true;
+            // senza timer di retry a raffica. Un timer armato da un
+            // retryLater precedente non deve produrre un flush extra.
+            _cancelRemotePushRetry();
+            if (queuedForNewIdentity) continue;
+            if (epoch == _pushEpoch) {
+              if (_queuedPayload == null) {
+                _queuedPayload = payload;
+                _queuedEpoch = epoch;
+                _queuedRevision = revision;
+              }
+              _remotePushPending = true;
+            }
             return;
           case SyncSettingsPushOutcome.retryLater:
             // Conserva il payload più recente (potrebbe essere arrivato
             // mentre la PUT era in volo) e ritenta più tardi, ma solo se
             // c'è ancora una sessione: da disconnessi non ha senso
-            // martellare il server.
-            _queuedPayload ??= payload;
-            _remotePushPending = true;
-            if (gateway.isAuthenticated) {
-              _scheduleRemotePushRetry();
+            // martellare il server. Sessione cambiata durante la PUT:
+            // il payload vecchio non si riaccoda sulla nuova identità.
+            if (queuedForNewIdentity) continue;
+            if (epoch == _pushEpoch) {
+              if (_queuedPayload == null) {
+                _queuedPayload = payload;
+                _queuedEpoch = epoch;
+                _queuedRevision = revision;
+              }
+              _remotePushPending = true;
+              if (gateway.isAuthenticated) {
+                _scheduleRemotePushRetry();
+              }
             }
             return;
         }
       }
     } finally {
       _remotePushInFlight = false;
+      _inFlightEpoch = null;
+      _inFlightRevision = null;
     }
   }
 

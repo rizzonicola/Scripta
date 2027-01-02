@@ -40,7 +40,11 @@ import '../models/sync_config.dart';
 import '../models/sync_models.dart';
 import '../webdav/webdav_attachment_adapter.dart';
 import '../../../core/utils/server_url.dart'
-    show ServerUrlException, cleanServerUrl, isLanHttpServerUrl;
+    show
+        ServerUrlException,
+        ServerUrlProblem,
+        cleanServerUrl,
+        isLanHttpServerUrl;
 import '../webdav/webdav_client.dart';
 import '../webdav/webdav_connect.dart';
 import '../webdav/webdav_errors.dart';
@@ -683,6 +687,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         // manuale o ricollegamento.
         !(state.isWebDav && _webDavAuthBlocked) &&
         (state.isWebDav || serverSupportsAttachments);
+    // Bloccato SOLO dalle caps non ancora note (nessuna sync riuscita
+    // in questa sessione): un'azione esplicita sugli allegati può
+    // chiedere il permesso LAN, altrimenti il prompt non comparirebbe
+    // mai prima della prima sync. Transizione/auth-blocked/disconnesso
+    // restano senza prompt.
+    bridge.transferBlockedOnlyByUnknownCaps = () =>
+        state.isAuthenticated &&
+        !_inTransition &&
+        !state.isWebDav &&
+        serverCaps == null;
     bridge.onUploaded = onAttachmentsChanged;
     bridge.onQuotaExceeded = markQuotaExceededFromTransfer;
     bridge.isWebDavTransport = () => state.isWebDav;
@@ -1087,6 +1101,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     if (bridge != null) {
       bridge.authorized = null;
       bridge.canTransfer = null;
+      bridge.transferBlockedOnlyByUnknownCaps = null;
       bridge.localNetworkGate = null;
       bridge.onUploaded = null;
       bridge.onQuotaExceeded = null;
@@ -1876,22 +1891,46 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       final credentials = await _secureStorage.getWebDavCredentials();
       if (credentials == null ||
           _inTransition ||
-          !_isCurrentSession(generation) ||
-          _activeWebDavIdentity != _webDavIdentity(credentials)) {
+          !_isCurrentSession(generation)) {
+        return false;
+      }
+      // URL salvato invalido (legacy/corrotto) prima del gate: nessun
+      // prompt per una destinazione che non partirà mai, motivo
+      // invalidUrl invece di offline generico. Prima anche del
+      // confronto identità, che canonicalizzando l'URL lancerebbe.
+      final urlProblem = _savedUrlProblem(credentials.url);
+      if (urlProblem != null) {
+        if (_isCurrentSession(generation) && !_inTransition) {
+          _reportInvalidSavedUrl(urlProblem);
+        }
+        return false;
+      }
+      if (_activeWebDavIdentity != _webDavIdentity(credentials)) {
         return false;
       }
       // Gate LAN: interattivo solo se check manuale/esplicito, mai
       // dal watchdog. Negato = nessuna rete, blocco auth intatto.
       if (!await _localNetworkGate(interactive: manual, url: credentials.url)) {
-        if (_isCurrentSession(generation) && mounted) {
+        if (_isCurrentSession(generation) && !_inTransition && mounted) {
           _reportLocalNetworkDenied();
         }
         return false;
       }
       if (_inTransition || !_isCurrentSession(generation)) return false;
-      if (manual) _webDavAuthBlocked = false;
+      // Client costruito PRIMA di azzerare l'auth-blocked: un throw
+      // di costruzione (config corrotta) non deve sbloccare i
+      // trigger automatici senza un tentativo effettivo.
       final client = _makeWebDavClient(credentials);
       try {
+        // Riverifica a ridosso del PROPFIND: uno switch nella
+        // finestra gate/costruzione non deve azzerare il blocco
+        // della nuova identità.
+        if (_inTransition ||
+            !_isCurrentSession(generation) ||
+            _activeWebDavIdentity != _webDavIdentity(credentials)) {
+          return false;
+        }
+        if (manual) _webDavAuthBlocked = false;
         await client.propfind(const [], depth: 0);
         if (!mounted || !_isCurrentSession(generation)) return true;
         _networkSuccessCount++;
@@ -1945,26 +1984,49 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final generation = _sessionGeneration;
     final serverUrl = state.serverUrl;
     final mark = _reachabilityMark();
+    // URL salvato invalido (legacy/corrotto) prima del gate: nessun
+    // prompt, motivo invalidUrl invece di offline generico.
+    final urlProblem = serverUrl.trim().isEmpty
+        ? null
+        : _savedUrlProblem(serverUrl);
+    if (urlProblem != null) {
+      if (_isCurrentSession(generation) && !_inTransition) {
+        _reportInvalidSavedUrl(urlProblem);
+      }
+      return false;
+    }
+    bool stale() =>
+        !mounted ||
+        _inTransition ||
+        !_isCurrentSession(generation) ||
+        state.isWebDav ||
+        serverUrl != state.serverUrl;
     // Gate LAN una volta prima dei tentativi health: negato =
     // nessuna richiesta (nemmeno i retry), messaggio dedicato.
     if (!await _localNetworkGate(interactive: manual, url: serverUrl)) {
-      if (_isCurrentSession(generation)) {
+      if (_isCurrentSession(generation) && !_inTransition) {
         _reportLocalNetworkDenied();
       }
       return false;
     }
-    if (!mounted) return false;
+    // Switch/dispose durante il gate: niente health sul vecchio
+    // server, niente esito scritto sulla nuova sessione.
+    if (stale()) return false;
     bool isOnline = false;
 
     for (int attempt = 1; attempt <= _maxRetryAttempts; attempt++) {
+      if (stale()) return false;
       isOnline = await _apiService.checkHealth(serverUrl);
       if (isOnline) break;
+      // Niente retry verso il vecchio server dopo switch/dispose.
+      if (stale()) return false;
       if (attempt < _maxRetryAttempts) {
         await Future.delayed(_retryDelay);
       }
     }
 
     if (!mounted) return isOnline;
+    if (stale()) return false;
     if (isOnline) {
       _networkSuccessCount++;
     } else if (_reachedServerSince(mark)) {
@@ -2112,6 +2174,38 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       lastSyncMessage: () => null,
       lastSyncMessageKind: () => SyncMessageKind.error,
       lastSyncMessageReason: () => SyncMessageReason.localNetworkPermission,
+    );
+    _rememberOnline(false);
+  }
+
+  /// Problema di validazione di un URL già salvato (legacy/corrotto:
+  /// login/connect validano prima di salvare), o null se è valido.
+  /// Va controllato PRIMA del gate LAN: un URL invalido ma
+  /// classificato LAN non deve far comparire il prompt per una
+  /// destinazione che non partirà mai.
+  ServerUrlProblem? _savedUrlProblem(String url) {
+    try {
+      cleanServerUrl(url);
+      return null;
+    } on ServerUrlException catch (e) {
+      return e.problem;
+    }
+  }
+
+  /// Messaggio card per URL salvato invalido: motivo tipizzato
+  /// dedicato, mai offline generico. Non tocca `isSyncing`: chi
+  /// possiede il giro lo chiude.
+  void _reportInvalidSavedUrl(ServerUrlProblem problem) {
+    if (!mounted) return;
+    state = state.copyWith(
+      isOnline: false,
+      webdavErrorKind: () =>
+          state.isWebDav ? WebDavErrorKind.invalidConfig : null,
+      webdavConnectError: () => null,
+      lastError: () => _apiService.invalidServerUrlMessage(problem),
+      lastSyncMessage: () => null,
+      lastSyncMessageKind: () => SyncMessageKind.error,
+      lastSyncMessageReason: () => SyncMessageReason.invalidUrl,
     );
     _rememberOnline(false);
   }
@@ -2335,6 +2429,16 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         _webDavAuthBlocked = false;
         _activeWebDavIdentity = null;
         await _persistTransport(SyncTransport.backend);
+        // Switch diretto senza logout: un payload settings deferred
+        // o accodato sotto la vecchia identità non deve partire
+        // sulla nuova al primo flush. Discard a ridosso del cambio
+        // stato (nessun await in mezzo): una modifica successiva è
+        // già della nuova identità e non viene persa. Re-login della
+        // stessa identità: payload conservato.
+        if (wasAuthenticated &&
+            (state.isWebDav || switchedByIdentity || switchedByLegacy)) {
+          _ref.read(settingsProvider.notifier).discardPendingPush();
+        }
         state = state.copyWith(
           transport: SyncTransport.backend,
           serverUrl: normalizedUrl,
@@ -2976,9 +3080,19 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         await _persistTransport(SyncTransport.webdav);
         _clearFullResyncGate(resetDeletionWindow: true);
         _webDavAuthBlocked = false;
+        // Switch diretto senza logout/disconnect: come il login,
+        // payload settings della vecchia identità scartato a
+        // ridosso del cambio stato. Ricollegamento alla stessa
+        // identità WebDAV: nessun discard.
+        final identitySwitch =
+            wasAuthenticated &&
+            (!state.isWebDav || _activeWebDavIdentity != identity);
         _activeWebDavIdentity = identity;
         _webDavVaultAdoptionApproved = preview.vaultMismatch;
         if (!mounted) return false;
+        if (identitySwitch) {
+          _ref.read(settingsProvider.notifier).discardPendingPush();
+        }
         state = state.copyWith(
           transport: SyncTransport.webdav,
           serverUrl: '',
@@ -3467,10 +3581,19 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final generation = _sessionGeneration;
     final serverUrl = state.serverUrl;
 
+    // URL salvato invalido prima del gate: nessun prompt, motivo
+    // invalidUrl, nessun azzeramento locale.
+    final urlProblem = _savedUrlProblem(serverUrl);
+    if (urlProblem != null) {
+      if (_isCurrentSession(generation) && !_inTransition) {
+        _reportInvalidSavedUrl(urlProblem);
+      }
+      return false;
+    }
     // Azione esplicita: gate LAN interattivo. Negato = nessuna
     // richiesta e nessun azzeramento locale.
     if (!await _localNetworkGate(interactive: true, url: serverUrl)) {
-      if (_isCurrentSession(generation) && mounted) {
+      if (_isCurrentSession(generation) && !_inTransition && mounted) {
         _reportLocalNetworkDenied();
       }
       return false;
@@ -3731,6 +3854,17 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         _resyncRequested = false;
         _resyncQueuedManual = false;
         _drainQueuedBehindRound = false;
+      } else if (!ok &&
+          _resyncRequested &&
+          !_resyncQueuedManual &&
+          !_drainQueuedBehindRound &&
+          !_resyncQueuedDuringTransition) {
+        // Automatico accodato dietro un giro fallito: non si insiste
+        // (ci pensano trigger/watchdog) e soprattutto non resta
+        // appeso a farsi servire da una transizione successiva sotto
+        // un'altra identità. Manuale/drain/accodato durante la
+        // transizione restano intatti sopra.
+        _resyncRequested = false;
       }
     }
   }
@@ -3758,22 +3892,54 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// la lettura del token).
   Future<bool> _runSyncGuarded({required bool manual}) async {
     final generation = _sessionGeneration;
+    final wasWebDav = state.isWebDav;
+    final serverUrl = state.serverUrl;
     try {
+      // URL attivo catturato ora (WebDAV: dalle credenziali salvate):
+      // validato PRIMA del gate, così un URL legacy/corrotto
+      // classificato LAN non fa comparire il prompt e riporta
+      // invalidUrl invece di un errore generico. Credenziali WebDAV
+      // assenti: le gestisce il round (invalidConfig), non è un URL.
+      final activeUrl = wasWebDav
+          ? (await _secureStorage.getWebDavCredentials())?.url ?? ''
+          : serverUrl;
+      if (!wasWebDav || activeUrl.isNotEmpty) {
+        final urlProblem = _savedUrlProblem(activeUrl);
+        if (urlProblem != null) {
+          if (_isCurrentSession(generation) && !_inTransition && mounted) {
+            _reportInvalidSavedUrl(urlProblem);
+            state = state.copyWith(isSyncing: false);
+          }
+          return false;
+        }
+      }
       // Sessione LAN già collegata prima di questa versione (o permesso
       // revocato): senza il permesso il giro resterebbe in timeout.
       // Gate unico sull'URL attivo, una volta per giro: manuale =
       // prompt; automatico = solo controllo e messaggio esplicito,
       // mai un prompt a sorpresa. Negato = nessuna rete e
       // auth-blocked NON azzerato (non c'è stato tentativo).
-      if (!await _localNetworkGate(interactive: manual)) {
-        if (_isCurrentSession(generation) && mounted) {
+      if (!await _localNetworkGate(
+        interactive: manual,
+        url: activeUrl.isEmpty ? null : activeUrl,
+      )) {
+        if (_isCurrentSession(generation) && !_inTransition && mounted) {
           _reportLocalNetworkDenied();
           state = state.copyWith(isSyncing: false);
         }
         return false;
       }
-      if (!mounted) return false;
-      return state.isWebDav
+      // Riverifica dopo il gate: uno switch nella finestra non deve
+      // far partire il trasporto corrente (né azzerare l'auth-blocked
+      // della nuova identità con un manuale della vecchia).
+      if (!mounted ||
+          _inTransition ||
+          !_isCurrentSession(generation) ||
+          state.isWebDav != wasWebDav ||
+          (!wasWebDav && serverUrl != state.serverUrl)) {
+        return false;
+      }
+      return wasWebDav
           ? await _runWebDavRound(manual: manual)
           : await _runSync();
     } catch (e, st) {
@@ -4179,17 +4345,27 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     final allowVaultAdoption = _webDavVaultAdoptionApproved;
     _webDavVaultAdoptionApproved = false;
     final deviceId = await _webDavDeviceId();
-    // Auth-blocked azzerato SOLO ora: gate LAN superato, credenziali
-    // lette e identità verificata, tentativo di rete imminente. Un
-    // manuale fermato prima (gate negato, credenziali illeggibili)
-    // non deve sbloccare i trigger automatici.
-    if (manual) _webDavAuthBlocked = false;
     var waited = Duration.zero;
 
     for (var attempt = 1; attempt <= _maxRetryAttempts; attempt++) {
       if (!_isCurrentSession(generation)) return false;
       final client = _makeWebDavClient(credentials);
       try {
+        // Auth-blocked azzerato SOLO ora: gate LAN superato,
+        // credenziali lette, client costruito e identità riverificata
+        // dopo flush/deviceId, tentativo di rete imminente. Uno
+        // switch in quella finestra non deve azzerare il blocco della
+        // nuova identità; un manuale fermato prima (gate negato,
+        // credenziali illeggibili, costruzione fallita) non deve
+        // sbloccare i trigger automatici.
+        if (_inTransition ||
+            !_isCurrentSession(generation) ||
+            _activeWebDavIdentity != identity ||
+            !state.isWebDav ||
+            !state.isAuthenticated) {
+          return false;
+        }
+        if (manual) _webDavAuthBlocked = false;
         final runner = WebDavSyncRunner(
           client: client,
           credentials: credentials,
@@ -4237,7 +4413,9 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           );
         }
         _clearFullResyncGate(resetDeletionWindow: massConfirmedUsed);
-        _webDavAuthBlocked = false;
+        if (!_inTransition && _activeWebDavIdentity == identity) {
+          _webDavAuthBlocked = false;
+        }
         _networkSuccessCount++;
 
         // Ordering locale allineato allo stato base appena persistito.
