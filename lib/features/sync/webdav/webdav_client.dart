@@ -9,7 +9,10 @@ import 'package:xml/xml.dart';
 import '../../../core/utils/http_guard.dart';
 import '../../../core/utils/server_url.dart';
 import 'webdav_errors.dart';
+import 'webdav_etag.dart';
 import 'webdav_manifest.dart';
+
+export 'webdav_etag.dart' show normalizeETag, sameETag, strongETagOrNull;
 
 /// Client WebDAV minimo e hardened (design §3, §8, §10).
 ///
@@ -24,6 +27,9 @@ import 'webdav_manifest.dart';
 /// - upload streaming con `Content-Length` obbligatorio, mai chunked;
 /// - tetti corpo espliciti per manifest/207/download;
 /// - ETag debole = niente `If-Match` (mai inviato, §10);
+/// - ETag sempre in forma canonica (webdav_etag.dart): getetag
+///   PROPFIND anche senza virgolette e header `ETag` virgolettato
+///   devono coincidere, mai confronti su stringhe grezze;
 /// - errori senza credenziali né URL completi.
 const int kWebDavPropfindMaxBytes = 16 * 1024 * 1024;
 const int kWebDavMaxEntries = 50000;
@@ -145,25 +151,6 @@ String _cleanOrThrow(String url) {
   } on ServerUrlException {
     throw const WebDavException(WebDavErrorKind.invalidConfig);
   }
-}
-
-/// ETag forte utilizzabile in `If-Match`: forma `"…"` senza prefisso
-/// debole e senza caratteri di controllo. Debole/assente/malformato =
-/// null = server "senza precondizioni" (§10).
-String? strongETagOrNull(String? etag) {
-  if (etag == null) return null;
-  final value = etag.trim();
-  if (value.length < 2 || value.length > 256 || value.startsWith('W/')) {
-    return null;
-  }
-  if (!value.startsWith('"') || !value.endsWith('"')) return null;
-  final inner = value.substring(1, value.length - 1);
-  if (inner.codeUnits.any(
-    (u) => !(u == 0x21 || (u >= 0x23 && u <= 0x7e) || u >= 0x80),
-  )) {
-    return null;
-  }
-  return value;
 }
 
 class WebDavEntry {
@@ -634,7 +621,7 @@ class WebDavClient {
 
   static bool _sameEntry(WebDavEntry a, WebDavEntry b) =>
       a.isCollection == b.isCollection &&
-      a.etag == b.etag &&
+      sameETag(a.etag, b.etag) &&
       a.size == b.size &&
       a.lastModified == b.lastModified &&
       a.contentType == b.contentType &&
@@ -720,7 +707,9 @@ class WebDavClient {
             (e) => e.name.local == 'collection',
           );
         case 'getetag':
-          etag = value.isEmpty ? null : value;
+          // getetag può arrivare senza virgolette (WsgiDAV/mod_dav):
+          // si salva solo la forma canonica (webdav_etag.dart).
+          etag = normalizeETag(value);
         case 'getcontentlength':
           size = _nonNegativeInt(value);
         case 'getcontenttype':
@@ -851,14 +840,14 @@ class WebDavClient {
       }
       return WebDavBytesDownload(
         bytes: Uint8List(0),
-        etag: response.headers['etag'] ?? strong,
+        etag: normalizeETag(response.headers['etag']) ?? strong,
         notModified: true,
       );
     }
     _requireSuccess(response, const {200});
     return WebDavBytesDownload(
       bytes: response.bodyBytes,
-      etag: response.headers['etag'],
+      etag: normalizeETag(response.headers['etag']),
       notModified: false,
     );
   }
@@ -905,7 +894,7 @@ class WebDavClient {
       }
       return WebDavStreamDownload(
         stream: const Stream.empty(),
-        etag: response.headers['etag'] ?? strong,
+        etag: normalizeETag(response.headers['etag']) ?? strong,
         contentLength: 0,
         notModified: true,
       );
@@ -940,7 +929,7 @@ class WebDavClient {
               },
             ),
           ),
-      etag: response.headers['etag'],
+      etag: normalizeETag(response.headers['etag']),
       contentLength: declared,
       notModified: false,
     );
@@ -983,7 +972,7 @@ class WebDavClient {
       discardBody: true,
     );
     _requireSuccess(response, const {200, 201, 204});
-    return response.headers['etag'];
+    return normalizeETag(response.headers['etag']);
   }
 
   /// PUT streaming con `Content-Length` obbligatorio (niente chunked:
@@ -1130,7 +1119,7 @@ class WebDavClient {
     if (localError != null || sent != contentLength) {
       throw const WebDavException(WebDavErrorKind.localError);
     }
-    return response.headers['etag'];
+    return normalizeETag(response.headers['etag']);
   }
 
   /// Scrittura atomica (§4): temp nella stessa cartella di destinazione,
@@ -1228,7 +1217,9 @@ class WebDavClient {
         retryable: true,
       );
     }
-    if (strong != null && existing?.etag != strong) {
+    // Confronto canonico: existing viene da PROPFIND (getetag anche
+    // senza virgolette), strong dall'header/forma canonica.
+    if (strong != null && !sameETag(existing?.etag, strong)) {
       throw const WebDavException(
         WebDavErrorKind.preconditionFailed,
         statusCode: 412,
@@ -1279,7 +1270,7 @@ class WebDavClient {
       discardBody: true,
     );
     _requireSuccess(response, const {200, 201, 204});
-    return response.headers['etag'];
+    return normalizeETag(response.headers['etag']);
   }
 
   Future<void> delete(List<String> segments, {String? ifMatch}) async {

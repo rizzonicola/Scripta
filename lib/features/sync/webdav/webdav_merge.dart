@@ -71,6 +71,7 @@
 library;
 
 import '../models/sync_models.dart';
+import 'webdav_etag.dart';
 import 'webdav_manifest.dart'
     show
         kWebDavAttachmentMaxBytes,
@@ -476,8 +477,13 @@ class WebDavRemoteFileFingerprint {
   });
 
   /// Vero se almeno un campo presente da entrambi i lati differisce.
+  /// ETag confrontati in forma canonica: base salvata da header
+  /// virgolettato e PROPFIND senza virgolette (WsgiDAV) sono lo
+  /// stesso ETag, non una modifica esterna.
   bool differsFrom(WebDavRemoteFileFingerprint other) =>
-      (etag != null && other.etag != null && etag != other.etag) ||
+      (normalizeETag(etag) != null &&
+          normalizeETag(other.etag) != null &&
+          !sameETag(etag, other.etag)) ||
       (sizeBytes != null &&
           other.sizeBytes != null &&
           sizeBytes != other.sizeBytes) ||
@@ -538,7 +544,7 @@ class WebDavRemoteFile {
   });
 
   WebDavRemoteFileFingerprint get fingerprint => WebDavRemoteFileFingerprint(
-    etag: etag,
+    etag: normalizeETag(etag),
     sizeBytes: sizeBytes,
     mtimeMillis: mtimeMillis,
   );

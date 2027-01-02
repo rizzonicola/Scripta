@@ -6,6 +6,7 @@ import '../../../core/database/attachments_dao.dart';
 import '../../../core/database/folders_dao.dart';
 import '../../../core/database/notes_dao.dart';
 import '../models/sync_models.dart';
+import 'webdav_etag.dart';
 import 'webdav_manifest.dart';
 import 'webdav_merge.dart';
 import 'webdav_state_store.dart';
@@ -400,7 +401,7 @@ WebDavBaseState baseStateFromPersisted(WebDavSyncState state) {
     files: {
       for (final e in state.files.entries)
         e.key: WebDavRemoteFileFingerprint(
-          etag: e.value.etag,
+          etag: normalizeETag(e.value.etag),
           sizeBytes: e.value.size,
           mtimeMillis: e.value.mtimeMillis,
         ),
@@ -464,7 +465,7 @@ void applyNextBaseToPersisted(
         MapEntry(
           e.key,
           WebDavRemoteFileState(
-            etag: e.value.etag,
+            etag: normalizeETag(e.value.etag),
             size: e.value.sizeBytes,
             mtimeMillis: e.value.mtimeMillis,
           ),
@@ -473,7 +474,7 @@ void applyNextBaseToPersisted(
         MapEntry(
           e.key,
           WebDavRemoteFileState(
-            etag: e.value.etag,
+            etag: normalizeETag(e.value.etag),
             size: e.value.sizeBytes,
             mtimeMillis: e.value.mtimeMillis,
           ),

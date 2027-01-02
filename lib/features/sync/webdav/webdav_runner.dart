@@ -853,7 +853,8 @@ class WebDavSyncRunner {
         }
       }
       fingerprints['manifest.json'] = WebDavRemoteFileFingerprint(
-        etag: etag,
+        // Forma canonica anche se arriva da header/stat misti.
+        etag: normalizeETag(etag),
         sizeBytes: null,
         mtimeMillis: null,
       );

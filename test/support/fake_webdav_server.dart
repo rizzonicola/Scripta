@@ -16,6 +16,7 @@ class FakeWebDavServer {
     this.requireAuth = true,
     this.honorPreconditions = true,
     this.weakETags = false,
+    this.unquotedPropfindETags = false,
     this.quotaUsedBytes,
     this.quotaAvailableBytes,
     this.maxPutBytes,
@@ -28,6 +29,13 @@ class FakeWebDavServer {
   /// False simula un server che ignora If-Match/If-None-Match (§10).
   final bool honorPreconditions;
   final bool weakETags;
+
+  /// True simula WsgiDAV/mod_dav: `DAV:getetag` nel PROPFIND senza
+  /// virgolette (`etag-1`, debole `W/etag-1`), header `ETag` invece
+  /// virgolettato come da RFC. È la forma che rompeva il secondo
+  /// sync: il fake di default emetteva getetag virgolettato e il
+  /// mismatch non emergeva mai.
+  final bool unquotedPropfindETags;
   final int? quotaUsedBytes;
   final int? quotaAvailableBytes;
 
@@ -81,6 +89,16 @@ class FakeWebDavServer {
         () => _Node.collection(),
       );
     }
+  }
+
+  /// Forma getetag PROPFIND: canonica di default, senza virgolette
+  /// (prefisso debole conservato) con [unquotedPropfindETags].
+  String _propfindETag(String etag) {
+    if (!unquotedPropfindETags) return etag;
+    final weak = etag.startsWith('W/');
+    final quoted = weak ? etag.substring(2) : etag;
+    final opaque = quoted.substring(1, quoted.length - 1);
+    return weak ? 'W/$opaque' : opaque;
   }
 
   String _nextETag() {
@@ -182,7 +200,7 @@ class FakeWebDavServer {
             : '<d:resourcetype/>',
       );
       if (entry.etag != null) {
-        buffer.write('<d:getetag>${entry.etag}</d:getetag>');
+        buffer.write('<d:getetag>${_propfindETag(entry.etag!)}</d:getetag>');
       }
       if (!entry.isCollection) {
         buffer.write(

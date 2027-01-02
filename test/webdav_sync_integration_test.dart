@@ -209,6 +209,36 @@ void main() {
     ]);
   });
 
+  test('getetag senza virgolette (WsgiDAV): secondo sync con scrittura '
+      'manifest condizionata riesce, poi no-op', () async {
+    // Regressione E2E reale: header ETag virgolettato, getetag
+    // PROPFIND nudo. Senza normalizzazione il primo sync passava e
+    // dal secondo la scrittura atomica del manifest falliva 412
+    // retryable per sempre.
+    server = FakeWebDavServer(unquotedPropfindETags: true);
+    server.seedCollection(baseSegments);
+    await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
+    final first = await a.sync(server);
+    expect(first.uploaded, 1);
+
+    await a.on(
+      () => NotesDao().upsert(note(2, content: 'v2', updatedAt: 5000)),
+    );
+    final second = await a.sync(server);
+    expect(second.uploaded, 1);
+    expect(
+      utf8.decode(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md'])!,
+      ),
+      'v2',
+    );
+
+    final downloaded = await b.sync(server);
+    expect(downloaded.downloaded, 1);
+    final noop = await b.sync(server);
+    expect(noop.noOp, isTrue);
+  });
+
   test(
     'conflitto entrambi i lati: vince il più recente, copia preservata',
     () async {

@@ -27,10 +27,15 @@ WebDavClient clientFor(
   httpClient: server.client,
 );
 
-FakeWebDavServer seeded({bool weakETags = false, bool honor = true}) {
+FakeWebDavServer seeded({
+  bool weakETags = false,
+  bool honor = true,
+  bool unquotedPropfindETags = false,
+}) {
   final server = FakeWebDavServer(
     weakETags: weakETags,
     honorPreconditions: honor,
+    unquotedPropfindETags: unquotedPropfindETags,
   );
   server.seedCollection(baseSegments);
   return server;
@@ -362,6 +367,97 @@ void main() {
   });
 
   group('precondizioni ed ETag deboli', () {
+    test('getetag PROPFIND senza virgolette (WsgiDAV): secondo giro atomico '
+        'con precondizione riesce', () async {
+      // Regressione reale: header ETag virgolettato, getetag nudo.
+      // Prima del fix _checkDestination confrontava le forme grezze
+      // e ogni scrittura dal secondo sync falliva 412 per sempre.
+      final server = seeded(unquotedPropfindETags: true);
+      final client = clientFor(server);
+      final firstEtag = await client.putBytesAtomically(
+        const ['manifest.json'],
+        utf8.encode('v1'),
+        ifNoneMatchStar: true,
+      );
+      expect(firstEtag, startsWith('"'));
+
+      // PROPFIND emette getetag nudo: il client lo canonicalizza.
+      final entry = await client.stat(const ['manifest.json']);
+      expect(entry!.etag, firstEtag);
+      expect(entry.hasStrongETag, isTrue);
+
+      // If-None-Match con ETag da PROPFIND: 304, non riscarica.
+      final cached = await client.getBytes(
+        const ['manifest.json'],
+        maxBytes: 1024,
+        ifNoneMatch: entry.etag,
+      );
+      expect(cached.notModified, isTrue);
+
+      // Secondo giro: scrittura atomica con precondizione su
+      // destinazione riletta via PROPFIND (forma nuda sul filo).
+      final secondEtag = await client.putBytesAtomically(
+        const ['manifest.json'],
+        utf8.encode('v2'),
+        ifMatch: entry.etag,
+      );
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        utf8.encode('v2'),
+      );
+
+      // Anche un If-Match passato in forma nuda (stato salvato da
+      // una versione precedente) viene inviato virgolettato.
+      final bare = secondEtag!.substring(1, secondEtag.length - 1);
+      await client.putBytes(
+        const ['manifest.json'],
+        utf8.encode('v3'),
+        ifMatch: bare,
+      );
+      final put = server.requests.lastWhere((r) => r.method == 'PUT');
+      expect(put.headers['if-match'], secondEtag);
+
+      // La precondizione resta vera: ETag vecchio = 412.
+      await expectLater(
+        client.putBytesAtomically(
+          const ['manifest.json'],
+          utf8.encode('v4'),
+          ifMatch: entry.etag,
+        ),
+        throwsA(
+          isA<WebDavException>().having(
+            (e) => e.kind,
+            'kind',
+            WebDavErrorKind.preconditionFailed,
+          ),
+        ),
+      );
+      expect(
+        server.fileBytes([...baseSegments, 'manifest.json']),
+        utf8.encode('v3'),
+      );
+    });
+
+    test(
+      'getetag debole senza virgolette: resta debole, If-Match mai inviato',
+      () async {
+        final server = seeded(weakETags: true, unquotedPropfindETags: true);
+        final client = clientFor(server);
+        await client.putBytes(const ['a.md'], utf8.encode('x'));
+        final entry = await client.stat(const ['a.md']);
+        expect(entry!.etag, startsWith('W/"'));
+        expect(entry.hasStrongETag, isFalse);
+        expect(strongETagOrNull(entry.etag), isNull);
+        await client.putBytes(
+          const ['a.md'],
+          utf8.encode('y'),
+          ifMatch: entry.etag,
+        );
+        final puts = server.requests.where((r) => r.method == 'PUT').toList();
+        expect(puts.last.headers.containsKey('if-match'), isFalse);
+      },
+    );
+
     test(
       'If-Match sbagliato = 412 retryable; If-None-Match * su esistente',
       () async {

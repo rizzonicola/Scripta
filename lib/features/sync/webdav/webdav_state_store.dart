@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import '../../../core/database/sync_meta_dao.dart';
 import '../../../core/services/secure_storage_service.dart'
     show StoredWebDavCredentials;
+import 'webdav_etag.dart';
 
 /// Tipo di entità a cui si riferisce uno stato base. Gli ID sono UUID e non
 /// collidono tra tipi in pratica, ma il prefisso rende la chiave
@@ -113,16 +114,19 @@ class WebDavEntityBase {
 class WebDavRemoteFileState {
   const WebDavRemoteFileState({this.etag, this.size, this.mtimeMillis});
 
-  /// ETag come dichiarato dal server, virgolette incluse; debole se inizia
-  /// con `W/`. Null se il server non lo espone.
+  /// ETag in forma canonica (webdav_etag.dart): `"<opaco>"` o debole
+  /// `W/"<opaco>"`, anche se il server lo dichiara senza virgolette
+  /// nel PROPFIND. Null se il server non lo espone. La normalizzazione
+  /// avviene a lettura/scrittura JSON e in uguaglianza/hash, così uno
+  /// stato salvato prima del fix (forma nuda) migra da solo.
   final String? etag;
   final int? size;
   final int? mtimeMillis;
 
-  bool get hasStrongEtag => etag != null && !etag!.startsWith('W/');
+  bool get hasStrongEtag => strongETagOrNull(etag) != null;
 
   Map<String, Object?> toJson() => {
-    if (etag != null) 'e': etag,
+    if (normalizeETag(etag) != null) 'e': normalizeETag(etag),
     if (size != null) 's': size,
     if (mtimeMillis != null) 'm': mtimeMillis,
   };
@@ -133,9 +137,10 @@ class WebDavRemoteFileState {
     final size = raw['s'];
     final mtime = raw['m'];
     return WebDavRemoteFileState(
-      // ETag vuoto equivale ad assente; size/mtime negativi sono dati
-      // corrotti e vengono azzerati, non fidati.
-      etag: etag is String && etag.isNotEmpty ? etag : null,
+      // ETag vuoto equivale ad assente; forma nuda salvata da una
+      // versione precedente normalizzata qui. Size/mtime negativi
+      // sono dati corrotti e vengono azzerati, non fidati.
+      etag: etag is String ? normalizeETag(etag) : null,
       size: size is int && size >= 0 ? size : null,
       mtimeMillis: mtime is int && mtime >= 0 ? mtime : null,
     );
@@ -144,12 +149,12 @@ class WebDavRemoteFileState {
   @override
   bool operator ==(Object other) =>
       other is WebDavRemoteFileState &&
-      other.etag == etag &&
+      sameETag(other.etag, etag) &&
       other.size == size &&
       other.mtimeMillis == mtimeMillis;
 
   @override
-  int get hashCode => Object.hash(etag, size, mtimeMillis);
+  int get hashCode => Object.hash(normalizeETag(etag), size, mtimeMillis);
 }
 
 /// Capacità del server rilevate alla verifica connessione (design §10) e
