@@ -390,12 +390,14 @@ void main() {
       expect(find.text('Backend Server URL'), findsOneWidget);
       expect(find.text('Login / Connect to Server'), findsOneWidget);
 
-      // Trigger disabilitati da non connesso.
-      final switches = tester.widgetList<SwitchListTile>(
-        find.byType(SwitchListTile),
-      );
+      // Trigger disabilitati da non connesso; lo switch sicurezza
+      // (il primo) resta azionabile: serve prima di collegarsi.
+      final switches = tester
+          .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+          .toList();
       expect(switches, isNotEmpty);
-      expect(switches.every((tile) => tile.onChanged == null), isTrue);
+      expect(switches.first.onChanged, isNotNull);
+      expect(switches.skip(1).every((tile) => tile.onChanged == null), isTrue);
       final syncNow = tester.widget<FilledButton>(
         find.ancestor(
           of: find.text('Sync Now'),

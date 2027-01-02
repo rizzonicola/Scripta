@@ -284,6 +284,9 @@ class AppLocalizationsIt extends AppLocalizations {
   String get syncTogglesSection => 'TRIGGER DI SINCRONIZZAZIONE';
 
   @override
+  String get syncSecuritySection => 'SICUREZZA';
+
+  @override
   String get manualSync => 'Sincronizzazione Manuale';
 
   @override
@@ -398,6 +401,77 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get lanHttpConfirmAction => 'Connetti comunque';
+
+  @override
+  String get blockHttpServerNamesTitle =>
+      'Blocca HTTP non cifrato verso nomi di server';
+
+  @override
+  String get blockHttpServerNamesOnDesc =>
+      'http:// verso un nome di server (ad esempio nas.casa) è bloccato. Usa https:// oppure un indirizzo privato numerico. http:// verso indirizzi pubblici è sempre vietato.';
+
+  @override
+  String get blockHttpServerNamesOffDesc =>
+      'http:// verso un nome di server (ad esempio nas.casa) è ammesso solo se risolve esclusivamente a indirizzi privati/locali. http:// verso indirizzi pubblici è sempre vietato.';
+
+  @override
+  String get blockHttpServerNamesOffWarningTitle =>
+      'Protezione disattivata: HTTP non cifrato verso nomi di server ammesso';
+
+  @override
+  String get blockHttpServerNamesOffWarningMessage =>
+      'Credenziali e note possono viaggiare non cifrate verso un nome di server come nas.casa. Resta disattivata finché non la riattivi; http:// verso indirizzi pubblici resta vietato.';
+
+  @override
+  String get blockHttpServerNamesDisableTitle =>
+      'Consentire HTTP non cifrato verso nomi di server?';
+
+  @override
+  String get blockHttpServerNamesDisableIntro =>
+      'Se disattivi questa protezione, Scripta accetterà indirizzi http:// con un nome di server, ad esempio http://nas.casa, quando il nome risolve esclusivamente a indirizzi privati/locali.';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextTitle =>
+      'Credenziali e note viaggiano non cifrate';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextMessage =>
+      'Password o password app, token di accesso e note viaggiano in chiaro e possono essere letti o modificati da chiunque sulla stessa rete.';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationTitle =>
+      'La rete può impersonare il tuo server';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationMessage =>
+      'Un altro dispositivo, il router o il DNS possono rispondere al posto del tuo server vero, raccogliere le credenziali e fornire a Scripta dati alterati. HTTP non cifrato non ha un certificato per verificare l\'identità del server.';
+
+  @override
+  String get blockHttpServerNamesDisablePrivateOnlyMessage =>
+      'Solo indirizzi privati/locali: se il nome di server risolve anche a un indirizzo pubblico, la connessione viene rifiutata. http:// verso indirizzi pubblici resta sempre vietato.';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceTitle =>
+      'Il DNS può cambiare dopo il controllo (TOCTOU)';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceMessage =>
+      'Scripta controlla la risoluzione prima di ogni sincronizzazione, ma la risposta può cambiare prima della connessione e Scripta non può garantire che la connessione usi la risposta controllata.';
+
+  @override
+  String get blockHttpServerNamesDisableStaysOffMessage =>
+      'La protezione resta disattivata finché non la riattivi, con avvisi visibili mentre è disattivata. Disattivandola di nuovo verrà chiesta di nuovo questa conferma.';
+
+  @override
+  String get blockHttpServerNamesDisableAction => 'Disattiva la protezione';
+
+  @override
+  String get httpServerNameBlockedHintTitle =>
+      'Bloccato: http:// verso un nome di server';
+
+  @override
+  String get httpServerNameBlockedHintMessage =>
+      'L\'impostazione «Blocca HTTP non cifrato verso nomi di server» è attiva, quindi questo indirizzo verrà rifiutato. Usa https://, un indirizzo privato numerico, oppure disattiva quell\'impostazione nella sezione Sicurezza qui sotto.';
 
   @override
   String get syncErrorHttpNameBlockedBySetting =>

@@ -105,6 +105,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
   bool _acceptingFullResync = false;
   bool _resettingWebDavState = false;
 
+  /// Dialog di disattivazione protezione già aperto: niente dialog
+  /// sovrapposti da tocchi ripetuti sullo switch controllato.
+  bool _blockHttpDialogOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -641,44 +645,38 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     );
   }
 
-  /// Avviso persistente per un server http in rete privata locale
-  /// (issue #11): password, token e note viaggiano non cifrati sulla
-  /// LAN. Stesso riquadro degli altri avvisi della sezione (quota,
-  /// full resync); mai mostrato per https o loopback.
-  Widget _buildLanHttpWarning(
-    ThemeData theme,
-    AppLocalizations l10n, {
-    bool webDav = false,
+  /// Riquadro avviso condiviso: stessa anatomia per avviso LAN
+  /// (ambra), protezione disattivata e hint bloccato (rossi,
+  /// dangerColor). liveRegion: quando compare o cambia lo screen
+  /// reader lo annuncia senza doverlo cercare.
+  Widget _buildWarningBox(
+    ThemeData theme, {
+    required String title,
+    required String message,
+    required Color color,
+    IconData icon = Icons.warning_amber_rounded,
   }) {
-    // liveRegion: quando l'avviso compare (digitazione o connessione già
-    // configurata) lo screen reader lo annuncia senza doverlo cercare.
     return Semantics(
       liveRegion: true,
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: theme.warningColor.withValues(alpha: 0.1),
+          color: color.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-          border: Border.all(color: theme.warningColor.withValues(alpha: 0.45)),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(
-                  Icons.warning_amber_rounded,
-                  size: 16,
-                  color: theme.warningColor,
-                ),
+                Icon(icon, size: 16, color: color),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    webDav
-                        ? l10n.webdavLanHttpWarningTitle
-                        : l10n.lanHttpWarningTitle,
+                    title,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.warningColor,
+                      color: color,
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
                     ),
@@ -688,15 +686,70 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             ),
             const SizedBox(height: 4),
             Text(
-              webDav
-                  ? l10n.webdavLanHttpWarningMessage
-                  : l10n.lanHttpWarningMessage,
+              message,
               style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
             ),
           ],
         ),
       ),
     );
+  }
+
+  /// Avviso persistente per un server http in rete privata locale
+  /// (issue #11): password, token e note viaggiano non cifrati sulla
+  /// LAN. Mai mostrato per https o loopback.
+  Widget _buildLanHttpWarning(
+    ThemeData theme,
+    AppLocalizations l10n, {
+    bool webDav = false,
+  }) {
+    return _buildWarningBox(
+      theme,
+      title: webDav ? l10n.webdavLanHttpWarningTitle : l10n.lanHttpWarningTitle,
+      message: webDav
+          ? l10n.webdavLanHttpWarningMessage
+          : l10n.lanHttpWarningMessage,
+      color: theme.warningColor,
+    );
+  }
+
+  /// Hint preventivo rosso nel form: http verso un nome di server con
+  /// blocco attivo verrà rifiutato; detto mentre si digita, prima di
+  /// compilare credenziali e premere collega.
+  Widget _buildHttpNameBlockedHint(ThemeData theme, AppLocalizations l10n) {
+    return _buildWarningBox(
+      theme,
+      title: l10n.httpServerNameBlockedHintTitle,
+      message: l10n.httpServerNameBlockedHintMessage,
+      color: theme.dangerColor,
+      icon: Icons.gpp_bad_outlined,
+    );
+  }
+
+  /// Avviso sotto il campo URL dei form, secondo il toggle: nome di
+  /// server in http con blocco attivo = hint rosso preventivo; con
+  /// blocco spento (o IP/nome LAN già classificato) = avviso ambra
+  /// non cifrato. https e loopback: nessun avviso.
+  Widget _buildFormUrlWarning(
+    ThemeData theme,
+    AppLocalizations l10n, {
+    required String text,
+    required bool blockHttpServerNames,
+    bool webDav = false,
+  }) {
+    final Widget? warning;
+    if (httpServerNameHost(text) != null && blockHttpServerNames) {
+      warning = _buildHttpNameBlockedHint(theme, l10n);
+    } else if (isLanHttpServerUrl(
+      text,
+      allowHttpServerName: !blockHttpServerNames,
+    )) {
+      warning = _buildLanHttpWarning(theme, l10n, webDav: webDav);
+    } else {
+      warning = null;
+    }
+    if (warning == null) return const SizedBox.shrink();
+    return Padding(padding: const EdgeInsets.only(top: 12), child: warning);
   }
 
   /// Conferma esplicita prima di inviare credenziali a un server http
@@ -722,6 +775,151 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             style: _dialogFilledButtonStyle(),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.lanHttpConfirmAction),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true && mounted;
+  }
+
+  /// Card SICUREZZA: switch del blocco http verso nomi di server.
+  /// Azionabile anche da disconnessi (serve prima di collegarsi a
+  /// http://nas.casa), a differenza dei trigger di sincronizzazione.
+  /// Switch controllato, mai ottimistico: spegnerlo apre il dialog di
+  /// conferma e il valore cambia solo se l'utente conferma e il
+  /// provider persiste; annullare lascia tutto com'era.
+  Widget _buildSecurityCard(
+    ThemeData theme,
+    SyncConfig syncConfig,
+    AppLocalizations l10n,
+  ) {
+    final blocked = syncConfig.blockHttpServerNames;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          children: [
+            SwitchListTile(
+              secondary: Icon(
+                blocked ? Icons.shield_outlined : Icons.gpp_bad_outlined,
+                color: blocked ? null : theme.dangerColor,
+              ),
+              title: Text(l10n.blockHttpServerNamesTitle),
+              subtitle: Text(
+                blocked
+                    ? l10n.blockHttpServerNamesOnDesc
+                    : l10n.blockHttpServerNamesOffDesc,
+              ),
+              value: blocked,
+              onChanged: (value) => _onBlockHttpServerNamesChanged(value, l10n),
+            ),
+            if (!blocked)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: _buildWarningBox(
+                  theme,
+                  title: l10n.blockHttpServerNamesOffWarningTitle,
+                  message: l10n.blockHttpServerNamesOffWarningMessage,
+                  color: theme.dangerColor,
+                  icon: Icons.gpp_bad_outlined,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Riattivazione immediata, senza dialog né snackbar. Disattivazione
+  /// solo dopo il dialog rosso, ogni volta: nessuna conferma nel core,
+  /// il provider persiste subito il valore confermato qui.
+  Future<void> _onBlockHttpServerNamesChanged(
+    bool value,
+    AppLocalizations l10n,
+  ) async {
+    final notifier = ref.read(syncProvider.notifier);
+    if (value) {
+      await notifier.setBlockHttpServerNames(true);
+      return;
+    }
+    if (_blockHttpDialogOpen) return;
+    _blockHttpDialogOpen = true;
+    try {
+      final confirmed = await _confirmDisableBlockHttpServerNames(l10n);
+      if (confirmed && mounted) {
+        await notifier.setBlockHttpServerNames(false);
+      }
+    } finally {
+      _blockHttpDialogOpen = false;
+    }
+  }
+
+  /// Dialog di disattivazione: effetto nel titolo, blocchi rossi per
+  /// credenziali/note in chiaro, impersonazione da parte della rete e
+  /// TOCTOU DNS; blocco normale per solo-privati/pubblico vietato e
+  /// persistenza dello stato spento con avvisi. Annulla è l'azione
+  /// primaria con autofocus, la conferma è un TextButton danger
+  /// nominato per effetto. Contenuto scorrevole a textScale alto.
+  Future<bool> _confirmDisableBlockHttpServerNames(
+    AppLocalizations l10n,
+  ) async {
+    final theme = Theme.of(context);
+    Widget dangerBlock(String title, String message) => _buildWarningBox(
+      theme,
+      title: title,
+      message: message,
+      color: theme.dangerColor,
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        // scrollable: a 320dp/textScale alto titolo+contenuto
+        // scorrono e le azioni restano visibili, senza overflow.
+        scrollable: true,
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Theme.of(dialogContext).dangerColor,
+        ),
+        title: Text(l10n.blockHttpServerNamesDisableTitle),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(l10n.blockHttpServerNamesDisableIntro),
+            const SizedBox(height: 12),
+            dangerBlock(
+              l10n.blockHttpServerNamesDisableClearTextTitle,
+              l10n.blockHttpServerNamesDisableClearTextMessage,
+            ),
+            const SizedBox(height: 12),
+            dangerBlock(
+              l10n.blockHttpServerNamesDisableImpersonationTitle,
+              l10n.blockHttpServerNamesDisableImpersonationMessage,
+            ),
+            const SizedBox(height: 12),
+            Text(l10n.blockHttpServerNamesDisablePrivateOnlyMessage),
+            const SizedBox(height: 12),
+            dangerBlock(
+              l10n.blockHttpServerNamesDisableDnsRaceTitle,
+              l10n.blockHttpServerNamesDisableDnsRaceMessage,
+            ),
+            const SizedBox(height: 12),
+            Text(l10n.blockHttpServerNamesDisableStaysOffMessage),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            autofocus: true,
+            style: _dialogFilledButtonStyle(),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            style: _dialogTextButtonStyle(
+              foregroundColor: Theme.of(dialogContext).dangerColor,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.blockHttpServerNamesDisableAction),
           ),
         ],
       ),
@@ -774,6 +972,11 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
         children: [
           SettingsSectionHeader(l10n.accountServerSection),
           _buildAccountCard(context, theme, syncConfig, l10n),
+
+          const SizedBox(height: 24),
+
+          SettingsSectionHeader(l10n.syncSecuritySection),
+          _buildSecurityCard(theme, syncConfig, l10n),
 
           const SizedBox(height: 24),
 
@@ -1285,12 +1488,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
                   ),
                 ],
               ],
-              // Avviso persistente anche a connessione già configurata.
+              // Avviso persistente anche a connessione già configurata,
+              // sempre: anche con blocco riattivato dopo il
+              // collegamento a un nome di server (allowHttpServerName
+              // qui classifica solo l'avviso, la rete resta gated).
               // WebDAV: dal flag tipizzato, mai da serverUrl (solo
               // backend, vuoto sul WebDAV).
               if (syncConfig.isWebDav
                   ? syncConfig.webdavIsLanHttp
-                  : isLanHttpServerUrl(syncConfig.serverUrl)) ...[
+                  : isLanHttpServerUrl(
+                      syncConfig.serverUrl,
+                      allowHttpServerName: true,
+                    )) ...[
                 const SizedBox(height: 12),
                 _buildLanHttpWarning(theme, l10n, webDav: syncConfig.isWebDav),
               ],
@@ -1580,18 +1789,18 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             prefixIcon: const Icon(Icons.cloud_outlined, size: 20),
           ),
         ),
-        // Avviso LAN dedicato, in tempo reale mentre si digita.
+        // Avviso in tempo reale mentre si digita, secondo il toggle
+        // sicurezza: hint rosso se nome http bloccato, ambra se
+        // ammesso/non cifrato.
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: _webDavUrlController,
-          builder: (context, value, child) {
-            if (!isLanHttpServerUrl(value.text)) {
-              return const SizedBox.shrink();
-            }
-            return Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: _buildLanHttpWarning(theme, l10n, webDav: true),
-            );
-          },
+          builder: (context, value, child) => _buildFormUrlWarning(
+            theme,
+            l10n,
+            text: value.text,
+            blockHttpServerNames: syncConfig.blockHttpServerNames,
+            webDav: true,
+          ),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -2043,7 +2252,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       urlError = l10n.requiredField;
     } else {
       try {
-        cleanedUrl = cleanServerUrl(rawUrl);
+        cleanedUrl = cleanServerUrl(
+          rawUrl,
+          allowHttpServerName: !ref.read(syncProvider).blockHttpServerNames,
+        );
       } on ServerUrlException catch (e) {
         urlError = switch (e.problem) {
           ServerUrlProblem.scheme => l10n.webdavAddressInvalid,
@@ -2160,7 +2372,10 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
       // cartella effettiva (dal path DAV preciso, se presente).
       host: _originForDisplay(url),
       folder: _effectiveFolderForDisplay(url, folder),
-      lanHttp: isLanHttpServerUrl(url),
+      lanHttp: isLanHttpServerUrl(
+        url,
+        allowHttpServerName: !ref.read(syncProvider).blockHttpServerNames,
+      ),
     );
     if (!confirmedSend || !context.mounted) return;
 
@@ -2397,8 +2612,12 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
     // credenziali in chiaro. Solo se l'URL è altrimenti valido,
     // così un URL sbagliato mostra subito il suo errore.
     var lanHttp = false;
+    final allowHttpServerName = !ref.read(syncProvider).blockHttpServerNames;
     try {
-      lanHttp = isLanHttpServerUrl(cleanServerUrl(serverUrl));
+      lanHttp = isLanHttpServerUrl(
+        cleanServerUrl(serverUrl, allowHttpServerName: allowHttpServerName),
+        allowHttpServerName: allowHttpServerName,
+      );
     } on ServerUrlException {
       lanHttp = false;
     }
@@ -2493,20 +2712,17 @@ class _AccountSyncSectionState extends ConsumerState<AccountSyncSection> {
             prefixIcon: const Icon(Icons.dns_outlined, size: 20),
           ),
         ),
-        // Avviso in tempo reale mentre si digita l'URL: compare
-        // solo per http in rete privata locale, mai per https o
-        // loopback.
+        // Avviso in tempo reale mentre si digita l'URL, secondo il
+        // toggle sicurezza: hint rosso se nome http bloccato, ambra
+        // se ammesso/non cifrato; mai per https o loopback.
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: _serverUrlController,
-          builder: (context, value, child) {
-            if (!isLanHttpServerUrl(value.text)) {
-              return const SizedBox.shrink();
-            }
-            return Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: _buildLanHttpWarning(theme, l10n),
-            );
-          },
+          builder: (context, value, child) => _buildFormUrlWarning(
+            theme,
+            l10n,
+            text: value.text,
+            blockHttpServerNames: syncConfig.blockHttpServerNames,
+          ),
         ),
         const SizedBox(height: 12),
         TextField(

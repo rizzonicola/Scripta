@@ -1406,13 +1406,14 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       webdavHost: () => isWebDav && savedWebDav != null
           ? Uri.tryParse(savedWebDav.url)?.host
           : null,
+      // Connessione esistente: l'avviso non cifrato vale sempre,
+      // anche se il blocco è stato riattivato dopo il collegamento
+      // (allowHttpServerName qui classifica solo l'avviso; la rete
+      // resta fermata dal gate finché il blocco è attivo).
       webdavIsLanHttp:
           isWebDav &&
           savedWebDav != null &&
-          isLanHttpServerUrl(
-            savedWebDav.url,
-            allowHttpServerName: !blockHttpServerNames,
-          ),
+          isLanHttpServerUrl(savedWebDav.url, allowHttpServerName: true),
       webdavErrorKind: () => null,
       webdavConnectError: () => identityMismatch && isWebDav
           ? WebDavConnectError.accountSwitchConfirmationRequired
@@ -3711,6 +3712,32 @@ class SyncNotifier extends StateNotifier<SyncConfig>
     state = state.copyWith(blockHttpServerNames: value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefBlockHttpServerNames, value);
+    // Ricalcolo avviso non cifrato della connessione WebDAV esistente:
+    // vale sempre, in entrambe le direzioni del toggle (a blocco
+    // riattivato la rete si ferma, ma l'avviso sulla connessione
+    // configurata resta; a blocco spento deve comparire anche se il
+    // flag era stato calcolato a blocco attivo). Solo se la
+    // connessione attiva è ancora quella letta dalle credenziali.
+    if (!mounted || !state.isWebDav || !state.isAuthenticated) return;
+    try {
+      final credentials = await _secureStorage.getWebDavCredentials();
+      if (!mounted ||
+          credentials == null ||
+          !state.isWebDav ||
+          !state.isAuthenticated ||
+          Uri.tryParse(credentials.url)?.host != state.webdavHost) {
+        return;
+      }
+      state = state.copyWith(
+        webdavIsLanHttp: isLanHttpServerUrl(
+          credentials.url,
+          allowHttpServerName: true,
+        ),
+      );
+    } catch (_) {
+      // Avviso best-effort: il toggle è già persistito, un errore di
+      // lettura credenziali non deve farlo fallire.
+    }
   }
 
   /// Notifica una modifica locale di posizionamento (ordine cartelle, criteri
@@ -4929,9 +4956,11 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         state = state.copyWith(
           isOnline: true,
           isSyncing: false,
+          // Avviso sempre per la connessione esistente, anche a
+          // blocco riattivato (classificazione, non autorizzazione).
           webdavIsLanHttp: isLanHttpServerUrl(
             credentials.url,
-            allowHttpServerName: !state.blockHttpServerNames,
+            allowHttpServerName: true,
           ),
           webdavErrorKind: () => null,
           webdavConnectError: () => null,

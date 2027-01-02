@@ -284,6 +284,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncTogglesSection => 'SYNC TRIGGERS';
 
   @override
+  String get syncSecuritySection => 'SECURITY';
+
+  @override
   String get manualSync => 'Manual Synchronization';
 
   @override
@@ -398,8 +401,79 @@ class AppLocalizationsEn extends AppLocalizations {
   String get lanHttpConfirmAction => 'Connect anyway';
 
   @override
+  String get blockHttpServerNamesTitle =>
+      'Block unencrypted HTTP to server names';
+
+  @override
+  String get blockHttpServerNamesOnDesc =>
+      'http:// to a server name (for example nas.home) is blocked. Use https:// or a numeric private address. http:// to public addresses is always forbidden.';
+
+  @override
+  String get blockHttpServerNamesOffDesc =>
+      'http:// to a server name (for example nas.home) is allowed only if it resolves exclusively to private/local addresses. http:// to public addresses is always forbidden.';
+
+  @override
+  String get blockHttpServerNamesOffWarningTitle =>
+      'Protection off: unencrypted HTTP to server names allowed';
+
+  @override
+  String get blockHttpServerNamesOffWarningMessage =>
+      'Credentials and notes can travel unencrypted to a server name such as nas.home. It stays off until you turn it back on; http:// to public addresses remains forbidden.';
+
+  @override
+  String get blockHttpServerNamesDisableTitle =>
+      'Allow unencrypted HTTP to server names?';
+
+  @override
+  String get blockHttpServerNamesDisableIntro =>
+      'If you turn this protection off, Scripta will accept http:// addresses with a server name, for example http://nas.home, when the name resolves exclusively to private/local addresses.';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextTitle =>
+      'Credentials and notes travel unencrypted';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextMessage =>
+      'Your password or app password, access token and notes travel in clear text and can be read or changed by anyone on the same network.';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationTitle =>
+      'The network can impersonate your server';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationMessage =>
+      'Another device, the router or DNS can answer instead of your real server, collect your credentials and feed Scripta altered data. Unencrypted HTTP has no certificate to verify the server identity.';
+
+  @override
+  String get blockHttpServerNamesDisablePrivateOnlyMessage =>
+      'Only private/local addresses: if the server name resolves to any public address, the connection is refused. http:// to public addresses remains always forbidden.';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceTitle =>
+      'DNS can change after the check (TOCTOU)';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceMessage =>
+      'Scripta checks the resolution before every sync, but the answer can change before the connection, and Scripta cannot guarantee the connection uses the checked answer.';
+
+  @override
+  String get blockHttpServerNamesDisableStaysOffMessage =>
+      'The protection stays off until you turn it back on, with warnings visible while it is off. Turning it off again will ask for this confirmation again.';
+
+  @override
+  String get blockHttpServerNamesDisableAction => 'Turn off the protection';
+
+  @override
+  String get httpServerNameBlockedHintTitle =>
+      'Blocked: http:// to a server name';
+
+  @override
+  String get httpServerNameBlockedHintMessage =>
+      'The “Block unencrypted HTTP to server names” setting is on, so this address will be refused. Use https://, a numeric private address, or turn that setting off in the Security section below.';
+
+  @override
   String get syncErrorHttpNameBlockedBySetting =>
-      'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+      'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
 
   @override
   String get syncErrorHttpNameNotPrivate =>
@@ -407,7 +481,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webdav_connect_error_httpNameBlockedBySetting =>
-      'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
+      'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.';
 
   @override
   String get webdav_connect_error_httpNameNotPrivate =>

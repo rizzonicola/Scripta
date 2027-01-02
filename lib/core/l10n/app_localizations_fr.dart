@@ -284,6 +284,9 @@ class AppLocalizationsFr extends AppLocalizations {
   String get syncTogglesSection => 'DÉCLENCHEURS DE SYNCHRONISATION';
 
   @override
+  String get syncSecuritySection => 'SÉCURITÉ';
+
+  @override
   String get manualSync => 'Synchronisation Manuelle';
 
   @override
@@ -399,6 +402,77 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get lanHttpConfirmAction => 'Se connecter quand même';
+
+  @override
+  String get blockHttpServerNamesTitle =>
+      'Bloquer HTTP non chiffré vers les noms de serveur';
+
+  @override
+  String get blockHttpServerNamesOnDesc =>
+      'http:// vers un nom de serveur (par exemple nas.maison) est bloqué. Utilisez https:// ou une adresse privée numérique. http:// vers des adresses publiques est toujours interdit.';
+
+  @override
+  String get blockHttpServerNamesOffDesc =>
+      'http:// vers un nom de serveur (par exemple nas.maison) n\'est autorisé que s\'il résout uniquement vers des adresses privées/locales. http:// vers des adresses publiques est toujours interdit.';
+
+  @override
+  String get blockHttpServerNamesOffWarningTitle =>
+      'Protection désactivée : HTTP non chiffré vers les noms de serveur autorisé';
+
+  @override
+  String get blockHttpServerNamesOffWarningMessage =>
+      'Les identifiants et les notes peuvent circuler sans chiffrement vers un nom de serveur comme nas.maison. Elle reste désactivée jusqu\'à réactivation ; http:// vers des adresses publiques reste interdit.';
+
+  @override
+  String get blockHttpServerNamesDisableTitle =>
+      'Autoriser HTTP non chiffré vers les noms de serveur ?';
+
+  @override
+  String get blockHttpServerNamesDisableIntro =>
+      'Si vous désactivez cette protection, Scripta acceptera les adresses http:// avec un nom de serveur, par exemple http://nas.maison, lorsque le nom résout uniquement vers des adresses privées/locales.';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextTitle =>
+      'Les identifiants et les notes circulent sans chiffrement';
+
+  @override
+  String get blockHttpServerNamesDisableClearTextMessage =>
+      'Votre mot de passe ou mot de passe d\'application, votre jeton d\'accès et vos notes circulent en clair et peuvent être lus ou modifiés par toute personne sur le même réseau.';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationTitle =>
+      'Le réseau peut usurper l\'identité de votre serveur';
+
+  @override
+  String get blockHttpServerNamesDisableImpersonationMessage =>
+      'Un autre appareil, le routeur ou le DNS peut répondre à la place de votre vrai serveur, recueillir vos identifiants et fournir des données altérées à Scripta. HTTP non chiffré n\'a aucun certificat pour vérifier l\'identité du serveur.';
+
+  @override
+  String get blockHttpServerNamesDisablePrivateOnlyMessage =>
+      'Adresses privées/locales uniquement : si le nom de serveur résout aussi vers une adresse publique, la connexion est refusée. http:// vers des adresses publiques reste toujours interdit.';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceTitle =>
+      'Le DNS peut changer après le contrôle (TOCTOU)';
+
+  @override
+  String get blockHttpServerNamesDisableDnsRaceMessage =>
+      'Scripta contrôle la résolution avant chaque synchronisation, mais la réponse peut changer avant la connexion et Scripta ne peut pas garantir que la connexion utilise la réponse contrôlée.';
+
+  @override
+  String get blockHttpServerNamesDisableStaysOffMessage =>
+      'La protection reste désactivée jusqu\'à ce que vous la réactiviez, avec des avertissements visibles pendant ce temps. La désactiver à nouveau demandera à nouveau cette confirmation.';
+
+  @override
+  String get blockHttpServerNamesDisableAction => 'Désactiver la protection';
+
+  @override
+  String get httpServerNameBlockedHintTitle =>
+      'Bloqué : http:// vers un nom de serveur';
+
+  @override
+  String get httpServerNameBlockedHintMessage =>
+      'Le réglage « Bloquer HTTP non chiffré vers les noms de serveur » est activé, cette adresse sera donc refusée. Utilisez https://, une adresse privée numérique, ou désactivez ce réglage dans la section Sécurité ci-dessous.';
 
   @override
   String get syncErrorHttpNameBlockedBySetting =>

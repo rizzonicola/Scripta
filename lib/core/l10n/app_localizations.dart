@@ -618,6 +618,12 @@ abstract class AppLocalizations {
   /// **'SYNC TRIGGERS'**
   String get syncTogglesSection;
 
+  /// No description provided for @syncSecuritySection.
+  ///
+  /// In en, this message translates to:
+  /// **'SECURITY'**
+  String get syncSecuritySection;
+
   /// No description provided for @manualSync.
   ///
   /// In en, this message translates to:
@@ -822,10 +828,118 @@ abstract class AppLocalizations {
   /// **'Connect anyway'**
   String get lanHttpConfirmAction;
 
+  /// No description provided for @blockHttpServerNamesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Block unencrypted HTTP to server names'**
+  String get blockHttpServerNamesTitle;
+
+  /// No description provided for @blockHttpServerNamesOnDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'http:// to a server name (for example nas.home) is blocked. Use https:// or a numeric private address. http:// to public addresses is always forbidden.'**
+  String get blockHttpServerNamesOnDesc;
+
+  /// No description provided for @blockHttpServerNamesOffDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'http:// to a server name (for example nas.home) is allowed only if it resolves exclusively to private/local addresses. http:// to public addresses is always forbidden.'**
+  String get blockHttpServerNamesOffDesc;
+
+  /// No description provided for @blockHttpServerNamesOffWarningTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Protection off: unencrypted HTTP to server names allowed'**
+  String get blockHttpServerNamesOffWarningTitle;
+
+  /// No description provided for @blockHttpServerNamesOffWarningMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials and notes can travel unencrypted to a server name such as nas.home. It stays off until you turn it back on; http:// to public addresses remains forbidden.'**
+  String get blockHttpServerNamesOffWarningMessage;
+
+  /// No description provided for @blockHttpServerNamesDisableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow unencrypted HTTP to server names?'**
+  String get blockHttpServerNamesDisableTitle;
+
+  /// No description provided for @blockHttpServerNamesDisableIntro.
+  ///
+  /// In en, this message translates to:
+  /// **'If you turn this protection off, Scripta will accept http:// addresses with a server name, for example http://nas.home, when the name resolves exclusively to private/local addresses.'**
+  String get blockHttpServerNamesDisableIntro;
+
+  /// No description provided for @blockHttpServerNamesDisableClearTextTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials and notes travel unencrypted'**
+  String get blockHttpServerNamesDisableClearTextTitle;
+
+  /// No description provided for @blockHttpServerNamesDisableClearTextMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your password or app password, access token and notes travel in clear text and can be read or changed by anyone on the same network.'**
+  String get blockHttpServerNamesDisableClearTextMessage;
+
+  /// No description provided for @blockHttpServerNamesDisableImpersonationTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The network can impersonate your server'**
+  String get blockHttpServerNamesDisableImpersonationTitle;
+
+  /// No description provided for @blockHttpServerNamesDisableImpersonationMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Another device, the router or DNS can answer instead of your real server, collect your credentials and feed Scripta altered data. Unencrypted HTTP has no certificate to verify the server identity.'**
+  String get blockHttpServerNamesDisableImpersonationMessage;
+
+  /// No description provided for @blockHttpServerNamesDisablePrivateOnlyMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Only private/local addresses: if the server name resolves to any public address, the connection is refused. http:// to public addresses remains always forbidden.'**
+  String get blockHttpServerNamesDisablePrivateOnlyMessage;
+
+  /// No description provided for @blockHttpServerNamesDisableDnsRaceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'DNS can change after the check (TOCTOU)'**
+  String get blockHttpServerNamesDisableDnsRaceTitle;
+
+  /// No description provided for @blockHttpServerNamesDisableDnsRaceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Scripta checks the resolution before every sync, but the answer can change before the connection, and Scripta cannot guarantee the connection uses the checked answer.'**
+  String get blockHttpServerNamesDisableDnsRaceMessage;
+
+  /// No description provided for @blockHttpServerNamesDisableStaysOffMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The protection stays off until you turn it back on, with warnings visible while it is off. Turning it off again will ask for this confirmation again.'**
+  String get blockHttpServerNamesDisableStaysOffMessage;
+
+  /// No description provided for @blockHttpServerNamesDisableAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off the protection'**
+  String get blockHttpServerNamesDisableAction;
+
+  /// No description provided for @httpServerNameBlockedHintTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked: http:// to a server name'**
+  String get httpServerNameBlockedHintTitle;
+
+  /// No description provided for @httpServerNameBlockedHintMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The “Block unencrypted HTTP to server names” setting is on, so this address will be refused. Use https://, a numeric private address, or turn that setting off in the Security section below.'**
+  String get httpServerNameBlockedHintMessage;
+
   /// No description provided for @syncErrorHttpNameBlockedBySetting.
   ///
   /// In en, this message translates to:
-  /// **'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
+  /// **'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
   String get syncErrorHttpNameBlockedBySetting;
 
   /// No description provided for @syncErrorHttpNameNotPrivate.
@@ -837,7 +951,7 @@ abstract class AppLocalizations {
   /// No description provided for @webdav_connect_error_httpNameBlockedBySetting.
   ///
   /// In en, this message translates to:
-  /// **'Connection blocked: http:// to a server name is blocked by the \"Block unencrypted HTTP to server names\" setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
+  /// **'Connection blocked: http:// to a server name is blocked by the “Block unencrypted HTTP to server names” setting. Use https://, a numeric private address, or turn that setting off in sync settings.'**
   String get webdav_connect_error_httpNameBlockedBySetting;
 
   /// No description provided for @webdav_connect_error_httpNameNotPrivate.
