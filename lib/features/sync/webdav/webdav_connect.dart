@@ -188,12 +188,15 @@ class WebDavResolvedTarget {
 
 typedef WebDavHttpClientFactory = http.Client Function();
 
+/// [allowHttpServerName] è un callback riletto dal client a ogni
+/// richiesta (come backend/blob): riattivare il blocco a metà
+/// giro/probe/trasferimento ferma le nuove richieste in chiaro.
 WebDavClient makeWebDavClient({
   required String url,
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
-  bool allowHttpServerName = false,
+  bool Function()? allowHttpServerName,
 }) => WebDavClient(
   baseUrl: url,
   allowHttpServerName: allowHttpServerName,
@@ -318,15 +321,18 @@ Future<WebDavResolvedTarget> resolveWebDavTarget({
   required String password,
   String folder = 'Scripta',
   WebDavHttpClientFactory? httpClientFactory,
-  bool allowHttpServerName = false,
+  bool Function()? allowHttpServerName,
 }) async {
+  // Candidati/forma: valore corrente; la rete del probe resta
+  // guardata per-richiesta dal callback passato ai client.
+  final allowNow = allowHttpServerName?.call() ?? false;
   final candidates = webDavUrlCandidates(
     url,
     username,
     folder: folder,
-    allowHttpServerName: allowHttpServerName,
+    allowHttpServerName: allowNow,
   );
-  final exact = _clean(url, allowHttpServerName: allowHttpServerName);
+  final exact = _clean(url, allowHttpServerName: allowNow);
   final successes = <WebDavResolvedTarget>[];
   WebDavException? exactError;
   WebDavException? lastError;
@@ -409,7 +415,7 @@ Future<WebDavResolvedTarget> _probeCandidate(
   required String username,
   required String password,
   WebDavHttpClientFactory? httpClientFactory,
-  bool allowHttpServerName = false,
+  bool Function()? allowHttpServerName,
 }) async {
   final client = makeWebDavClient(
     url: candidate,

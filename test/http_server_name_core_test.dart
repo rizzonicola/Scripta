@@ -3,6 +3,7 @@
 // rete reale), persistenza e comportamento con sessione attiva.
 // UI/dialog/l10n dello switch hanno i loro widget test separati.
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,7 @@ import 'package:scripta/features/attachments/services/attachment_store.dart';
 import 'package:scripta/features/sync/models/sync_config.dart';
 import 'package:scripta/features/sync/providers/sync_provider.dart';
 import 'package:scripta/features/sync/services/sync_api_service.dart';
+import 'package:scripta/features/sync/webdav/webdav_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_webdav_server.dart';
@@ -277,6 +279,97 @@ void main() {
         LocalNetworkPermissionResult.httpNameNotPrivate,
       );
       expect(calls, isEmpty);
+    });
+  });
+
+  group('client WebDAV: callback riletto per-richiesta', () {
+    const baseSegments = ['remote.php', 'dav', 'files', 'user', 'Scripta'];
+    const baseUrl = 'http://nas.casa:8080/remote.php/dav/files/user/Scripta';
+    final blocked = throwsA(
+      isA<WebDavConnectException>().having(
+        (e) => e.error,
+        'error',
+        WebDavConnectError.httpNameBlockedBySetting,
+      ),
+    );
+
+    test('riattivazione a client costruito: nessuna nuova richiesta '
+        '(PROPFIND, download e upload streaming allegati)', () async {
+      final server = FakeWebDavServer()..seedCollection(baseSegments);
+      var allow = true;
+      final client = WebDavClient(
+        baseUrl: baseUrl,
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+        allowHttpServerName: () => allow,
+      );
+      await client.propfind(const [], depth: 0);
+      expect(server.requests, hasLength(1));
+      expect(client.isLanHttp, isTrue);
+
+      // Riattivazione: il client già costruito non manda più nulla
+      // in chiaro, in nessun percorso di invio.
+      allow = false;
+      expect(
+        client.isLanHttp,
+        isTrue,
+        reason: 'avviso sulla connessione esistente: resta',
+      );
+      await expectLater(client.propfind(const [], depth: 0), blocked);
+      await expectLater(
+        client.download(const ['attachments', 'blob.pdf'], maxBytes: 10),
+        blocked,
+      );
+      var sourceListened = false;
+      Stream<List<int>> source() async* {
+        sourceListened = true;
+        yield [1, 2, 3];
+      }
+
+      await expectLater(
+        client.putStreamAtomically(
+          const ['attachments', 'blob.pdf'],
+          source(),
+          contentLength: 3,
+        ),
+        blocked,
+      );
+      expect(sourceListened, isFalse, reason: 'stream nemmeno consumato');
+      expect(server.requests, hasLength(1));
+    });
+
+    test('riattivazione durante upload allegato: il PUT temp in volo '
+        'finisce, MOVE e cleanup non partono', () async {
+      final server = FakeWebDavServer()
+        ..seedCollection([...baseSegments, 'attachments']);
+      var allow = true;
+      server.intercept = (request) {
+        if (request.method == 'PUT') allow = false;
+        return null;
+      };
+      final client = WebDavClient(
+        baseUrl: baseUrl,
+        username: 'user',
+        password: 'app-password',
+        httpClient: server.client,
+        allowHttpServerName: () => allow,
+      );
+      await expectLater(
+        client.putStreamAtomically(
+          const ['attachments', 'blob.pdf'],
+          Stream.value([1, 2, 3]),
+          contentLength: 3,
+        ),
+        blocked,
+      );
+      expect(server.requests.map((r) => r.method), [
+        'PUT',
+      ], reason: 'solo la richiesta già in volo: niente MOVE/DELETE');
+      expect(
+        server.exists([...baseSegments, 'attachments', 'blob.pdf']),
+        isFalse,
+      );
     });
   });
 
@@ -556,6 +649,129 @@ void main() {
         container.read(syncProvider).lastSyncMessageReason,
         SyncMessageReason.httpNameBlockedBySetting,
       );
+    });
+
+    // Sessione WebDAV http-nome attiva (blocco spento, nome privato):
+    // base comune dei tre test di riattivazione/risoluzione.
+    Future<ProviderContainer> connectWebDavHttpName() async {
+      SharedPreferences.setMockInitialValues({
+        'scripta_sync_on_launch': false,
+        'scripta_block_http_server_names': false,
+      });
+      webdavServer.seedCollection([
+        'remote.php',
+        'dav',
+        'files',
+        'user',
+        'Scripta',
+      ]);
+      final container = makeContainer();
+      final notifier = container.read(syncProvider.notifier);
+      await notifier.initialized;
+      expect(
+        await notifier.connectWebDav(
+          url: 'http://nas.casa:8080',
+          username: 'user',
+          password: 'app-password',
+          confirmPreview: (_) async => true,
+        ),
+        isTrue,
+      );
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.webdavIsLanHttp, isTrue);
+      webdavServer.requests.clear();
+      requests.clear();
+      resolved.clear();
+      return container;
+    }
+
+    test('WebDAV sessione attiva: riattivare il blocco ferma il sync, '
+        'zero richieste, sessione conservata; disattivando riprende', () async {
+      final container = await connectWebDavHttpName();
+      final notifier = container.read(syncProvider.notifier);
+
+      await notifier.setBlockHttpServerNames(true);
+      expect(await notifier.triggerSync(manual: true), isFalse);
+      expect(webdavServer.requests, isEmpty);
+      expect(resolved, isEmpty, reason: 'blocco attivo: niente DNS');
+      var state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.webdavIsLanHttp, isTrue, reason: 'avviso resta');
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpNameBlockedBySetting,
+      );
+      expect(storage.webdav, isNotNull);
+
+      await notifier.setBlockHttpServerNames(false);
+      expect(await notifier.triggerSync(manual: true), isTrue);
+      state = container.read(syncProvider);
+      expect(state.isAuthenticated, isTrue);
+      expect(webdavServer.requests, isNotEmpty);
+    });
+
+    test('WebDAV nome che risolve pubblico al sync: zero richieste, '
+        'sessione conservata', () async {
+      final container = await connectWebDavHttpName();
+      final notifier = container.read(syncProvider.notifier);
+
+      resolverAddresses = ['8.8.8.8'];
+      expect(await notifier.triggerSync(manual: true), isFalse);
+      expect(webdavServer.requests, isEmpty);
+      // Gate del giro (ed eventuale pump allegati): solo risoluzione
+      // del nome, nessuna richiesta.
+      expect(resolved, isNotEmpty);
+      expect(resolved.toSet(), {'nas.casa'});
+      final state = container.read(syncProvider);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.lastSyncMessageReason, SyncMessageReason.httpNameNotPrivate);
+      expect(storage.webdav, isNotNull);
+
+      resolverAddresses = ['192.168.1.10'];
+      expect(await notifier.triggerSync(manual: true), isTrue);
+    });
+
+    test('WebDAV riattivazione a metà giro: la richiesta in volo '
+        'finisce, nessuna nuova richiesta in chiaro', () async {
+      final container = await connectWebDavHttpName();
+      final notifier = container.read(syncProvider.notifier);
+
+      // L'utente riattiva il blocco mentre la prima richiesta del
+      // giro (GET manifest del no-op) è in volo: le PROPFIND
+      // successive non devono partire.
+      var flipped = false;
+      webdavServer.intercept = (request) {
+        if (!flipped) {
+          flipped = true;
+          unawaited(notifier.setBlockHttpServerNames(true));
+        }
+        return null;
+      };
+      expect(await notifier.triggerSync(manual: true), isFalse);
+      expect(webdavServer.requests, hasLength(1));
+      expect(webdavServer.requests.single.method, 'GET');
+      final state = container.read(syncProvider);
+      expect(state.blockHttpServerNames, isTrue);
+      expect(state.isWebDav, isTrue);
+      expect(state.isAuthenticated, isTrue);
+      expect(state.isOnline, isFalse);
+      expect(
+        state.webdavConnectError,
+        WebDavConnectError.httpNameBlockedBySetting,
+      );
+      expect(
+        state.lastSyncMessageReason,
+        SyncMessageReason.httpNameBlockedBySetting,
+      );
+      expect(storage.webdav, isNotNull);
+
+      webdavServer.intercept = null;
+      await notifier.setBlockHttpServerNames(false);
+      expect(await notifier.triggerSync(manual: true), isTrue);
     });
   });
 }

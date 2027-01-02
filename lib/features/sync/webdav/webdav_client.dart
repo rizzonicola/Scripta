@@ -308,11 +308,14 @@ class WebDavClient {
     http.Client? httpClient,
     this.timeout = kWebDavDefaultTimeout,
     bool normalizeAppPassword = false,
-    bool allowHttpServerName = false,
+    bool Function()? allowHttpServerName,
   }) : _base = Uri.parse(
-         _cleanOrThrow(baseUrl, allowHttpServerName: allowHttpServerName),
+         _cleanOrThrow(
+           baseUrl,
+           allowHttpServerName: allowHttpServerName?.call() ?? false,
+         ),
        ),
-       _allowHttpServerName = allowHttpServerName,
+       _allowHttpServerName = allowHttpServerName ?? (() => false),
        _username = username.trim(),
        _password = normalizeAppPassword
            ? normalizeWebDavAppPassword(password)
@@ -329,11 +332,21 @@ class WebDavClient {
 
   final Uri _base;
 
-  /// Opt-in http verso nomi di server al momento della costruzione.
-  /// Non è l'autorizzazione di rete: il gate unico del provider
-  /// risolve il nome fail-closed prima di ogni giro; un client
-  /// costruito col blocco attivo rifiuta il nome già qui.
-  final bool _allowHttpServerName;
+  /// Opt-in http verso nomi di server, riletto a ogni richiesta
+  /// dallo stato corrente (default: blocco attivo), come backend e
+  /// blob: riattivare il blocco a metà giro/trasferimento ferma le
+  /// NUOVE richieste in chiaro con errore tipizzato, senza dover
+  /// ricostruire il client. Non è l'autorizzazione di rete: il gate
+  /// unico del provider risolve il nome fail-closed prima di ogni
+  /// giro; un client costruito col blocco attivo rifiuta il nome
+  /// già in costruzione. Una richiesta già in volo non viene
+  /// interrotta: il controllo è prima di ogni invio.
+  final bool Function() _allowHttpServerName;
+
+  /// La base è http verso un nome di server (perimetro dell'opt-in):
+  /// calcolato una volta, la base non cambia mai.
+  late final bool _isHttpServerName =
+      httpServerNameHost(_base.toString()) != null;
   final String _username;
   final String _password;
   final http.Client _client;
@@ -356,10 +369,12 @@ class WebDavClient {
   /// contiene lo username). Senza password.
   String get identityKey => '$_base|$_username';
   bool get isHttps => _base.scheme == 'https';
-  bool get isLanHttp => isLanHttpServerUrl(
-    _base.toString(),
-    allowHttpServerName: _allowHttpServerName,
-  );
+
+  /// Classificazione per l'avviso non cifrato, non autorizzazione:
+  /// una base http-nome esiste solo se ammessa in costruzione, e
+  /// l'avviso resta anche a blocco riattivato (come nella card).
+  bool get isLanHttp =>
+      isLanHttpServerUrl(_base.toString(), allowHttpServerName: true);
 
   void close() {
     if (_ownsClient) _client.close();
@@ -393,6 +408,19 @@ class WebDavClient {
 
   // --- Trasporto -----------------------------------------------------------
 
+  /// Riverifica per-richiesta dell'opt-in http-nome: se l'utente ha
+  /// riattivato il blocco dopo la costruzione, nessuna nuova
+  /// richiesta in chiaro parte (nemmeno cleanup temp o MOVE di un
+  /// trasferimento già iniziato) e l'errore è quello tipizzato del
+  /// gate, così card e motivo restano quelli dello switch.
+  void _requireHttpNameStillAllowed() {
+    if (_isHttpServerName && !_allowHttpServerName()) {
+      throw const WebDavConnectException(
+        WebDavConnectError.httpNameBlockedBySetting,
+      );
+    }
+  }
+
   Future<http.Response> _send(
     String method,
     List<String> segments, {
@@ -402,6 +430,7 @@ class WebDavClient {
     int maxBodyBytes = kHttpSmallBodyMaxBytes,
     bool discardBody = false,
   }) async {
+    _requireHttpNameStillAllowed();
     final request = http.Request(
       method,
       _uriFor(segments, collection: collection),
@@ -577,6 +606,9 @@ class WebDavClient {
         await delete(probe);
       } on WebDavException {
         // Cleanup best-effort: un probe residuo è innocuo e riconoscibile.
+      } on WebDavConnectException {
+        // Blocco http-nome riattivato: il cleanup non parte in
+        // chiaro e non maschera l'esito del test.
       }
     }
   }
@@ -1036,6 +1068,7 @@ class WebDavClient {
     Duration totalTimeout = const Duration(hours: 2),
   }) async {
     _requireSegments(segments);
+    _requireHttpNameStillAllowed();
     final strong = strongETagOrNull(ifNoneMatch);
     final request = http.Request('GET', _uriFor(segments))
       ..followRedirects = false
@@ -1165,6 +1198,9 @@ class WebDavClient {
     if (contentLength < 0) {
       throw const WebDavException(WebDavErrorKind.invalidConfig);
     }
+    // Prima di ascoltare la sorgente: a blocco riattivato lo stream
+    // locale non viene nemmeno consumato.
+    _requireHttpNameStillAllowed();
     final request = http.StreamedRequest('PUT', _uriFor(segments))
       ..followRedirects = false
       ..maxRedirects = 0
@@ -1368,6 +1404,9 @@ class WebDavClient {
       await delete(segments);
     } on WebDavException {
       // Best-effort: la pulizia §6.12 rimuove i temp vecchi.
+    } on WebDavConnectException {
+      // Blocco http-nome riattivato: niente DELETE in chiaro, il
+      // temp resta alla pulizia §6.12 e l'errore originale vince.
     }
   }
 

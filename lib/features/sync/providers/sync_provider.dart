@@ -1752,7 +1752,10 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   WebDavClient _makeWebDavClient(StoredWebDavCredentials credentials) =>
       makeWebDavClient(
         url: credentials.url,
-        allowHttpServerName: !state.blockHttpServerNames,
+        // Callback live, non bool catturato: riattivare il blocco a
+        // metà giro/trasferimento/watchdog ferma le nuove richieste
+        // in chiaro del client già costruito (come backend/blob).
+        allowHttpServerName: () => !state.blockHttpServerNames,
         username: credentials.username,
         password: credentials.appPassword,
         httpClientFactory: _webDavHttpClientFactory,
@@ -1891,6 +1894,12 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         }
       }
       throw _mapWebDavTransferFailure(e);
+    } on WebDavConnectException {
+      // Blocco http-nome riattivato a metà trasferimento: nessuna
+      // nuova richiesta in chiaro (guardia per-richiesta del
+      // client); failure di rete non permanente, la pump riprova
+      // solo col gate di nuovo superato.
+      throw const WebDavTransferFailure(TransferError.network);
     } finally {
       client.close();
     }
@@ -3107,7 +3116,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       password: password,
       folder: folder,
       httpClientFactory: _webDavHttpClientFactory,
-      allowHttpServerName: !state.blockHttpServerNames,
+      allowHttpServerName: () => !state.blockHttpServerNames,
     );
     final credentials = StoredWebDavCredentials(
       url: target.url,
@@ -3215,7 +3224,7 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         password: password,
         folder: folder,
         httpClientFactory: _webDavHttpClientFactory,
-        allowHttpServerName: !state.blockHttpServerNames,
+        allowHttpServerName: () => !state.blockHttpServerNames,
       );
       if (!_isCurrentSession(generation)) return false;
       final credentials = StoredWebDavCredentials(
@@ -3707,11 +3716,29 @@ class SyncNotifier extends StateNotifier<SyncConfig>
   /// conferma con avvisi rossi è della UI: qui si persiste e basta,
   /// in entrambe le direzioni. Riattivarlo con una sessione
   /// http-nome attiva NON la cancella: il gate ferma ogni rete verso
-  /// quel server con errore esplicito finché resta attivo.
+  /// quel server con errore esplicito finché resta attivo. Lo stato
+  /// cambia subito (sincrono): è ciò che ferma anche un giro già in
+  /// corso, via callback per-richiesta dei client.
+  ///
+  /// Persistenza fallita (setBool false o eccezione): fail-closed.
+  /// Una disattivazione non persistita viene annullata in sessione
+  /// (lo switch controllato torna su, nessun opt-in che al riavvio
+  /// sparirebbe in silenzio); una riattivazione non persistita
+  /// resta attiva in sessione — mai riaprire il chiaro per un
+  /// errore di scrittura — anche se al riavvio varrebbe il valore
+  /// su disco.
   Future<void> setBlockHttpServerNames(bool value) async {
     state = state.copyWith(blockHttpServerNames: value);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefBlockHttpServerNames, value);
+    var persisted = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      persisted = await prefs.setBool(_prefBlockHttpServerNames, value);
+    } catch (_) {
+      persisted = false;
+    }
+    if (!persisted && !value && mounted && !state.blockHttpServerNames) {
+      state = state.copyWith(blockHttpServerNames: true);
+    }
     // Ricalcolo avviso non cifrato della connessione WebDAV esistente:
     // vale sempre, in entrambe le direzioni del toggle (a blocco
     // riattivato la rete si ferma, ma l'avviso sulla connessione
@@ -3735,8 +3762,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         ),
       );
     } catch (_) {
-      // Avviso best-effort: il toggle è già persistito, un errore di
-      // lettura credenziali non deve farlo fallire.
+      // Avviso best-effort: un errore di lettura credenziali non
+      // deve far fallire il toggle.
     }
   }
 
@@ -5047,13 +5074,20 @@ class SyncNotifier extends StateNotifier<SyncConfig>
         }
         final quotaError =
             e is WebDavException && e.kind == WebDavErrorKind.quotaExceeded;
+        // Blocco riattivato a metà giro (guardia per-richiesta del
+        // client): stesso esito del gate a inizio giro — offline,
+        // motivo tipizzato, sessione conservata, nessun retry.
+        final httpNameBlocked =
+            e is WebDavConnectException &&
+            e.error == WebDavConnectError.httpNameBlockedBySetting;
         final responded =
-            e is WebDavConnectException ||
-            (e is WebDavException &&
-                e.kind != WebDavErrorKind.network &&
-                e.kind != WebDavErrorKind.timeout &&
-                e.kind != WebDavErrorKind.tls &&
-                e.kind != WebDavErrorKind.localError);
+            !httpNameBlocked &&
+            (e is WebDavConnectException ||
+                (e is WebDavException &&
+                    e.kind != WebDavErrorKind.network &&
+                    e.kind != WebDavErrorKind.timeout &&
+                    e.kind != WebDavErrorKind.tls &&
+                    e.kind != WebDavErrorKind.localError));
         final wasQuotaExceeded = state.quotaExceeded;
         state = state.copyWith(
           isOnline: responded ? true : false,
@@ -5070,6 +5104,8 @@ class SyncNotifier extends StateNotifier<SyncConfig>
           lastSyncMessageKind: () => SyncMessageKind.error,
           lastSyncMessageReason: () => authError
               ? SyncMessageReason.auth
+              : httpNameBlocked
+              ? SyncMessageReason.httpNameBlockedBySetting
               : quotaError
               ? SyncMessageReason.quota
               : null,

@@ -115,7 +115,8 @@ class WebDavAttachmentAdapter {
   /// Esito per il singolo chiamante di un volo (condiviso o no): la
   /// propria eccezione beforeMove se è la sua a essere fallita, un
   /// 412 tipizzato se è fallita quella di un altro, altrimenti
-  /// l'errore del trasferimento normalizzato a [WebDavException].
+  /// l'errore del trasferimento normalizzato a [WebDavException]
+  /// (il blocco http-nome resta [WebDavConnectException] tipizzato).
   Future<T> _deliver<T>(_Flight flight, _Waiter waiter) async {
     try {
       return await flight.future as T;
@@ -132,6 +133,10 @@ class WebDavAttachmentAdapter {
         );
       }
       if (e is WebDavException) rethrow;
+      // Blocco http-nome riattivato a metà trasferimento: errore
+      // tipizzato del gate, non un localError generico — il runner
+      // deve abortire il giro, non trattarlo da pending per-file.
+      if (e is WebDavConnectException) rethrow;
       throw const WebDavException(WebDavErrorKind.localError);
     }
   }
