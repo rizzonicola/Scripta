@@ -8,7 +8,10 @@ import 'package:scripta/core/database/note_content_hash.dart';
 import 'package:scripta/core/database/note_hash_verifier.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/database/sync_meta_dao.dart';
+import 'package:scripta/core/events/note_activity_events.dart';
+import 'package:scripta/features/notes/providers/notes_provider.dart';
 import 'package:scripta/shell/note_hash_verification.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 NoteRow _note(String id, {String content = '', int updatedAt = 1000}) =>
     NoteRow(
@@ -24,7 +27,33 @@ NoteRow _note(String id, {String content = '', int updatedAt = 1000}) =>
       deletedAt: null,
     );
 
+/// DAO finto minimo per esercitare NotesNotifier senza SQLite vero:
+/// solo le letture/scritture usate da create/update/move.
+class _FakeNotesDao implements NotesDao {
+  final Map<String, NoteRow> rows = {};
+
+  @override
+  Future<List<NoteRow>> getActive() async =>
+      rows.values.where((r) => !r.isDeleted).toList();
+
+  @override
+  Future<NoteRow?> getById(String id) async => rows[id];
+
+  @override
+  Future<List<NoteRow>> getByIds(Iterable<String> ids) async => [
+    for (final id in ids)
+      if (rows[id] != null) rows[id]!,
+  ];
+
+  @override
+  Future<void> upsert(NoteRow row) async => rows[row.id] = row;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('NoteHashVerifier', () {
     late NotesDao dao;
     late SyncMetaDao meta;
@@ -204,6 +233,11 @@ void main() {
       for (final corrupt in [
         'ieri',
         '-5',
+        // Enorme ma parsabile: senza confronto in millisecondi prima del
+        // DateTime, fromMillisecondsSinceEpoch lancerebbe RangeError a
+        // ogni tick e il verificatore resterebbe bloccato per sempre.
+        '9223372036854775807',
+        '9999999999999999',
         fixedNow
             .add(const Duration(days: 30))
             .millisecondsSinceEpoch
@@ -271,11 +305,25 @@ void main() {
       expect(row!.fingerprint, isNull);
     });
 
+    test('pausa arrivata durante gli await iniziali: nessuna nota', () async {
+      await seed(['a', 'b']);
+      var calls = 0;
+      // Libero al controllo iniziale, in pausa al ricontrollo dopo le
+      // letture di checkpoint/chunk: nemmeno la prima nota si processa.
+      final result = await verifier().runBlock(shouldPause: () => ++calls > 1);
+      expect(result.status, NoteHashBlockStatus.paused);
+      expect(result.checked, 0);
+      expect(await meta.getMetaValue(noteHashCheckpointKey), isNull);
+      final row = await dao.getById('a');
+      expect(row!.fingerprint, isNull);
+    });
+
     test('pausa a metà blocco: checkpoint su quanto già fatto', () async {
       await seed(['a', 'b', 'c', 'd']);
       var calls = 0;
-      // Falso per le prime due note, poi pausa (sync partita in corsa).
-      final result = await verifier().runBlock(shouldPause: () => ++calls > 2);
+      // Falso per controllo iniziale, ricontrollo post-await e prima nota,
+      // poi pausa (sync partita in corsa): fermo dopo due note.
+      final result = await verifier().runBlock(shouldPause: () => ++calls > 3);
       expect(result.status, NoteHashBlockStatus.paused);
       expect(result.checked, 2);
       await expectRepaired('a');
@@ -376,7 +424,7 @@ void main() {
       expect(gate.isPausedAt(idle), isTrue);
       gate.foreground = true;
 
-      gate.lastMutationAt = idle;
+      gate.recordActivity(idle);
       expect(gate.isPausedAt(idle.add(const Duration(seconds: 30))), isTrue);
       expect(gate.isPausedAt(idle.add(noteHashIdleWindow)), isFalse);
     });
@@ -415,6 +463,54 @@ void main() {
         noteHashNextTickDelay(near, now: start),
         const Duration(minutes: 5),
       );
+    });
+
+    test('attività editor: pausa il gate senza svegliare la sync', () async {
+      SharedPreferences.setMockInitialValues({});
+      final gate = NoteHashPauseGate(startedAt: start);
+      final idle = start.add(noteHashIdleWindow);
+      expect(gate.isPausedAt(idle), isFalse);
+
+      // Stesso collegamento del controller: il segnale attività dedicato
+      // aggiorna l'inattività del gate.
+      final activity = NoteActivityEvents();
+      var activityAt = idle;
+      activity.addListener(() => gate.recordActivity(activityAt));
+
+      var mutations = 0;
+      final notes = NotesNotifier(
+        dao: _FakeNotesDao(),
+        onMutationCommitted: () => mutations++,
+        onNoteActivity: activity.notifyActivity,
+      );
+      addTearDown(notes.dispose);
+      while (!notes.initialLoadComplete) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+
+      // Scrittura editor, creazione e spostamento: attività segnalata,
+      // canale mutazioni (sync) mai toccato.
+      final created = notes.createNote();
+      expect(gate.isPausedAt(idle), isTrue);
+      activityAt = idle.add(const Duration(seconds: 10));
+      notes.updateNote(created.id, content: 'battitura');
+      expect(
+        gate.isPausedAt(activityAt.add(const Duration(seconds: 30))),
+        isTrue,
+      );
+      activityAt = idle.add(const Duration(seconds: 20));
+      await notes.moveNote(created.id, 'cartella');
+      expect(gate.isPausedAt(activityAt.add(noteHashIdleWindow)), isFalse);
+      expect(mutations, 0);
+
+      // Modifica nulla e spostamento nullo: nessuna attività.
+      activityAt = idle.add(const Duration(days: 1));
+      notes.updateNote(created.id, content: 'battitura');
+      await notes.moveNote(created.id, 'cartella');
+      expect(gate.lastActivityAt, idle.add(const Duration(seconds: 20)));
+
+      await notes.flushPendingSaves();
+      activity.dispose();
     });
   });
 }

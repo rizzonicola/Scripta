@@ -39,9 +39,12 @@ import 'sync_meta_dao.dart';
 ///   assente = nessuna passata mai completata.
 ///
 /// Qualsiasi valore fuori formato è corrotto e non blocca mai il
-/// verificatore: checkpoint corrotto = si ricomincia la passata da capo;
-/// `completed_at` corrotto (o nel futuro) = come se nessuna passata fosse
-/// mai stata completata.
+/// verificatore: checkpoint corrotto = si scarta e la passata ricomincia
+/// da capo, ma sempre subordinata alla cadenza di `completed_at` (con un
+/// completamento recente la ripartenza attende la scadenza: stato
+/// contraddittorio, la manutenzione può aspettare); `completed_at`
+/// corrotto (o nel futuro) = come se nessuna passata fosse mai stata
+/// completata.
 ///
 /// Cadenza delle passate: completata una passata, la successiva parte dopo
 /// [fullPassInterval] (~7 giorni). Parte invece subito, senza attendere
@@ -138,6 +141,13 @@ class NoteHashVerifier {
       limit: maxNotesPerBlock,
     );
 
+    // Ricontrollo dopo gli await iniziali: se sync/attività sono partite
+    // mentre si leggevano checkpoint e chunk, non si processa nemmeno la
+    // prima nota. Checkpoint intatto: si riprende da lì al prossimo tick.
+    if (shouldPause?.call() ?? false) {
+      return const NoteHashBlockResult._(status: NoteHashBlockStatus.paused);
+    }
+
     var checked = 0;
     var repaired = 0;
     var skippedChanged = 0;
@@ -230,8 +240,9 @@ class NoteHashVerifier {
     if (raw == null) return null;
     final parsed = _Checkpoint.tryParse(raw);
     if (parsed == null) {
-      // Corrotto: si scarta e la passata ricomincia da capo. Nessun danno:
-      // le impronte già riparate restano corrette.
+      // Corrotto: si scarta e la passata ricomincia da capo, subordinata
+      // però alla cadenza di completed_at (vedi testa del file). Nessun
+      // danno: le impronte già riparate restano corrette.
       await _syncMetaDao.deleteMetaValue(noteHashCheckpointKey);
     }
     return parsed;
@@ -246,13 +257,16 @@ class NoteHashVerifier {
     final raw = await _syncMetaDao.getMetaValue(noteHashCompletedAtKey);
     if (raw == null) return null;
     final millis = int.tryParse(raw);
-    if (millis == null || millis <= 0) return null;
-    final completedAt = DateTime.fromMillisecondsSinceEpoch(
-      millis,
-      isUtc: true,
-    );
-    if (completedAt.isAfter(_now())) return null;
-    return completedAt;
+    // Confronto in millisecondi PRIMA di costruire il DateTime: un valore
+    // enorme ma parsabile (es. int64 max) farebbe lanciare RangeError a
+    // fromMillisecondsSinceEpoch, bloccando il verificatore a ogni tick.
+    // Futuro/enorme = corrotto, come un valore non parsabile.
+    if (millis == null ||
+        millis <= 0 ||
+        millis > _now().millisecondsSinceEpoch) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
   }
 }
 

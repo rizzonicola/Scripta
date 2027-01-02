@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/database/note_hash_verifier.dart';
+import '../core/events/note_activity_events.dart';
 import '../core/events/note_mutation_events.dart';
 import '../features/sync/providers/sync_provider.dart';
 
@@ -34,8 +35,10 @@ const Duration noteHashTickInterval = Duration(seconds: 25);
 /// spesso, ma il tetto per blocco (conteggio e tempo di hash) non cambia.
 const Duration noteHashBackfillTickInterval = Duration(seconds: 2);
 
-/// Inattività minima dell'utente (nessuna mutazione note) prima di un
-/// blocco. L'attività è quella segnalata da [noteMutationEventsProvider].
+/// Inattività minima dell'utente prima di un blocco. L'attività è quella
+/// segnalata da [noteMutationEventsProvider] (mutazioni esplicite) e da
+/// [noteActivityEventsProvider] (scrittura editor, creazione,
+/// spostamento: canale dedicato che non sveglia la sync).
 const Duration noteHashIdleWindow = Duration(seconds: 60);
 
 /// Ricontrollo massimo quando la prossima passata è dovuta tra giorni:
@@ -67,19 +70,22 @@ Duration noteHashNextTickDelay(NoteHashBlockResult result, {DateTime? now}) {
 /// si lavora solo con app in primo piano (`resumed`), utente inattivo da
 /// almeno [noteHashIdleWindow] e nessuna sync in corso.
 class NoteHashPauseGate {
-  NoteHashPauseGate({required DateTime startedAt}) : lastMutationAt = startedAt;
+  NoteHashPauseGate({required DateTime startedAt}) : lastActivityAt = startedAt;
 
   bool foreground = true;
   bool syncing = false;
 
-  /// Ultima mutazione note osservata; parte dall'avvio del provider,
-  /// così il primo blocco non compete mai con l'avvio dell'app.
-  DateTime lastMutationAt;
+  /// Ultima attività note osservata (mutazione esplicita o scrittura
+  /// editor); parte dall'avvio del provider, così il primo blocco non
+  /// compete mai con l'avvio dell'app.
+  DateTime lastActivityAt;
+
+  void recordActivity(DateTime now) => lastActivityAt = now;
 
   bool isPausedAt(DateTime now) =>
       !foreground ||
       syncing ||
-      now.difference(lastMutationAt) < noteHashIdleWindow;
+      now.difference(lastActivityAt) < noteHashIdleWindow;
 }
 
 class _NoteHashVerificationController with WidgetsBindingObserver {
@@ -103,8 +109,13 @@ class _NoteHashVerificationController with WidgetsBindingObserver {
       (previous, next) => _gate.syncing = next,
     );
     final mutationEvents = _ref.read(noteMutationEventsProvider);
-    mutationEvents.addListener(_onMutation);
-    _ref.onDispose(() => mutationEvents.removeListener(_onMutation));
+    mutationEvents.addListener(_onActivity);
+    _ref.onDispose(() => mutationEvents.removeListener(_onActivity));
+    // Scrittura editor/creazione/spostamento: canale dedicato, NON
+    // noteMutationEvents (quello sveglierebbe la sync a ogni battitura).
+    final activityEvents = _ref.read(noteActivityEventsProvider);
+    activityEvents.addListener(_onActivity);
+    _ref.onDispose(() => activityEvents.removeListener(_onActivity));
     _schedule(noteHashTickInterval);
   }
 
@@ -114,7 +125,7 @@ class _NoteHashVerificationController with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
   }
 
-  void _onMutation() => _gate.lastMutationAt = DateTime.now();
+  void _onActivity() => _gate.recordActivity(DateTime.now());
 
   static bool _isForeground(AppLifecycleState? state) =>
       // null su piattaforme senza lifecycle (desktop): primo piano.
