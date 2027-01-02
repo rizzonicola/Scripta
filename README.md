@@ -74,7 +74,7 @@ Synchronization is deliberately separate from the local experience: the app neve
 - **WebDAV (Beta).** Sync through your own Nextcloud or another WebDAV cloud, using an app password. Your notes are stored **unencrypted** in a folder in your cloud, readable by whoever operates or can access that cloud.
 
 - Sync can run on launch, on note switch, on app lifecycle changes or after a configurable period of inactivity.
-- Authentication tokens are kept in the platform's secure storage.
+- Authentication tokens and the WebDAV app password are kept in the platform's secure storage where available.
 
 ---
 

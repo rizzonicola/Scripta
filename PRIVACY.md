@@ -35,7 +35,10 @@ or cloud are the responsibility of whoever operates it; if you self-host,
 that is you.
 
 Authentication tokens are kept in the platform's secure storage where
-available.
+available. The WebDAV app password is likewise kept in the platform's
+secure storage where available and is never written to disk in plain text;
+where secure storage is unavailable, it is held only in memory for the
+current session or the connection fails.
 
 ## Backups and exports
 

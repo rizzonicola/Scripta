@@ -13,9 +13,11 @@
 > `server_wins`, file `.md` su disco). Quel protocollo **non esiste più**: oggi ogni cartella e ogni nota ha un `id` (UUID), il contenuto
 > sta nel database e la sync è uno scambio unico `POST /api/v1/sync`.
 >
-> **Ambito:** questo archivio contiene il client Flutter 1.3.7, non il repository
-> `notes-server`. I dettagli server descritti qui sono il contratto atteso dal
-> client e non una verifica indipendente dell'implementazione server distribuita;
+> **Ambito:** questo archivio contiene il client Flutter, non il repository
+> `notes-server`, e questo documento descrive il solo trasporto verso il
+> server Scripta: il trasporto WebDAV non è descritto qui. I dettagli server
+> descritti qui sono il contratto atteso dal client e non una verifica
+> indipendente dell'implementazione server distribuita;
 > retention, autorizzazioni e compatibilità vanno confermate sulla release
 > backend effettivamente abbinata al client.
 
