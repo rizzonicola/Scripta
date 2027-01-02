@@ -1635,6 +1635,20 @@ class WebDavSyncRunner {
         if (file.sizeBytes != null && file.sizeBytes != row.sizeBytes) {
           return false;
         }
+        // Dimensione uguale non basta: un blob estraneo a pari
+        // dimensione non deve essere adottato come nostro nella
+        // ripresa. Hash verificato via verifyExternal, come le note.
+        final verified = await _adapter.verifyExternal(
+          file.path,
+          attachmentId: row.id,
+          mime: row.mime,
+        );
+        if (!verified.stored ||
+            verified.mime != row.mime ||
+            verified.sha256 != row.sha256 ||
+            verified.sizeBytes != row.sizeBytes) {
+          return false;
+        }
       } else {
         return false;
       }

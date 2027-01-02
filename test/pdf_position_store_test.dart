@@ -1,4 +1,13 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:scripta/core/database/app_database.dart';
+import 'package:scripta/core/database/attachments_dao.dart';
+import 'package:scripta/features/attachments/providers/attachment_services_provider.dart';
+import 'package:scripta/features/attachments/providers/attachments_provider.dart';
+import 'package:scripta/features/attachments/services/attachment_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:scripta/core/constants/app_constants.dart';
 import 'package:scripta/features/attachments/services/pdf_position_store.dart';
@@ -53,6 +62,60 @@ void main() {
       isFalse,
     );
     expect(prefs.getString(AppConstants.prefLocale), 'it');
+  });
+
+  test('prune a ogni refresh: cancellazione remota senza riavvio', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    AppDatabase.ensureFactoryInitialized();
+    await AppDatabase.instance.close();
+    final tmp = await Directory.systemTemp.createTemp('scripta_pdf_prune_');
+    AppDatabase.debugDatabasePathOverride = p.join(tmp.path, 'test.db');
+    addTearDown(() async {
+      await AppDatabase.instance.close();
+      AppDatabase.debugDatabasePathOverride = null;
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+    });
+    const id = '00000000-0000-4000-8000-000000000007';
+    await AttachmentsDao().insert(
+      const AttachmentRow(
+        id: id,
+        name: 'doc.pdf',
+        folderId: null,
+        kind: 'pdf',
+        mime: 'application/pdf',
+        sizeBytes: 10,
+        sha256:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        isFavorite: false,
+        isPinned: false,
+        createdAt: 1000,
+        updatedAt: 2000,
+        deletedAt: null,
+        uploadState: 0,
+      ),
+    );
+    await PdfPositionStore.write(id, 9);
+    final container = ProviderContainer(
+      overrides: [
+        attachmentStoreProvider.overrideWithValue(
+          AttachmentStore(
+            rootProvider: () async => Directory(p.join(tmp.path, 'store')),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(attachmentsProvider.notifier);
+    await notifier.refreshFromDb();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await PdfPositionStore.read(id), 9);
+
+    // Cancellato da un altro dispositivo: tombstone nel DB, refresh
+    // nella stessa sessione deve ripulire la posizione.
+    await AttachmentsDao().softDelete(id, 9000);
+    await notifier.refreshFromDb();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await PdfPositionStore.read(id), 1);
   });
 
   test('clear cancella tutte le posizioni PDF e nient\'altro', () async {

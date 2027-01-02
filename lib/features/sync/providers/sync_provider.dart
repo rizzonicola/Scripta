@@ -2655,6 +2655,13 @@ class SyncNotifier extends StateNotifier<SyncConfig>
       password: password,
       folder: folder,
     );
+    // Anteprima interattiva come il collegamento: gate LAN prima di
+    // qualsiasi probe, stesso errore tipizzato di connectWebDav.
+    if (!await _localNetworkAllowed(url, interactive: true)) {
+      throw const WebDavConnectException(
+        WebDavConnectError.localNetworkPermissionDenied,
+      );
+    }
     final target = await resolveWebDavTarget(
       url: url,
       username: username,

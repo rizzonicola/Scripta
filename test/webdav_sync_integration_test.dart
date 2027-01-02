@@ -365,6 +365,50 @@ void main() {
     });
   });
 
+  test('ripresa primo sync: blob estraneo stessa size rifiutato', () async {
+    final local = pdfBytes(4000);
+    final foreign = pdfBytes(4000)..[100] = 0x21;
+    expect(foreign.length, local.length);
+    expect(foreign, isNot(local));
+    await a.on(() async {
+      await a.store.ingestStream(
+        source: Stream.value(local),
+        fileName: 'doc.pdf',
+        maxBytes: 100000,
+      );
+      await AttachmentsDao().insert(
+        AttachmentRow(
+          id: uuid(7),
+          name: 'doc.pdf',
+          folderId: null,
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: local.length,
+          sha256: sha256.convert(local).toString(),
+          isFavorite: false,
+          isPinned: false,
+          createdAt: 1000,
+          updatedAt: 2000,
+          deletedAt: null,
+          uploadState: 1,
+        ),
+      );
+    });
+    server.seedFile([...baseSegments, 'attachments', uuid(7)], foreign);
+    await expectLater(
+      a.sync(server),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.manifestMissingWithFiles,
+        ),
+      ),
+    );
+    expect(server.exists([...baseSegments, 'manifest.json']), isFalse);
+    expect(server.fileBytes([...baseSegments, 'attachments', uuid(7)]), foreign);
+  });
+
   test('manifest corrotto: fallback prev valido', () async {
     await a.on(() => NotesDao().upsert(note(2, content: 'v1')));
     await a.sync(server);
@@ -611,6 +655,12 @@ void main() {
       );
       expect(manifestText, isNot(contains(uuid(7))));
       expect(manifestText, contains(uuid(2)));
+
+      // Giro successivo senza retry manuale: upload_state 2 escluso
+      // dal piano, nessun nuovo PUT, pending dichiarato.
+      final again = await a.sync(server);
+      expect(again.pendingAttachmentIds, contains(uuid(7)));
+      expect(attachmentPuts, 1);
 
       rejectAttachments = false;
       await a.on(() => AttachmentsDao().markUploadPending(uuid(7)));

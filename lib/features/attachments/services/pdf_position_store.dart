@@ -9,8 +9,8 @@ import '../../../core/constants/app_constants.dart';
 /// riparte dalla prima pagina, senza impedire l'apertura del documento.
 ///
 /// La posizione di un allegato rimosso da un ALTRO dispositivo (tombstone
-/// remoto o full-resync) viene ripulita da [pruneOrphans], una volta per
-/// sessione dal primo refresh degli allegati.
+/// remoto o full-resync) viene ripulita da [pruneOrphans] a ogni
+/// refresh degli allegati, senza attendere un riavvio.
 class PdfPositionStore {
   const PdfPositionStore._();
 

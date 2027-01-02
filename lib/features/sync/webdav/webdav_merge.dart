@@ -291,10 +291,18 @@ class WebDavLocalAttachment {
   final bool dirty;
   final bool hasLocalBlob;
 
+  /// Upload blob escluso dal piano (upload_state = 2: rifiutato in
+  /// modo permanente, es. 413, oppure import solo-metadati non
+  /// verificato): se servirebbe un upload l'entità resta pending
+  /// dichiarata fuori dal manifest finché l'utente non ritenta a
+  /// mano. I byte locali restano disponibili per le copie.
+  final bool blobUploadExcluded;
+
   const WebDavLocalAttachment({
     required this.dto,
     required this.dirty,
     required this.hasLocalBlob,
+    this.blobUploadExcluded = false,
   });
 }
 
@@ -3499,7 +3507,7 @@ class _MergeRun {
                 reason: WebDavWarningCode.attachmentBlobConflict,
               );
               attachmentOutcomes[id] = _AttachmentOutcome(l.dto);
-              if (l.hasLocalBlob) {
+              if (l.hasLocalBlob && !l.blobUploadExcluded) {
                 _addAttachmentUpload(
                   id,
                   l.dto.mime,
@@ -3615,16 +3623,31 @@ class _MergeRun {
                       )) ||
                   verifiedHash == l.dto.sha256);
           if (!knownFile) {
-            _addAttachmentUpload(
-              id,
-              l.dto.mime,
-              file,
-              l.dto.sha256,
-              l.dto.sizeBytes,
-              file == null
-                  ? WebDavUploadReason.restoreMissingRemoteFile
-                  : WebDavUploadReason.localAttachment,
-            );
+            if (l.blobUploadExcluded) {
+              // Pending dichiarato fuori manifest: niente retry
+              // automatico di un rifiuto permanente/import non
+              // verificato, retry manuale resta possibile.
+              attachmentOutcomes[id]!
+                ..pendingBlob = true
+                ..keepBase = true
+                ..omitFromManifest = true;
+              _warn(
+                WebDavWarningCode.attachmentPendingBlob,
+                kind: WebDavMergeEntityKind.attachment,
+                entityId: id,
+              );
+            } else {
+              _addAttachmentUpload(
+                id,
+                l.dto.mime,
+                file,
+                l.dto.sha256,
+                l.dto.sizeBytes,
+                file == null
+                    ? WebDavUploadReason.restoreMissingRemoteFile
+                    : WebDavUploadReason.localAttachment,
+              );
+            }
           }
         }
         continue;
@@ -3954,6 +3977,18 @@ class _MergeRun {
       if (file == null ||
           finalDto.sha256 != remote.dto.sha256 ||
           externalHash != null) {
+        if (l.blobUploadExcluded) {
+          outcome
+            ..pendingBlob = true
+            ..keepBase = true
+            ..manifestOverride = remote;
+          _warn(
+            WebDavWarningCode.attachmentPendingBlob,
+            kind: WebDavMergeEntityKind.attachment,
+            entityId: id,
+          );
+          return;
+        }
         _addAttachmentUpload(
           id,
           finalDto.mime,

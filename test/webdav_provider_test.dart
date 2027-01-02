@@ -10,6 +10,7 @@ import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/database/folders_dao.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/database/sync_meta_dao.dart';
+import 'package:scripta/core/services/local_network_permission_service.dart';
 import 'package:scripta/core/services/secure_storage_provider.dart';
 import 'package:scripta/core/services/secure_storage_service.dart';
 import 'package:scripta/features/attachments/providers/attachment_services_provider.dart';
@@ -91,6 +92,19 @@ class MockStorage extends SecureStorageService {
   }
 }
 
+class DenyingLocalNetwork extends LocalNetworkPermissionService {
+  final List<bool> interactiveCalls = [];
+
+  @override
+  Future<LocalNetworkPermissionResult> ensureForUrl(
+    String url, {
+    required bool interactive,
+  }) async {
+    interactiveCalls.add(interactive);
+    return LocalNetworkPermissionResult.denied;
+  }
+}
+
 class ThrowingFoldersDao extends FoldersDao {
   bool throwOnGetActive = false;
 
@@ -122,7 +136,10 @@ void main() {
   http.Client Function()? clientFactoryOverride;
   Future<http.Response> Function(http.Request request)? apiHandlerOverride;
 
-  ProviderContainer makeContainer({FoldersDao? foldersDao}) {
+  ProviderContainer makeContainer({
+    FoldersDao? foldersDao,
+    LocalNetworkPermissionService? localNetworkPermission,
+  }) {
     final api = SyncApiService(
       MockClient(
         (request) async =>
@@ -145,6 +162,7 @@ void main() {
             api,
             storage,
             foldersDao: foldersDao,
+            localNetworkPermission: localNetworkPermission,
             webDavHttpClientFactory: () =>
                 clientFactoryOverride?.call() ?? server.client,
           ),
@@ -374,6 +392,31 @@ void main() {
     );
     expect(preview.isLanHttp, isTrue);
     expect(preview.host, '192.168.1.10');
+  });
+
+  test('preview LAN con permesso negato: chiede interattivo, errore tipizzato, nessun probe', () async {
+    server.seedCollection(baseSegments);
+    final lan = DenyingLocalNetwork();
+    final container = makeContainer(localNetworkPermission: lan);
+    final notifier = container.read(syncProvider.notifier);
+    await notifier.initialized;
+    final requestsBefore = server.requests.length;
+    await expectLater(
+      notifier.previewWebDavConnection(
+        url: 'http://192.168.1.10/remote.php/dav/files/user',
+        username: 'user',
+        password: 'app-password',
+      ),
+      throwsA(
+        isA<WebDavConnectException>().having(
+          (e) => e.error,
+          'error',
+          WebDavConnectError.localNetworkPermissionDenied,
+        ),
+      ),
+    );
+    expect(lan.interactiveCalls, [true]);
+    expect(server.requests.length, requestsBefore);
   });
 
   test('startup: entrambi i bundle, vince il trasporto persistito', () async {

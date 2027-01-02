@@ -251,6 +251,10 @@ localMergeInput({
           dto: attachmentRowToDto(r),
           dirty: dirtyAttachmentIds.contains(r.id),
           hasLocalBlob: hasLocalBlob(r),
+          // upload_state 2 = rifiutato permanente (413) o import
+          // solo-metadati non verificato: escluso dal piano runner,
+          // pending dichiarato, retry manuale resta.
+          blobUploadExcluded: r.uploadState == 2,
         ),
     ],
   );
