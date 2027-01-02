@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:scripta/core/database/app_database.dart';
 import 'package:scripta/core/database/attachments_dao.dart';
 import 'package:scripta/core/database/folders_dao.dart';
+import 'package:scripta/core/database/note_content_hash.dart';
 import 'package:scripta/core/database/notes_dao.dart';
 import 'package:scripta/core/services/secure_storage_service.dart'
     show StoredWebDavCredentials;
@@ -646,6 +647,58 @@ void main() {
             .toSet();
         expect(contents, containsAll(['edit locale', 'altro esterno']));
       });
+    },
+  );
+
+  test(
+    'file esterno con BOM UTF-8: adottato senza BOM, impronta '
+    'persistita sul testo decodificato, poi normalizzato',
+    () async {
+      await a.on(() => NotesDao().upsert(note(2, content: 'base')));
+      await a.sync(server);
+      await b.sync(server);
+
+      // Editor esterno (es. Blocco Note): BOM EF BB BF + testo. Il
+      // decode rimuove il BOM, quindi l'hash dei byte grezzi NON è
+      // l'impronta del contenuto salvato e non va seminato come tale.
+      final bomBytes = [0xEF, 0xBB, 0xBF, ...utf8.encode('edit esterno')];
+      server.seedFile([...baseSegments, 'notes', '${uuid(2)}.md'], bomBytes);
+      await b.sync(server);
+      await b.on(() async {
+        final row = (await NotesDao().getActive()).single;
+        expect(row.content, 'edit esterno');
+        final fingerprint = computeNoteContentFingerprint('edit esterno');
+        expect(row.contentHash, fingerprint.hash);
+        expect(row.contentBytes, fingerprint.bytes);
+        expect(row.contentHash, isNot(sha256.convert(bomBytes).toString()));
+        // Dirty: manifest/file restano col BOM, il giro dopo deve
+        // normalizzarli invece di cadere nel no-op.
+        expect(await NotesDao().dirtyIds(), {uuid(2)});
+      });
+
+      // Giro successivo: la divergenza impronta locale/manifest
+      // (hash grezzo col BOM) si risolve caricando il testo
+      // normalizzato, senza copia di conflitto; poi è un no-op.
+      await b.sync(server);
+      expect(
+        server.fileBytes([...baseSegments, 'notes', '${uuid(2)}.md']),
+        utf8.encode('edit esterno'),
+      );
+      final manifest = WebDavManifest.decode(
+        server.fileBytes([...baseSegments, 'manifest.json'])!,
+      );
+      final entry = manifest.notes.singleWhere((n) => n.note.id == uuid(2));
+      expect(
+        entry.sha256,
+        computeNoteContentFingerprint('edit esterno').hash,
+      );
+      expect(entry.size, utf8.encode('edit esterno').length);
+      await b.on(() async {
+        expect(await NotesDao().getActive(), hasLength(1));
+        expect(await NotesDao().dirtyIds(), isEmpty);
+      });
+      final noop = await b.sync(server);
+      expect(noop.noOp, isTrue);
     },
   );
 

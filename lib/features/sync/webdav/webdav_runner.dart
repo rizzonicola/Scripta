@@ -136,21 +136,24 @@ typedef _NoteVerifyOutcome = ({
   String? content,
   String? hash,
   int? size,
+  bool hadBom,
   MapEntry<String, WebDavRemoteFile>? pending,
 });
 
 typedef _NoteDownloadOutcome = ({
   int count,
   bool blocked,
-  ({String hash, int size, String content})? mismatch,
+  ({String hash, int size, String content, bool hadBom})? mismatch,
   String? content,
   bool conflict,
   MapEntry<String, WebDavRemoteFile>? pending,
 
   /// Hash/dimensione già verificati sui byte scaricati: seminano la
-  /// memoizzazione così il testo decodificato non si ri-hasha.
+  /// memoizzazione così il testo decodificato non si ri-hasha
+  /// (mai con BOM iniziale: vedi _seedFingerprint).
   String? hash,
   int? size,
+  bool hadBom,
 });
 
 /// Snapshot locale di un giro.
@@ -298,7 +301,8 @@ class WebDavSyncRunner {
   /// stringhe sono immutabili, quindi l'identità è una chiave
   /// esatta; la mappa vive quanto il runner (un giro) e si svuota a
   /// ogni [run]. I download verificati la seminano con l'hash già
-  /// calcolato sui byte, senza ri-hashare il testo decodificato.
+  /// calcolato sui byte, senza ri-hashare il testo decodificato,
+  /// salvo BOM iniziale (vedi [_seedFingerprint]).
   final Map<String, NoteContentFingerprint> _fingerprintMemo = Map.identity();
 
   NoteContentFingerprint _fingerprintOf(String content) =>
@@ -306,12 +310,44 @@ class WebDavSyncRunner {
 
   String _hashOf(String content) => _fingerprintOf(content).hash;
 
-  void _seedFingerprint(String content, String hash, int bytes) {
+  static bool _hasUtf8Bom(List<int> bytes) =>
+      bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF;
+
+  /// Semina l'impronta dai byte scaricati già hashate. Con BOM UTF-8
+  /// iniziale NON si semina: [utf8.decode] lo rimuove, quindi hash e
+  /// dimensione dei byte grezzi non sono l'impronta del [content]
+  /// decodificato e persisterli la renderebbe stantia (contenuto
+  /// senza BOM, impronta col BOM). Senza semina, [_fingerprintOf]
+  /// ricalcola l'impronta vera del testo; hash/dimensione grezzi
+  /// restano quelli verificati per planner e manifest, e i controlli
+  /// di coerenza accettano l'equivalenza BOM
+  /// ([_contentHashMatches]). La nota applicata resta dirty (vedi
+  /// _applyPlan): al giro dopo la divergenza impronta
+  /// locale/manifest carica il testo normalizzato senza BOM,
+  /// invece di restare nascosta dal no-op a manifest invariato.
+  void _seedFingerprint(
+    String content,
+    String hash,
+    int bytes, {
+    required bool hadBom,
+  }) {
+    if (hadBom) return;
     _fingerprintMemo[content] = NoteContentFingerprint(
       hash: hash,
       bytes: bytes,
     );
   }
+
+  /// True se [expectedHash] è l'hash del [content] decodificato o
+  /// dei suoi byte con BOM UTF-8 iniziale (file esterno/manifest con
+  /// BOM: il decode lo ha rimosso, ma l'hash atteso resta quello dei
+  /// byte grezzi). Il secondo hash si calcola solo al mismatch.
+  bool _contentHashMatches(String content, String expectedHash) =>
+      _hashOf(content) == expectedHash ||
+      sha256Hex([0xEF, 0xBB, 0xBF, ...utf8.encode(content)]) == expectedHash;
 
   WebDavAttachmentAdapter get _adapter =>
       WebDavAttachmentAdapter(client: client, store: _store);
@@ -642,6 +678,9 @@ class WebDavSyncRunner {
     final blockedExternalNoteIds = <String>{};
     final blockedExternalAttachmentIds = <String>{};
     final downloadedNoteContent = <String, String>{};
+    // Note scaricate con BOM iniziale: se applicate, restano dirty
+    // per normalizzare file/manifest al giro dopo (vedi sopra).
+    final bomDownloadedNoteIds = <String>{};
     // Contenuti perdenti da preservare: separati dai contenuti vincenti,
     // altrimenti l'upload finale prenderebbe la versione sbagliata.
     final conflictNoteContent = <String, String>{};
@@ -844,6 +883,7 @@ class WebDavSyncRunner {
                       content: null,
                       hash: null,
                       size: null,
+                      hadBom: false,
                       pending: null,
                     );
                   }
@@ -859,6 +899,7 @@ class WebDavSyncRunner {
                     content: content,
                     hash: sha256Hex(bytes),
                     size: bytes.length,
+                    hadBom: _hasUtf8Bom(bytes),
                     pending: pending.entries.firstOrNull,
                   );
                 },
@@ -876,7 +917,13 @@ class WebDavSyncRunner {
               blockedExternalNoteIds.add(segment[i].entityId);
             } else {
               downloadedNoteContent[segment[i].entityId] = value.content!;
-              _seedFingerprint(value.content!, value.hash!, value.size!);
+              _seedFingerprint(
+                value.content!,
+                value.hash!,
+                value.size!,
+                hadBom: value.hadBom,
+              );
+              if (value.hadBom) bomDownloadedNoteIds.add(segment[i].entityId);
               verifiedHashes[segment[i].entityId] = value.hash!;
               verifiedSizes[segment[i].entityId] = value.size!;
               if (value.pending != null) {
@@ -956,10 +1003,12 @@ class WebDavSyncRunner {
           verifiedHashes: verifiedHashes,
           verifiedSizes: verifiedSizes,
           pendingVerifiedFingerprints: pendingVerifiedFingerprints,
+          bomDownloadedNoteIds: bomDownloadedNoteIds,
         );
         downloadedCount += outcome.count;
         if (outcome.mismatches.isEmpty && !outcome.replanNeeded) return;
         for (final entry in outcome.mismatches.entries) {
+          if (entry.value.hadBom) bomDownloadedNoteIds.add(entry.key);
           verifiedHashes[entry.key] = entry.value.hash;
           verifiedSizes[entry.key] = entry.value.size;
           downloadedNoteContent[entry.key] = entry.value.content;
@@ -967,6 +1016,7 @@ class WebDavSyncRunner {
             entry.value.content,
             entry.value.hash,
             entry.value.size,
+            hadBom: entry.value.hadBom,
           );
         }
         refreshPlannedFiles();
@@ -1083,13 +1133,15 @@ class WebDavSyncRunner {
 
     // --- Applicazione locale transazionale -----------------------------
     _checkCurrent();
-    final conflictCopyIds = await _applyPlan(
+    final applied = await _applyPlan(
       currentPlan,
       local: local,
       downloadedNoteContent: downloadedNoteContent,
       conflictNoteContent: conflictNoteContent,
       uploadedAttachmentIds: uploadedAttachmentIds,
+      bomDownloadedNoteIds: bomDownloadedNoteIds,
     );
+    final conflictCopyIds = applied.conflictCopyIds;
     await hooks.faultHook?.call('afterApply');
 
     // Ordering remoto: dopo l'applicazione righe, prima degli upload.
@@ -1130,7 +1182,7 @@ class WebDavSyncRunner {
       // _finalNoteContent ha già scelto per hash atteso: la verifica
       // riusa l'impronta memoizzata dello stesso oggetto stringa
       // invece di ri-hashare i byte appena codificati.
-      if (_hashOf(content) != upload.sha256) {
+      if (!_contentHashMatches(content, upload.sha256)) {
         throw const WebDavException(WebDavErrorKind.localError);
       }
       final destPath = upload.path ?? webDavNoteRemotePath(upload.entityId);
@@ -1383,6 +1435,7 @@ class WebDavSyncRunner {
         downloadedNoteContent: downloadedNoteContent,
         conflictNoteContent: conflictNoteContent,
         uploadedAttachmentIds: uploadedAttachmentIds,
+        keepDirtyNoteIds: applied.bomAppliedNoteIds,
         executor: txn,
       );
     });
@@ -1683,11 +1736,11 @@ class WebDavSyncRunner {
   }) {
     bool cachedBytesMatch(String id, String sha256) {
       final downloaded = downloadedNoteContent[id];
-      if (downloaded != null && _hashOf(downloaded) == sha256) {
+      if (downloaded != null && _contentHashMatches(downloaded, sha256)) {
         return true;
       }
       final conflict = conflictNoteContent[id];
-      return conflict != null && _hashOf(conflict) == sha256;
+      return conflict != null && _contentHashMatches(conflict, sha256);
     }
 
     final ids = <String>{};
@@ -2147,7 +2200,8 @@ class WebDavSyncRunner {
   Future<
     ({
       int count,
-      Map<String, ({String hash, int size, String content})> mismatches,
+      Map<String, ({String hash, int size, String content, bool hadBom})>
+      mismatches,
       bool replanNeeded,
     })
   >
@@ -2162,10 +2216,12 @@ class WebDavSyncRunner {
     required Map<String, String> verifiedHashes,
     required Map<String, int> verifiedSizes,
     required Map<String, WebDavRemoteFile> pendingVerifiedFingerprints,
+    required Set<String> bomDownloadedNoteIds,
   }) async {
     var count = 0;
     var replanNeeded = false;
-    final mismatches = <String, ({String hash, int size, String content})>{};
+    final mismatches =
+        <String, ({String hash, int size, String content, bool hadBom})>{};
     bool isNoteDownload(WebDavDownload d) =>
         d.kind == WebDavMergeEntityKind.note &&
         (d.reason == WebDavDownloadReason.remoteContent ||
@@ -2207,6 +2263,7 @@ class WebDavSyncRunner {
                     pending: null,
                     hash: null,
                     size: null,
+                    hadBom: false,
                   );
                 }
                 final got = await _downloadNoteBytes(d);
@@ -2227,6 +2284,7 @@ class WebDavSyncRunner {
                     pending: null,
                     hash: null,
                     size: null,
+                    hadBom: false,
                   );
                 }
                 if (d.expectedSha256 != null && hash != d.expectedSha256) {
@@ -2245,12 +2303,14 @@ class WebDavSyncRunner {
                       hash: hash,
                       size: bytes.length,
                       content: content,
+                      hadBom: _hasUtf8Bom(bytes),
                     ),
                     content: null,
                     conflict: false,
                     pending: pending.entries.firstOrNull,
                     hash: hash,
                     size: bytes.length,
+                    hadBom: _hasUtf8Bom(bytes),
                   );
                 }
                 if (d.reason == WebDavDownloadReason.remoteContent) {
@@ -2265,6 +2325,7 @@ class WebDavSyncRunner {
                   pending: null,
                   hash: hash,
                   size: bytes.length,
+                  hadBom: _hasUtf8Bom(bytes),
                 );
               },
             );
@@ -2290,11 +2351,19 @@ class WebDavSyncRunner {
           }
           if (value.content != null) {
             if (value.hash != null && value.size != null) {
-              _seedFingerprint(value.content!, value.hash!, value.size!);
+              _seedFingerprint(
+                value.content!,
+                value.hash!,
+                value.size!,
+                hadBom: value.hadBom,
+              );
             }
             if (value.conflict) {
               conflictNoteContent[segment[i].entityId] = value.content!;
             } else {
+              if (value.hadBom) {
+                bomDownloadedNoteIds.add(segment[i].entityId);
+              }
               downloadedNoteContent[segment[i].entityId] = value.content!;
             }
           }
@@ -2463,19 +2532,22 @@ class WebDavSyncRunner {
     ];
     for (final candidate in candidates) {
       if (candidate == null) continue;
-      if (expectedSha256 == null || _hashOf(candidate) == expectedSha256) {
+      if (expectedSha256 == null ||
+          _contentHashMatches(candidate, expectedSha256)) {
         return candidate;
       }
     }
     throw const WebDavException(WebDavErrorKind.localError);
   }
 
-  Future<List<String>> _applyPlan(
+  Future<({List<String> conflictCopyIds, Set<String> bomAppliedNoteIds})>
+  _applyPlan(
     WebDavMergePlan plan, {
     required _LocalSnapshot local,
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
+    required Set<String> bomDownloadedNoteIds,
   }) async {
     final localNotes = local.notesById;
     final localFolders = local.foldersById;
@@ -2489,6 +2561,7 @@ class WebDavSyncRunner {
     );
     final db = await AppDatabase.instance.db;
     final conflictCopyIds = <String>[];
+    final bomAppliedNoteIds = <String>{};
     await db.transaction((txn) async {
       _checkCurrent();
       // Apply stale (P0): il piano è calcolato su uno snapshot; una
@@ -2720,11 +2793,28 @@ class WebDavSyncRunner {
           ),
         };
         final fingerprint = _fingerprintOf(content);
+        // Hash atteso grezzo col BOM accettato se il contenuto è il
+        // suo decode senza BOM: l'impronta persistita resta quella
+        // del testo salvato, mai quella dei byte grezzi.
         if (apply.dto.deletedAt == null &&
-            fingerprint.hash != apply.contentHash) {
+            !_contentHashMatches(content, apply.contentHash)) {
           throw const WebDavException(WebDavErrorKind.checksumMismatch);
         }
         noteRows.add(noteDtoToRow(apply.dto, content));
+        // Contenuto scaricato con BOM applicato come vincente:
+        // manifest/base restano sull'hash grezzo col BOM, impronta
+        // locale sul testo senza BOM. La riga resta dirty così il
+        // giro dopo carica il testo normalizzato; pulita, il no-op
+        // a manifest invariato nasconderebbe la divergenza e un
+        // edit remoto successivo la tratterebbe come divergenza
+        // locale vera (copia di conflitto spuria).
+        if (apply.dto.deletedAt == null &&
+            apply.contentSource != WebDavContentSource.local &&
+            apply.contentSource != WebDavContentSource.tombstone &&
+            bomDownloadedNoteIds.contains(apply.dto.id) &&
+            downloadedNoteContent[apply.dto.id] == content) {
+          bomAppliedNoteIds.add(apply.dto.id);
+        }
         // Impronta già verificata qui: il DAO non ri-hasha il
         // contenuto applicato. Per un tombstone il contenuto è
         // quello locale preservato e l'impronta è la sua.
@@ -2751,7 +2841,8 @@ class WebDavSyncRunner {
             downloadedNoteContent[copy.noteId] ??
                 conflictNoteContent[copy.noteId],
         };
-        if (content == null || _hashOf(content) != copy.contentHash) {
+        if (content == null ||
+            !_contentHashMatches(content, copy.contentHash)) {
           throw const WebDavException(WebDavErrorKind.checksumMismatch);
         }
         final title =
@@ -2786,6 +2877,7 @@ class WebDavSyncRunner {
       await _notesDao.upsertCleanBatch(
         noteRows,
         executor: txn,
+        dirtyIds: bomAppliedNoteIds,
         verifiedFingerprints: noteRowFingerprints,
       );
       await _notesDao.upsertCleanBatch(
@@ -2858,7 +2950,10 @@ class WebDavSyncRunner {
         dirtyIds: {for (final r in attachmentCopyRows) r.id},
       );
     });
-    return conflictCopyIds;
+    return (
+      conflictCopyIds: conflictCopyIds,
+      bomAppliedNoteIds: bomAppliedNoteIds,
+    );
   }
 
   static String _conflictDate(int millis) {
@@ -2874,6 +2969,7 @@ class WebDavSyncRunner {
     required Map<String, String> downloadedNoteContent,
     required Map<String, String> conflictNoteContent,
     required Set<String> uploadedAttachmentIds,
+    required Set<String> keepDirtyNoteIds,
     required DatabaseExecutor executor,
   }) async {
     final localAttachments = local.attachmentsById;
@@ -2900,7 +2996,10 @@ class WebDavSyncRunner {
         // resta dirty e parte al giro di recupero, mai marcata
         // pulita con contenuto non suo. (Cambiata dopo il
         // caricamento: la protegge il confronto riga intera DAO.)
-        if (!local.changedNoteIds.contains(id))
+        // Note BOM applicate in questo giro: restano dirty per la
+        // normalizzazione al giro dopo, mai marcate pulite qui.
+        if (!local.changedNoteIds.contains(id) &&
+            !keepDirtyNoteIds.contains(id))
           if (resultingNotes[id] case final n?)
             noteDtoToRow(
               n.dto,
